@@ -362,6 +362,157 @@ run_test "guard_exit_failure_is_one" "1" "$(guard_exit_for failure)"
 run_test "guard_exit_success_is_zero" "0" "$(guard_exit_for success)"
 
 echo ""
+echo "=== Stale pull_request_target read vs newer success (#196) ==="
+
+# Ordering: the slower pull_request_target run read the comments before the
+# loop posted its summary, and the summary-dispatch run already posted
+# `success` for the same head. The slow run's post must not replace it.
+# Synthetic fixtures only: `gh` is a shell function backed by files in a
+# per-test temporary directory, so nothing calls GitHub and parallel runs of
+# this suite share no state.
+POST_FUNCTIONS="$(
+  extract_workflow_function fetch_reviewer_loop_summary_count
+  extract_workflow_function reconcile_guard_verdict_before_post
+  extract_workflow_function post_reviewer_loop_guard_status
+)"
+run_test "post_functions_extractable" "yes" \
+  "$(printf '%s\n' "$POST_FUNCTIONS" | grep -c '() {' | grep -x 3 > /dev/null && echo yes || echo no)"
+run_test "guard_status_posted_through_reconciliation" "yes" \
+  "$(contains '          post_reviewer_loop_guard_status')"
+run_test "single_guard_verdict_post_site" "1" \
+  "$(grep -c -- '-f state="$STATE"' "$WORKFLOW" | tr -d ' ')"
+# Concurrency is deliberately unchanged: one group for every writer would let
+# a queued pull_request_target run cancel the pending dispatch run, which is
+# the only run that applies the regression policy.
+run_test "dispatch_concurrency_still_separate" "yes" "$(contains "'summary-dispatch' ||")"
+
+ORDER_TMP="$(mktemp -d)"
+trap 'rm -rf "$ORDER_TMP"' EXIT
+
+# comments_fixture <summary body or empty>: the PR comments the re-read sees.
+comments_fixture() {
+  if [ -z "$1" ]; then
+    printf '[]\n'
+  else
+    jq -n --arg body "$1" '[{body: $body, created_at: "2026-01-01T00:00:00Z"}]'
+  fi
+}
+
+# guard_post_sequence <case> <event> <first found> <first body> \
+#   <comments at post time> <status already posted or "none"> \
+#   [comments-fail] [status-fail]
+# Prints "<last posted state or none>|<posts made>|<comment reads>".
+guard_post_sequence() {
+  local case_dir="$ORDER_TMP/$1"
+  mkdir -p "$case_dir"
+  comments_fixture "$5" > "$case_dir/comments.json"
+  : > "$case_dir/posts"
+  : > "$case_dir/reads"
+  if [ "$6" != "none" ]; then
+    printf '%s\n' "$6" > "$case_dir/store"
+  else
+    : > "$case_dir/store"
+  fi
+  # shellcheck disable=SC2034 # read by the eval'd workflow functions
+  (
+    set -euo pipefail
+    CASE_DIR="$case_dir"
+    COMMENTS_FAIL="${7:-}"
+    STATUS_FAIL="${8:-}"
+    gh() {
+      local arg state=""
+      [ "$1" = "api" ] || return 1
+      shift
+      if [ "$1" = "--method" ]; then
+        for arg in "$@"; do
+          case "$arg" in state=*) state="${arg#state=}" ;; esac
+        done
+        printf '%s\n' "$state" >> "$CASE_DIR/posts"
+        printf '%s\n' "$state" > "$CASE_DIR/store"
+        return 0
+      fi
+      case "$1" in
+        */issues/*/comments)
+          printf 'read\n' >> "$CASE_DIR/reads"
+          [ "$COMMENTS_FAIL" = "comments-fail" ] && return 1
+          cat "$CASE_DIR/comments.json"
+          ;;
+        */commits/*/status)
+          [ "$STATUS_FAIL" = "status-fail" ] && return 1
+          jq -n --arg ctx "$GUARD_CONTEXT" --arg s "$(cat "$CASE_DIR/store")" \
+            '{statuses: (if $s == "" then [] else [{context: $ctx, state: $s}] end)}'
+          ;;
+        *) return 1 ;;
+      esac
+    }
+    eval "$GUARD_FUNCTIONS"
+    eval "$POST_FUNCTIONS"
+    REPO="synthetic/repo"
+    PR_NUMBER=1
+    GUARD_CONTEXT="Reviewer-loop completion guard (#1)"
+    MARKER1="### Automated Reviewer Loop Summary"
+    # shellcheck disable=SC2016
+    MARKER2='*Posted automatically by `pr-review-loop.sh`.*'
+    COMMENTS_FETCH_FAILED=false
+    EVENT_NAME="$2"
+    HEAD_SHA="$LIVE_HEAD"
+    FOUND="$3"
+    LATEST_SUMMARY_BODY="$4"
+    summarize_reviewer_loop_result
+    reviewer_loop_guard_verdict
+    post_reviewer_loop_guard_status > /dev/null 2>&1
+  )
+  printf '%s|%s|%s' \
+    "$(tail -n 1 "$case_dir/store" | grep . || echo none)" \
+    "$(wc -l < "$case_dir/posts" | tr -d ' ')" \
+    "$(wc -l < "$case_dir/reads" | tr -d ' ')"
+}
+
+CLEAN_LIVE="$(summary_fixture clean "$LIVE_HEAD")"
+CLEAN_STALE="$(summary_fixture clean "$STALE_HEAD")"
+ESCALATED_LIVE="$(summary_fixture 'escalate — max_total_cycles_exceeded' "$LIVE_HEAD")"
+ESCALATED_STALE="$(summary_fixture 'escalate — max_total_cycles_exceeded' "$STALE_HEAD")"
+
+# The race from #196: the slow run's first read saw no summary (or the clean
+# summary for the previous head); by the time it posts, the loop's summary
+# exists and the dispatch run has posted success. The re-read wins.
+run_test "slow_prt_missing_read_after_newer_success_keeps_success" "success|1|1" \
+  "$(guard_post_sequence a "$PRT" 0 "" "$CLEAN_LIVE" success)"
+run_test "slow_prt_stale_head_read_after_newer_success_keeps_success" "success|1|1" \
+  "$(guard_post_sequence b "$PRT" 1 "$CLEAN_STALE" "$CLEAN_LIVE" success)"
+# Re-read fails or still sees the old comments, but success is already on the
+# head: the pending post is skipped and success stays.
+run_test "slow_prt_reread_failure_does_not_replace_success" "success|0|1" \
+  "$(guard_post_sequence c "$PRT" 0 "" "$CLEAN_LIVE" success comments-fail)"
+run_test "slow_prt_unchanged_comments_do_not_replace_success" "success|0|1" \
+  "$(guard_post_sequence d "$PRT" 1 "$CLEAN_STALE" "$CLEAN_STALE" success)"
+# An older escalated summary read first, a clean current-head summary at
+# post time: the re-read posts success instead of a stale failure.
+run_test "slow_prt_stale_failure_read_reconciles_to_success" "success|1|1" \
+  "$(guard_post_sequence e "$PRT" 1 "$ESCALATED_STALE" "$CLEAN_LIVE" success)"
+# The reverse order still converges: pending first, success later.
+run_test "fast_prt_pending_before_loop_posts_pending" "pending|1|1" \
+  "$(guard_post_sequence f "$PRT" 0 "" "" none)"
+run_test "dispatch_after_pending_posts_success" "success|1|0" \
+  "$(guard_post_sequence g workflow_dispatch 1 "$CLEAN_LIVE" "$CLEAN_LIVE" pending)"
+# The fix never approves anything: without a success on the head, pending
+# still posts, and a genuine current-head failure still replaces success.
+run_test "prt_pending_without_prior_success_still_posts" "pending|1|1" \
+  "$(guard_post_sequence h "$PRT" 0 "" "" failure)"
+run_test "prt_pending_when_status_read_fails_still_posts" "pending|1|1" \
+  "$(guard_post_sequence i "$PRT" 0 "" "" success "" status-fail)"
+run_test "prt_current_head_escalation_replaces_success" "failure|1|1" \
+  "$(guard_post_sequence j "$PRT" 1 "$ESCALATED_LIVE" "$ESCALATED_LIVE" success)"
+run_test "prt_reread_escalation_replaces_success" "failure|1|1" \
+  "$(guard_post_sequence k "$PRT" 0 "" "$ESCALATED_LIVE" success)"
+# A pull_request_target success needs no re-read, and the dispatch run keeps
+# its strict single read.
+run_test "prt_success_posts_without_reread" "success|1|0" \
+  "$(guard_post_sequence l "$PRT" 1 "$CLEAN_LIVE" "$CLEAN_LIVE" none)"
+run_test "dispatch_stale_head_failure_posts_without_reread" "failure|1|0" \
+  "$(guard_post_sequence m workflow_dispatch 1 "$CLEAN_STALE" "$CLEAN_LIVE" success)"
+
+echo ""
 echo "=== Summary parsing under pipefail, synthetic bodies (#2019) ==="
 
 summary_observation() {
