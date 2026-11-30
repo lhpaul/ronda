@@ -385,6 +385,10 @@ run_test "single_guard_verdict_post_site" "1" \
 # a queued pull_request_target run cancel the pending dispatch run, which is
 # the only run that applies the regression policy.
 run_test "dispatch_concurrency_still_separate" "yes" "$(contains "'summary-dispatch' ||")"
+# The combined status lists 30 contexts per page by default; ask for 100 so the
+# guard context is not missed on a busy head.
+run_test "guard_status_read_requests_full_page" "yes" \
+  "$(contains 'commits/$HEAD_SHA/status?per_page=100')"
 
 ORDER_TMP="$(mktemp -d)"
 trap 'rm -rf "$ORDER_TMP"' EXIT
@@ -437,7 +441,7 @@ guard_post_sequence() {
           [ "$COMMENTS_FAIL" = "comments-fail" ] && return 1
           cat "$CASE_DIR/comments.json"
           ;;
-        */commits/*/status)
+        */commits/*/status|*/commits/*/status\?*)
           [ "$STATUS_FAIL" = "status-fail" ] && return 1
           jq -n --arg ctx "$GUARD_CONTEXT" --arg s "$(cat "$CASE_DIR/store")" \
             '{statuses: (if $s == "" then [] else [{context: $ctx, state: $s}] end)}'

@@ -332,6 +332,9 @@ jobs:
           # only means "the loop has not reported for this head yet", and a
           # success on that head shows it has. A genuine failure still posts.
           # The dispatch run is unchanged: it starts after the summary exists.
+          # This is best-effort, not serialization: a success posted between
+          # the status read and the pending post can still be replaced, but
+          # that window is two consecutive API calls, not a whole run.
           reconcile_guard_verdict_before_post() {
             local first_state="$STATE"
             local saved_found="$FOUND"
@@ -363,7 +366,7 @@ jobs:
               return 0
             fi
 
-            if ! status_json="$(gh api "repos/$REPO/commits/$HEAD_SHA/status")" ||
+            if ! status_json="$(gh api "repos/$REPO/commits/$HEAD_SHA/status?per_page=100")" ||
               ! current_guard_state="$(printf '%s\n' "$status_json" |
                 jq -r --arg ctx "$GUARD_CONTEXT" \
                   '[.statuses[]? | select(.context == $ctx) | .state] | first // ""')"; then
