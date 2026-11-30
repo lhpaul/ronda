@@ -378,7 +378,7 @@ POST_FUNCTIONS="$(
 run_test "post_functions_extractable" "yes" \
   "$(printf '%s\n' "$POST_FUNCTIONS" | grep -c '() {' | grep -x 3 > /dev/null && echo yes || echo no)"
 run_test "guard_status_posted_through_reconciliation" "yes" \
-  "$(contains '          post_reviewer_loop_guard_status')"
+  "$(grep -qx '          post_reviewer_loop_guard_status' "$WORKFLOW" && echo yes || echo no)"
 run_test "single_guard_verdict_post_site" "1" \
   "$(grep -c -- '-f state="$STATE"' "$WORKFLOW" | tr -d ' ')"
 # Concurrency is deliberately unchanged: one group for every writer would let
@@ -494,6 +494,12 @@ run_test "slow_prt_unchanged_comments_do_not_replace_success" "success|0|1" \
 # post time: the re-read posts success instead of a stale failure.
 run_test "slow_prt_stale_failure_read_reconciles_to_success" "success|1|1" \
   "$(guard_post_sequence e "$PRT" 1 "$ESCALATED_STALE" "$CLEAN_LIVE" success)"
+# A failed re-read keeps the first verdict: a real failure read first still
+# posts failure, never a pending that the success check could then skip.
+run_test "slow_prt_reread_failure_keeps_first_failure" "failure|1|1" \
+  "$(guard_post_sequence n "$PRT" 1 "$ESCALATED_LIVE" "" success comments-fail)"
+run_test "slow_prt_reread_failure_keeps_first_pending" "pending|1|1" \
+  "$(guard_post_sequence o "$PRT" 1 "$CLEAN_STALE" "" none comments-fail)"
 # The reverse order still converges: pending first, success later.
 run_test "fast_prt_pending_before_loop_posts_pending" "pending|1|1" \
   "$(guard_post_sequence f "$PRT" 0 "" "" none)"
