@@ -320,6 +320,83 @@ jobs:
             fi
           }
 
+          # Stale-read reconciliation (#196): the pull_request_target runs and
+          # the summary-dispatch run use different concurrency groups, so they
+          # are not serialized. A pull_request_target run can read the comments
+          # before pr-review-loop.sh posts its new summary, and the dispatch run
+          # can post `success` for the same head before the slower run posts.
+          # Before a pull_request_target run posts a non-success verdict, it
+          # re-reads the summary and recomputes the verdict, so a summary the
+          # loop posted in between wins. A pending verdict then never replaces
+          # a `success` already posted for the same head and context: pending
+          # only means "the loop has not reported for this head yet", and a
+          # success on that head shows it has. A genuine failure still posts.
+          # The dispatch run is unchanged: it starts after the summary exists.
+          # This is best-effort, not serialization: a success posted between
+          # the status read and the pending post can still be replaced, but
+          # that window is two consecutive API calls, not a whole run.
+          reconcile_guard_verdict_before_post() {
+            local first_state="$STATE"
+            local saved_found="$FOUND"
+            local saved_body="$LATEST_SUMMARY_BODY"
+            local status_json
+            local current_guard_state
+
+            POST_GUARD_STATUS=true
+            if [ "${EVENT_NAME:-}" != "pull_request_target" ] || [ "$STATE" = "success" ]; then
+              return 0
+            fi
+
+            FOUND=0
+            LATEST_SUMMARY_BODY=""
+            fetch_reviewer_loop_summary_count
+            if [ "$COMMENTS_FETCH_FAILED" = "true" ]; then
+              echo "WARN: re-read of the reviewer-loop summary failed; keeping the first verdict '${first_state}'." >&2
+              COMMENTS_FETCH_FAILED=false
+              FOUND="$saved_found"
+              LATEST_SUMMARY_BODY="$saved_body"
+            fi
+            summarize_reviewer_loop_result
+            reviewer_loop_guard_verdict
+            if [ "$STATE" != "$first_state" ]; then
+              echo "Re-read of the reviewer-loop summary changed the guard verdict from '${first_state}' to '${STATE}'."
+            fi
+
+            if [ "$STATE" != "pending" ]; then
+              return 0
+            fi
+
+            if ! status_json="$(gh api "repos/$REPO/commits/$HEAD_SHA/status?per_page=100")" ||
+              ! current_guard_state="$(printf '%s\n' "$status_json" |
+                jq -r --arg ctx "$GUARD_CONTEXT" \
+                  '[.statuses[]? | select(.context == $ctx) | .state] | first // ""')"; then
+              echo "WARN: could not read the current guard status for ${HEAD_SHA}; posting the pending verdict." >&2
+              return 0
+            fi
+
+            if [ "$current_guard_state" = "success" ]; then
+              POST_GUARD_STATUS=false
+              echo "Guard status for ${HEAD_SHA} is already 'success' from a newer run; not replacing it with 'pending'."
+            fi
+          }
+
+          post_reviewer_loop_guard_status() {
+            reconcile_guard_verdict_before_post
+
+            if [ "$POST_GUARD_STATUS" != "true" ]; then
+              return 0
+            fi
+
+            gh api \
+              --method POST \
+              "repos/$REPO/statuses/$HEAD_SHA" \
+              -f state="$STATE" \
+              -f description="$DESCRIPTION" \
+              -f context="$GUARD_CONTEXT"
+
+            echo "Posted commit status '${STATE}' for SHA ${HEAD_SHA} with context '${GUARD_CONTEXT}'."
+          }
+
           reviewer_summary_allows_regression() {
             { [ "$LATEST_SUMMARY_RESULT" = "clean" ] ||
               [ "$LATEST_SUMMARY_RESULT" = "skipped" ]; } &&
@@ -534,15 +611,7 @@ jobs:
 
           echo "Latest reviewer-loop summary result: ${LATEST_SUMMARY_RESULT}; head match: ${LATEST_SUMMARY_HEAD_MATCHES}."
           reviewer_loop_guard_verdict
-
-          gh api \
-            --method POST \
-            "repos/$REPO/statuses/$HEAD_SHA" \
-            -f state="$STATE" \
-            -f description="$DESCRIPTION" \
-            -f context="$GUARD_CONTEXT"
-
-          echo "Posted commit status '${STATE}' for SHA ${HEAD_SHA} with context '${GUARD_CONTEXT}'."
+          post_reviewer_loop_guard_status
 
           if [ "$LABEL_POLICY_FAILED" = "true" ]; then
             echo "PR policy label mutation failed after reviewer-loop guard status was posted."
