@@ -545,6 +545,60 @@ output could not be classified). This path is latent while
 `apply-readiness-labels.sh --inspect-pr-agent` reports
 `verification_only: false` (since #2069), and the override does not satisfy it.
 
+### Human exception for failing readiness checks (#197)
+
+Sometimes a human accepts that a check stays red on a head, for example a
+review check that fails with "changes too large" on a template sync. Without a
+recorded decision, `apply-readiness-labels.sh` refuses readiness with
+`REASON=ci-failing`, and the labels have to be added by hand. Instead, a human
+with write access records the exception as a PR conversation comment whose
+**first line** is the marker:
+
+```text
+<!-- readiness-check-exception:v1 {"head":"<full 40-character head SHA>","checks":["<exact check name>","<exact check name>"],"reason":"<why the red checks are accepted>"} -->
+```
+
+Free text may follow on later lines. The exception counts only when all of
+these hold when readiness reads it:
+
+- `head` equals the current PR head. A new push voids the exception, because
+  the marker names another head.
+- `checks` is a non-empty list of exact check names, as the PR's checks list
+  shows them. There are no patterns, and a check without a name can never be
+  covered.
+- `reason` is a non-empty string. An optional `by` field must equal the
+  comment author.
+- The author is a GitHub user (not a bot or app) whose live repository
+  permission is `admin`, `maintain` or `write`.
+
+As with the override above, the marker must open the comment, and agents never
+post it.
+
+`apply-readiness-labels.sh` reads the exceptions only when non-reviewer checks
+are failing, and only those checks can be excepted. Every failing check must be
+named by a valid exception for the current head, and exceptions from several
+humans can be combined. Anything else keeps `REASON=ci-failing`. That includes
+an exception for another head or another check, an author without permission,
+and a comment or permission read that fails. Pending checks and reviewer
+checks are never excepted. The final pre-apply revalidation reads the
+exceptions again, so a check that turns red later and is not named refuses
+with `reviewer-state-changed`.
+
+Whenever failing checks were evaluated, the verdict adds
+`CHECK_EXCEPTION_STATUS` (`covered`, `partial`, `none` or `unreadable`),
+`EXCEPTED_CHECK_COUNT`, `EXCEPTED_CHECKS` and `CHECK_EXCEPTIONS_JSON`, which
+lists who accepted which checks, on which head, why, and in which comment.
+With `--json`, the same data is in `checkExceptionStatus`,
+`exceptedCheckCount` and `checkExceptions`. `FAILING_CHECK_COUNT` still
+reports the raw number of red checks. When an excepted PR is recorded in the
+PR disposition ledger, pass the `CHECK_EXCEPTIONS_JSON` array as
+`verification.check_exceptions` to `run-epic-audit-trail.sh`. The ledger
+then shows a **Human check exceptions** list under Verification Evidence.
+
+The exception only affects readiness labels. It does not grant merge
+authority, and it does not change the checks themselves, so branch protection
+and the delegated merge gates still decide on their own evidence.
+
 ### Published evidence and verification
 
 The local reviewer receives the complete PR body and every issue-comment page

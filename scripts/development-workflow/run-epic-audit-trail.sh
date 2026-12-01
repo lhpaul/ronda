@@ -369,7 +369,19 @@ render_pr_disposition() {
       "- Unresolved thread count: " + (($v.unresolved_thread_count // "unknown") | tostring),
       "- PR merge state: " + (($v.merge_state // "unknown") | tostring),
       "- Issue state: " + (($v.issue_state // "unknown") | tostring),
-      "- Project status: " + (($v.project_status // "unknown") | tostring)
+      "- Project status: " + (($v.project_status // "unknown") | tostring),
+      # Human check exceptions (#197): the CHECK_EXCEPTIONS_JSON objects
+      # apply-readiness-labels.sh reported, so the ledger names every red
+      # check that was accepted, for which head, by whom and why.
+      (($v.check_exceptions // []) | if type == "array" then . else [] end
+        | if length == 0 then empty else
+            "- Human check exceptions:",
+            (.[] | select(type == "object") |
+              "  - `" + ((.checks // []) | map(tostring | gsub("`"; "\u0027")) | join("`, `")) + "` on head `" +
+              ((.head // "") | tostring) + "` by `" + ((.by // "") | tostring) + "`: " +
+              ((.reason // "") | tostring | gsub("[\\r\\n]+"; " ")) +
+              (if (.comment_url // "") != "" then " ([exception comment](" + (.comment_url | tostring) + "))" else "" end))
+          end)
     ')" || error_exit "failed to render verification evidence (jq error above)"
     printf '%s\n' "$rendered"
     printf '\n### Protocol Deviations\n\n'

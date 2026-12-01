@@ -595,6 +595,21 @@ unchanged by either):
                               mutates (gh/jq failure, or no --branch on a
                               non-workflow checkout); fix gh/jq or pass --branch
 
+Human check exceptions (#197): a failing non-reviewer check does not refuse
+when a PR conversation comment whose FIRST line is
+  <!-- readiness-check-exception:v1 {"head":"<40-hex head>","checks":["<exact check name>"],"reason":"<why>"} -->
+names it for the CURRENT head, and its author is a GitHub User with live
+admin, maintain or write permission (optional "by" must equal the author).
+Every failing check must be covered; a marker for another head, a check it
+does not name, a bot author, an author without that permission, or an
+unreadable comment/permission read leaves ci-failing in place (fail closed).
+Pending checks and reviewer checks are never excepted. The exception is
+re-read in the final pre-apply revalidation. Whenever failing checks were
+evaluated, the verdict adds CHECK_EXCEPTION_STATUS=<covered|partial|none|
+unreadable>, EXCEPTED_CHECK_COUNT, EXCEPTED_CHECKS and CHECK_EXCEPTIONS_JSON
+(who, head, checks, reason, comment) — with --json: checkExceptionStatus,
+exceptedCheckCount, checkExceptions. Agents never post this marker.
+
 Prints RESULT=<labeled|would-label|refused|escalate> and REASON=<slug>.
 Exit codes: 0 labeled, 1 refused, 2 escalate (state could not be read).
 Refusal reasons: reviewer-check-absent, reviewer-check-not-completed,
@@ -701,6 +716,12 @@ failing_count=0
 # (e.g. the ownership guard, which runs before any label-presence capture) —
 # default "0" so an early refusal/escalation never attempts a removal.
 label_initially_present="0"
+# Human check exception state (#197). An empty status means no failing check
+# was evaluated against exceptions; emit_verdict then prints nothing extra.
+check_exception_status=""
+check_exception_json='[]'
+excepted_checks=""
+excepted_count=0
 
 # configured_ready_reviewer_platforms — the platforms whose check run gates
 # readiness. Mirrors item-completion-self-check.sh's configured_review_platforms:
@@ -1725,6 +1746,13 @@ emit_verdict() {
     PENDING_CHECK_COUNT "$pending_count" \
     FAILING_CHECK_COUNT "$failing_count" \
     DRY_RUN "$dry_run"
+  if [ -n "$check_exception_status" ]; then
+    workflow_diagnostic_kvs \
+      CHECK_EXCEPTION_STATUS "$check_exception_status" \
+      EXCEPTED_CHECK_COUNT "$excepted_count" \
+      EXCEPTED_CHECKS "$excepted_checks" \
+      CHECK_EXCEPTIONS_JSON "$check_exception_json"
+  fi
   if [ -n "${_adapter_evidence_diff:-}" ]; then
     local evidence_recovery_command
     printf -v evidence_recovery_command \
@@ -1734,8 +1762,13 @@ emit_verdict() {
       EVIDENCE_RECOVERY "Inspect the named comment IDs at https://github.com/$repo/pull/$pr_number#issuecomment-ID (body means PR description). Keep readiness withheld. Restore unintended changes if possible; revision changes remain evidence changes. From the PR branch checkout, run the standard ready review: $evidence_recovery_command . Then retry readiness; do not edit evidence comments after review. Missing or inconsistent manifests cannot reliably identify changed sources and require a fresh standard review to establish a diagnosable baseline."
   fi
   if [ "$json_output" = "true" ]; then
-    python3 -c 'import json,sys; print(json.dumps(dict(result=sys.argv[1], reason=sys.argv[2], prNumber=sys.argv[3], repo=sys.argv[4], label=sys.argv[5], headSha=sys.argv[6], reviewerReport=sys.argv[7], blockingFindingCount=int(sys.argv[8]), pendingCheckCount=int(sys.argv[9]), failingCheckCount=int(sys.argv[10]), dryRun=(sys.argv[11] == "true"))))' \
-      "$result" "$reason" "$pr_number" "$repo" "$label" "$head_sha" "$reviewer_report" "$blocking_count" "$pending_count" "$failing_count" "$dry_run" | workflow_redact_json
+    python3 -c 'import json,sys
+d = dict(result=sys.argv[1], reason=sys.argv[2], prNumber=sys.argv[3], repo=sys.argv[4], label=sys.argv[5], headSha=sys.argv[6], reviewerReport=sys.argv[7], blockingFindingCount=int(sys.argv[8]), pendingCheckCount=int(sys.argv[9]), failingCheckCount=int(sys.argv[10]), dryRun=(sys.argv[11] == "true"))
+if sys.argv[12]:
+    d.update(checkExceptionStatus=sys.argv[12], exceptedCheckCount=int(sys.argv[13]), checkExceptions=json.loads(sys.argv[14]))
+print(json.dumps(d))' \
+      "$result" "$reason" "$pr_number" "$repo" "$label" "$head_sha" "$reviewer_report" "$blocking_count" "$pending_count" "$failing_count" "$dry_run" \
+      "$check_exception_status" "$excepted_count" "$check_exception_json" | workflow_redact_json
   fi
 }
 
@@ -2404,6 +2437,59 @@ if [ "$reviewer_blocking" -gt 0 ] || [ "$verdict_blocking" -gt 0 ]; then
   refuse "blocking-findings"
 fi
 
+# readiness_check_exceptions_cover <baseline_json> — human check exceptions
+# (#197). Reads the failing check names from the CI baseline and the valid
+# readiness-check-exception:v1 markers for head_sha (workflow-lib.sh), and
+# returns 0 only when EVERY failing check is named by one of them. Sets the
+# check_exception_* fields emit_verdict reports: covered, partial (some
+# failing check is not named), none (no valid exception names a failing
+# check) or unreadable (a read failed; fail closed). Only exact .name or
+# .context values are matched; a check with neither can never be covered.
+readiness_check_exceptions_cover() {
+  local baseline_arg="$1" failing_names exceptions cover uncovered_n
+  failing_names="$(printf '%s\n' "$baseline_arg" | jq -c '
+    [ .[] | select(
+        (((.conclusion // "") | ascii_upcase) == "FAILURE")
+        or (((.conclusion // "") | ascii_upcase) == "CANCELLED")
+        or (((.conclusion // "") | ascii_upcase) == "TIMED_OUT")
+        or (((.conclusion // "") | ascii_upcase) == "ACTION_REQUIRED")
+        or (((.conclusion // "") | ascii_upcase) == "STARTUP_FAILURE")
+        or (((.state // "") | ascii_upcase) == "FAILURE")
+        or (((.state // "") | ascii_upcase) == "ERROR")
+      ) | (.name // .context // "") ]
+  ' 2>/dev/null)" || failing_names=""
+  check_exception_json='[]'
+  excepted_checks=""
+  excepted_count=0
+  if [ -z "$failing_names" ] ||
+      ! exceptions="$(workflow_readiness_check_exceptions_json "$repo" "$pr_number" "$head_sha")" ||
+      ! cover="$(workflow_readiness_check_exception_cover "$failing_names" "$exceptions")" ||
+      [ -z "$cover" ]; then
+    check_exception_status="unreadable"
+    return 1
+  fi
+  if ! check_exception_json="$(printf '%s\n' "$cover" | jq -c '.exceptions')" ||
+      ! excepted_checks="$(printf '%s\n' "$cover" | jq -r '.covered | join(",")')" ||
+      ! excepted_count="$(printf '%s\n' "$cover" | jq -r '.covered | length')" ||
+      ! uncovered_n="$(printf '%s\n' "$cover" | jq -r '.uncovered | length')"; then
+    check_exception_status="unreadable"
+    check_exception_json='[]'
+    excepted_checks=""
+    excepted_count=0
+    return 1
+  fi
+  if [ "$uncovered_n" -eq 0 ] && [ "$excepted_count" -gt 0 ]; then
+    check_exception_status="covered"
+    return 0
+  fi
+  if [ "$excepted_count" -gt 0 ]; then
+    check_exception_status="partial"
+  else
+    check_exception_status="none"
+  fi
+  return 1
+}
+
 # --- 3. Non-reviewer checks must not be pending or failing ------------------
 normalized=""
 if ! normalized="$(printf '%s\n' "$pr_json" | normalize_status_check_rollup 2>/dev/null)" || [ -z "$normalized" ]; then
@@ -2464,9 +2550,14 @@ if [ "$pending_count" -gt 0 ] && [ "$label" != "ready-for-regression" ]; then
   refuse "ci-pending"
 fi
 if [ "$failing_count" -gt 0 ]; then
-  result="refused"
-  reason="ci-failing"
-  refuse "ci-failing"
+  # Human check exceptions (#197): a failing check counts as accepted only
+  # when a valid readiness-check-exception:v1 marker for THIS head names it.
+  # Anything else, including an unreadable exception read, still refuses.
+  if ! readiness_check_exceptions_cover "$baseline_json"; then
+    result="refused"
+    reason="ci-failing"
+    refuse "ci-failing"
+  fi
 fi
 
 # --- 4. Apply ---------------------------------------------------------------
@@ -2622,7 +2713,16 @@ revalidate_ci_state() {
       ) ] | length
   ' 2>/dev/null)" || return 1
   if [ "$failing_arg" -gt 0 ]; then
-    return 1
+    # Re-read the exceptions too: a deleted marker, a revoked permission or a
+    # newly failing check that no exception names refuses here (#197).
+    readiness_check_exceptions_cover "$baseline_arg" || return 1
+  elif [ -n "$check_exception_status" ]; then
+    # The excepted checks went green on re-read: the verdict no longer rests
+    # on an exception, so none is reported.
+    check_exception_status=""
+    check_exception_json='[]'
+    excepted_checks=""
+    excepted_count=0
   fi
   if [ "$pending_arg" -gt 0 ] && [ "$label" != "ready-for-regression" ]; then
     return 1

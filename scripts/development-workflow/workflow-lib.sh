@@ -5116,6 +5116,87 @@ workflow_reviewer_human_override_json() {
   return 1
 }
 
+# Human exception for failing readiness checks (#197). A human accepts named
+# red checks for ONE head with a PR conversation comment whose FIRST line is
+# exactly:
+#
+#   <!-- readiness-check-exception:v1 {"head":"<40-hex sha>","checks":["<exact check name>",...],"reason":"<why>"} -->
+#
+# An exception is valid only when all of these hold at read time:
+#   - head equals the CURRENT PR head passed by the caller (a push voids it,
+#     because the old marker names another head);
+#   - checks is a non-empty array of non-empty strings, each an exact check
+#     name (no patterns; a check without a name can never be covered);
+#   - reason is a non-empty string, and an optional "by" equals the author;
+#   - the author is a GitHub User (not a Bot/App) whose live repository
+#     permission is admin, maintain or write.
+# The marker must open the comment, so a summary or doc quoting it does not
+# count. Agents never post this marker; it is a human decision. The reason is
+# flattened the same way as the reviewer-loop override above.
+# Prints one JSON array (newest first, possibly empty) of {head, checks, by,
+# reason, comment_id, comment_url, created_at} and returns 0; returns 1 when
+# anything cannot be read (fail closed: the caller then covers nothing).
+# The comment and permission reads use only gh api, so this function ports
+# unchanged to any consumer of the shared workflow-lib.sh.
+workflow_readiness_check_exceptions_json() {
+  local repo="${1:-}" pr="${2:-}" head="${3:-}"
+  local candidates candidate login permission valid='[]' perm_cache=""
+  [ -n "$repo" ] && [[ "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  candidates="$(set -o pipefail; gh api "repos/$repo/issues/$pr/comments" --paginate --slurp 2>/dev/null |
+    jq -c --arg head "$head" '
+      def trim: gsub("^\\s+|\\s+$"; "");
+      [.[]? | if type == "array" then .[] else . end | select(type == "object")
+        | . as $c
+        | (($c.body // "") | capture("\\A[ \\t\\r\\n]*<!-- readiness-check-exception:v1 (?<json>\\{[^\\n]*\\}) -->[ \\t]*(?:\\r?\\n|\\z)")?) as $m
+        | select($m != null)
+        | ($m.json | try fromjson catch null) as $o
+        | select(($o | type) == "object")
+        | select(($o.head // "") == $head)
+        | select((($o.checks // null) | type) == "array" and ($o.checks | length) > 0)
+        | select(all($o.checks[]; type == "string" and (trim | length) > 0))
+        | select((($o.reason // null) | type) == "string" and ($o.reason | trim | length) > 0)
+        | select(($c.user.type // "") == "User" and (($c.user.login // "") | length) > 0)
+        | select((($o.by // $c.user.login) | tostring) == $c.user.login)
+        | {head: $head, checks: ($o.checks | map(trim) | unique), by: $c.user.login,
+           reason: ($o.reason | trim | gsub("[\\r\\n\\t]+"; " ") | gsub("<"; "‹") | gsub(">"; "›") | gsub("`"; "\u0027") | .[0:500]),
+           comment_id: ($c.id // null), comment_url: ($c.html_url // ""),
+           created_at: ($c.created_at // "")}]
+      | sort_by(.created_at) | reverse | .[]')" || return 1
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    login="$(printf '%s' "$candidate" | jq -r '.by // ""')" || return 1
+    [ -n "$login" ] || continue
+    # One live permission read per author; a failed read (non-collaborator
+    # 404 included) simply leaves that author's exceptions out.
+    permission="$(printf '%s\n' "$perm_cache" | sed -n "s/^${login}=//p" | head -1)"
+    if [ -z "$permission" ]; then
+      permission="$(gh api "repos/$repo/collaborators/$login/permission" --jq '.permission // ""' 2>/dev/null)" || permission=""
+      perm_cache="${perm_cache}${login}=${permission:-none}"$'\n'
+    fi
+    case "$permission" in
+      admin|maintain|write)
+        valid="$(printf '%s' "$valid" | jq -c --argjson e "$candidate" '. + [$e]')" || return 1
+        ;;
+    esac
+  done <<<"$candidates"
+  printf '%s\n' "$valid"
+}
+
+# workflow_readiness_check_exception_cover <failing_names_json> <exceptions_json>
+# Prints {covered:[names], uncovered:[names], exceptions:[used exceptions]}.
+# A failing check is covered only when its exact, non-empty name appears in a
+# valid exception's checks list; an empty name is always uncovered.
+workflow_readiness_check_exception_cover() {
+  jq -cn --argjson failing "${1:-[]}" --argjson ex "${2:-[]}" '
+    ($failing | map(tostring) | unique) as $f
+    | ([$ex[]?.checks[]?] | unique) as $named
+    | {covered: [$f[] | . as $n | select($n != "" and any($named[]; . == $n))],
+       uncovered: [$f[] | . as $n | select($n == "" or (any($named[]; . == $n) | not))]}
+    | . as $r
+    | $r + {exceptions: [$ex[]? | select(any(.checks[]?; . as $n | any($r.covered[]; . == $n)))]}'
+}
+
 # Shared loop/readiness decision. The caller authenticates the request and
 # binds it to this head using the existing PR-Agent selector before calling.
 workflow_pr_agent_evidence_verdict() {
