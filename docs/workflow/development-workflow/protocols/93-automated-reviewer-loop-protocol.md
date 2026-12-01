@@ -564,15 +564,16 @@ these hold when readiness reads it:
 - `head` equals the current PR head. A new push voids the exception, because
   the marker names another head.
 - `checks` is a non-empty list of exact check names, as the PR's checks list
-  shows them. There are no patterns, and a check without a name can never be
-  covered.
+  shows them, after trimming surrounding whitespace. There are no patterns,
+  and a check without a name can never be covered.
 - `reason` is a non-empty string. An optional `by` field must equal the
   comment author.
 - The author is a GitHub user (not a bot or app) whose live repository
   permission is `admin`, `maintain` or `write`.
 
 As with the override above, the marker must open the comment, and agents never
-post it.
+post it. The check binds to the comment's original author: an edit by someone
+else does not change who the exception is attributed to.
 
 `apply-readiness-labels.sh` reads the exceptions only when non-reviewer checks
 are failing, and only those checks can be excepted. Every failing check must be
