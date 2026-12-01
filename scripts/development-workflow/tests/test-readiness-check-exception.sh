@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
+# The MOCK_* variables are read by the sourced readiness fixture, which also
+# defines the fixtures and counters used here.
+# shellcheck disable=SC2034,SC2154
 # test-readiness-check-exception.sh - human check exceptions for the
 # readiness-label gate (#197).
 # covers: scripts/development-workflow/apply-readiness-labels.sh
