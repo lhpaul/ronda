@@ -5125,8 +5125,9 @@ workflow_reviewer_human_override_json() {
 # An exception is valid only when all of these hold at read time:
 #   - head equals the CURRENT PR head passed by the caller (a push voids it,
 #     because the old marker names another head);
-#   - checks is a non-empty array of non-empty strings, each an exact check
-#     name (no patterns; a check without a name can never be covered);
+#   - checks is an array of non-empty strings, each an exact check name after
+#     trimming (no patterns; an empty list covers nothing, and a check without
+#     a name can never be covered);
 #   - reason is a non-empty string, and an optional "by" equals the author;
 #   - the author is a GitHub User (not a Bot/App) whose live repository
 #     permission is admin, maintain or write.
@@ -5153,7 +5154,7 @@ workflow_readiness_check_exceptions_json() {
         | ($m.json | try fromjson catch null) as $o
         | select(($o | type) == "object")
         | select(($o.head // "") == $head)
-        | select((($o.checks // null) | type) == "array" and ($o.checks | length) > 0)
+        | select((($o.checks // null) | type) == "array")
         | select(all($o.checks[]; type == "string" and (trim | length) > 0))
         | select((($o.reason // null) | type) == "string" and ($o.reason | trim | length) > 0)
         | select(($c.user.type // "") == "User" and (($c.user.login // "") | length) > 0)
@@ -5191,8 +5192,8 @@ workflow_readiness_check_exception_cover() {
   jq -cn --argjson failing "${1:-[]}" --argjson ex "${2:-[]}" '
     ($failing | map(tostring) | unique) as $f
     | ([$ex[]?.checks[]?] | unique) as $named
-    | {covered: [$f[] | . as $n | select($n != "" and any($named[]; . == $n))],
-       uncovered: [$f[] | . as $n | select($n == "" or (any($named[]; . == $n) | not))]}
+    | [$f[] | . as $n | select($n != "" and any($named[]; . == $n))] as $covered
+    | {covered: $covered, uncovered: ($f - $covered)}
     | . as $r
     | $r + {exceptions: [$ex[]? | select(any(.checks[]?; . as $n | any($r.covered[]; . == $n)))]}'
 }

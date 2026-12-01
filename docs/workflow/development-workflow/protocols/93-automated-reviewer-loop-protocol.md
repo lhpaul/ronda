@@ -563,7 +563,7 @@ these hold when readiness reads it:
 
 - `head` equals the current PR head. A new push voids the exception, because
   the marker names another head.
-- `checks` is a non-empty list of exact check names, as the PR's checks list
+- `checks` is a list of exact check names, as the PR's checks list
   shows them, after trimming surrounding whitespace. There are no patterns,
   and a check without a name can never be covered.
 - `reason` is a non-empty string. An optional `by` field must equal the

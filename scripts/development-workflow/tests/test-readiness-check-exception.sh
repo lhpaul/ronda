@@ -128,6 +128,10 @@ _expect_refused empty_checks none
 MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "$H40" '["Ronda review",7,"Ronda dogfood"]')]"
 _expect_refused non_string_check none
 
+# A blank reason is not a valid exception.
+MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "$H40" "$BOTH" | jq -c '.body |= sub("Accepted: changes too large for the review model"; "  ")')]"
+_expect_refused blank_reason none
+
 # Author permission: read access, no access, and a bot are all ignored.
 MOCK_ISSUE_COMMENTS="[$(_exception reader User "$H40" "$BOTH")]"
 _expect_refused read_permission none
@@ -160,7 +164,7 @@ run_test "pending_not_excepted" "ci-pending" "$(field "$result" REASON)"
 MOCK_PR_JSON="$(_ci_state SUCCESS SUCCESS)"
 result="$(run_helper)"
 run_test "green_ci_labels" "labeled" "$(field "$result" RESULT)"
-run_test "green_ci_no_exception_status" "" "$(field "$result" CHECK_EXCEPTION_STATUS)"
+run_test "green_ci_no_exception_fields" "0" "$(printf '%s\n' "${result#*|}" | grep -c '^\(CHECK_EXCEPTION_STATUS\|EXCEPTED_CHECK\|CHECK_EXCEPTIONS_JSON\)' || true)"
 run_test "green_ci_no_comment_read" "0" "$(call_count 'issues/42/comments' | head -1)"
 
 echo ""
@@ -199,8 +203,20 @@ echo ""
 echo "=== Area 4: library helpers and the disposition ledger ==="
 
 cover="$(workflow_readiness_check_exception_cover '["Ronda review",""]' '[{"checks":["Ronda review",""]}]')"
-run_test "cover_empty_name_never_covered" '[""]' "$(printf '%s' "$cover" | jq -c '.uncovered')"
-run_test "lib_rejects_non_hex_head" "1" "$(workflow_readiness_check_exceptions_json acme/widgets 42 HEAD >/dev/null 2>&1; echo $?)"
+run_test "cover_empty_name_never_covered" '{"covered":["Ronda review"],"uncovered":[""]}' "$(printf '%s' "$cover" | jq -c '{covered, uncovered}')"
+cover="$(workflow_readiness_check_exception_cover '["Ronda review"]' '[{"checks":["Ronda"]}]')"
+run_test "cover_prefix_is_not_a_match" '{"covered":[],"uncovered":["Ronda review"]}' "$(printf '%s' "$cover" | jq -c '{covered, uncovered}')"
+
+# The library refuses a non-40-hex head even when a marker names that head.
+_lib_exceptions() {
+  PATH="$_BIN:$PATH" MOCK_ISSUE_COMMENTS="$MOCK_ISSUE_COMMENTS" MOCK_PERMS="$MOCK_PERMS" \
+    MOCK_CALL_LOG="$_CALL_LOG" MOCK_TMP_ROOT="$TMP_ROOT" \
+    workflow_readiness_check_exceptions_json acme/widgets 42 "$1"
+}
+MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "$H40" "$BOTH")]"
+run_test "lib_accepts_hex_head" "1" "$(_lib_exceptions "$H40" | jq 'length')"
+MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "${H40:0:12}" "$BOTH")]"
+run_test "lib_rejects_non_hex_head" "1" "$(_lib_exceptions "${H40:0:12}" >/dev/null 2>&1; echo $?)"
 
 disposition="$TMP_ROOT/disposition.json"
 jq -n --arg head "$H40" '{scope_source:"item", item:{number:1,title:"t"},
