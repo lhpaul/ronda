@@ -188,6 +188,10 @@ _expect_refused by_mismatch none
 MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "$H40" "$BOTH" '' 'Summary quoting the marker: ')]"
 _expect_refused quoted_marker none
 
+# Not even leading blank lines may precede it: the marker is the first line.
+MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "$H40" "$BOTH" '' $'\n\n')]"
+_expect_refused marker_after_blank_lines none
+
 # An unreadable comment read covers nothing.
 MOCK_ISSUE_COMMENTS='[{"broken"'
 _expect_refused unreadable_comments unreadable

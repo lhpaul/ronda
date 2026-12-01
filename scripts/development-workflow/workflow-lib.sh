@@ -5132,8 +5132,9 @@ workflow_reviewer_human_override_json() {
 #   - the author is a GitHub User (not a Bot/App) whose live repository
 #     permission is admin, maintain or write. A 404 permission read (not a
 #     collaborator) only drops that author; any other failed read returns 1.
-# The marker must open the comment, so a summary or doc quoting it does not
-# count. Agents never post this marker; it is a human decision. The reason is
+# The marker must be on the comment's first line (only spaces or tabs before
+# it, no leading blank lines), so a summary or doc quoting it does not count.
+# Agents never post this marker; it is a human decision. The reason is
 # flattened the same way as the reviewer-loop override above.
 # Prints one JSON array (newest first, possibly empty) of {head, checks, by,
 # reason, comment_id, comment_url, created_at} and returns 0; returns 1 when
@@ -5150,7 +5151,7 @@ workflow_readiness_check_exceptions_json() {
       def trim: gsub("^\\s+|\\s+$"; "");
       [.[]? | if type == "array" then .[] else . end | select(type == "object")
         | . as $c
-        | (($c.body // "") | capture("\\A[ \\t\\r\\n]*<!-- readiness-check-exception:v1 (?<json>\\{[^\\n]*\\}) -->[ \\t]*(?:\\r?\\n|\\z)")?) as $m
+        | (($c.body // "") | capture("\\A[ \\t]*<!-- readiness-check-exception:v1 (?<json>\\{[^\\n]*\\}) -->[ \\t]*(?:\\r?\\n|\\z)")?) as $m
         | select($m != null)
         | ($m.json | try fromjson catch null) as $o
         | select(($o | type) == "object")

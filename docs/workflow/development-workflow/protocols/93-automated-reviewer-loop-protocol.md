@@ -571,8 +571,9 @@ these hold when readiness reads it:
 - The author is a GitHub user (not a bot or app) whose live repository
   permission is `admin`, `maintain` or `write`.
 
-As with the override above, the marker must open the comment, and agents never
-post it. The check binds to the comment's original author: an edit by someone
+The marker must be on the comment's first line, with nothing but spaces or
+tabs before it and no leading blank lines. As with the override above, agents
+never post it. The check binds to the comment's original author: an edit by someone
 else does not change who the exception is attributed to.
 
 `apply-readiness-labels.sh` reads the exceptions only when non-reviewer checks
