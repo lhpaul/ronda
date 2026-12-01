@@ -5130,7 +5130,8 @@ workflow_reviewer_human_override_json() {
 #     a name can never be covered);
 #   - reason is a non-empty string, and an optional "by" equals the author;
 #   - the author is a GitHub User (not a Bot/App) whose live repository
-#     permission is admin, maintain or write.
+#     permission is admin, maintain or write. A 404 permission read (not a
+#     collaborator) only drops that author; any other failed read returns 1.
 # The marker must open the comment, so a summary or doc quoting it does not
 # count. Agents never post this marker; it is a human decision. The reason is
 # flattened the same way as the reviewer-loop override above.
@@ -5141,7 +5142,7 @@ workflow_reviewer_human_override_json() {
 # unchanged to any consumer of the shared workflow-lib.sh.
 workflow_readiness_check_exceptions_json() {
   local repo="${1:-}" pr="${2:-}" head="${3:-}"
-  local candidates candidate login permission valid='[]' perm_cache=""
+  local candidates candidate login permission valid='[]' perm_cache="" perm_err
   [ -n "$repo" ] && [[ "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
   candidates="$(set -o pipefail; gh api "repos/$repo/issues/$pr/comments" --paginate --slurp 2>/dev/null |
@@ -5164,23 +5165,31 @@ workflow_readiness_check_exceptions_json() {
            comment_id: ($c.id // null), comment_url: ($c.html_url // ""),
            created_at: ($c.created_at // "")}]
       | sort_by(.created_at) | reverse | .[]')" || return 1
+  perm_err="$(mktemp)" || return 1
   while IFS= read -r candidate; do
     [ -n "$candidate" ] || continue
-    login="$(printf '%s' "$candidate" | jq -r '.by // ""')" || return 1
+    login="$(printf '%s' "$candidate" | jq -r '.by // ""')" || { rm -f "$perm_err"; return 1; }
     [ -n "$login" ] || continue
-    # One live permission read per author; a failed read (non-collaborator
-    # 404 included) simply leaves that author's exceptions out.
+    # One live permission read per author. Only an explicit HTTP 404 (the
+    # author is not a collaborator) means "no permission" and leaves that
+    # author's exceptions out; any other failed read fails the whole call
+    # closed, so a transient API error can never change which exceptions
+    # count. stderr is captured only on failure, to find the 404.
     permission="$(printf '%s\n' "$perm_cache" | sed -n "s/^${login}=//p" | head -1)"
     if [ -z "$permission" ]; then
-      permission="$(gh api "repos/$repo/collaborators/$login/permission" --jq '.permission // ""' 2>/dev/null)" || permission=""
+      if ! permission="$(gh api "repos/$repo/collaborators/$login/permission" --jq '.permission // ""' 2>"$perm_err")"; then
+        grep -q 'HTTP 404' "$perm_err" 2>/dev/null || { rm -f "$perm_err"; return 1; }
+        permission="none"
+      fi
       perm_cache="${perm_cache}${login}=${permission:-none}"$'\n'
     fi
     case "$permission" in
       admin|maintain|write)
-        valid="$(printf '%s' "$valid" | jq -c --argjson e "$candidate" '. + [$e]')" || return 1
+        valid="$(printf '%s' "$valid" | jq -c --argjson e "$candidate" '. + [$e]')" || { rm -f "$perm_err"; return 1; }
         ;;
     esac
   done <<<"$candidates"
+  rm -f "$perm_err"
   printf '%s\n' "$valid"
 }
 

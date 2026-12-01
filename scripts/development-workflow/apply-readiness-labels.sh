@@ -603,7 +603,8 @@ a GitHub User with live admin, maintain or write permission (optional "by"
 must equal the author).
 Every failing check must be covered; a marker for another head, a check it
 does not name, a bot author, an author without that permission, or an
-unreadable comment/permission read leaves ci-failing in place (fail closed).
+unreadable comment/permission read leaves ci-failing in place (fail closed;
+a 404 permission read only drops that non-collaborator author).
 Pending checks and reviewer checks are never excepted. The exception is
 re-read in the final pre-apply revalidation. Whenever failing checks were
 evaluated, the verdict adds CHECK_EXCEPTION_STATUS=<covered|partial|none|

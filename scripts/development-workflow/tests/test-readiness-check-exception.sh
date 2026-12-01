@@ -17,6 +17,29 @@
 # shellcheck source=scripts/development-workflow/tests/lib/readiness-label-fixture.sh
 source "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/lib/readiness-label-fixture.sh"
 
+# Permission reads: wrap the fixture's temporary gh stub (the fixture file is
+# not changed) so a login can answer like the real API does for a
+# non-collaborator (HTTP 404 on stderr) or fail for another reason (HTTP 502).
+mv "$_BIN/gh" "$_BIN/gh-fixture"
+cat >"$_BIN/gh" <<'WRAP'
+#!/usr/bin/env bash
+case "$*" in
+  *"collaborators/"*"/permission"*)
+    _pl="$(printf '%s' "$*" | sed -n 's#.*collaborators/\([^/]*\)/permission.*#\1#p')"
+    for _l in ${MOCK_404_LOGINS:-}; do
+      [ "$_l" = "$_pl" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    done
+    for _l in ${MOCK_PERM_FAIL_LOGINS:-}; do
+      [ "$_l" = "$_pl" ] && { echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1; }
+    done
+    ;;
+esac
+exec "$(dirname "$0")/gh-fixture" "$@"
+WRAP
+chmod +x "$_BIN/gh"
+export MOCK_404_LOGINS='outsider'
+export MOCK_PERM_FAIL_LOGINS=''
+
 H40='aaaa111000000000000000000000000000000000'
 OTHER40='bbbb222000000000000000000000000000000000'
 
@@ -137,6 +160,18 @@ MOCK_ISSUE_COMMENTS="[$(_exception reader User "$H40" "$BOTH")]"
 _expect_refused read_permission none
 MOCK_ISSUE_COMMENTS="[$(_exception outsider User "$H40" "$BOTH")]"
 _expect_refused no_permission none
+
+# A non-collaborator (404) is only dropped: a valid exception still counts.
+MOCK_ISSUE_COMMENTS="[$(_exception outsider User "$H40" "$BOTH"),$(_exception maintainer User "$H40" "$BOTH" | jq -c '.id = 9003')]"
+result="$(run_helper)"
+run_test "non_collaborator_does_not_block_valid_exception" "labeled" "$(field "$result" RESULT)"
+
+# Any other failed permission read fails closed, even when another author's
+# valid exception would cover every red check.
+export MOCK_PERM_FAIL_LOGINS='writer'
+MOCK_ISSUE_COMMENTS="[$(_exception writer User "$H40" "$BOTH"),$(_exception maintainer User "$H40" "$BOTH" | jq -c '.id = 9004')]"
+_expect_refused permission_read_failure unreadable
+export MOCK_PERM_FAIL_LOGINS=''
 MOCK_PERMS='maintainer=admin writer=write reader=read github-actions[bot]=admin'
 MOCK_ISSUE_COMMENTS="[$(_exception 'github-actions[bot]' Bot "$H40" "$BOTH")]"
 _expect_refused bot_author none

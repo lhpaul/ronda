@@ -580,7 +580,10 @@ are failing, and only those checks can be excepted. Every failing check must be
 named by a valid exception for the current head, and exceptions from several
 humans can be combined. Anything else keeps `REASON=ci-failing`. That includes
 an exception for another head or another check, an author without permission,
-and a comment or permission read that fails. Pending checks and reviewer
+and a comment or permission read that fails. A permission read that returns
+HTTP 404 means the author is not a collaborator: only that author's
+exceptions are dropped. Any other failed read withholds readiness, even when
+another author's exception would cover every red check. Pending checks and reviewer
 checks are never excepted. The final pre-apply revalidation reads the
 exceptions again, so a check that turns red later and is not named refuses
 with `reviewer-state-changed`.
