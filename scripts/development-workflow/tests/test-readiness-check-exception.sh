@@ -36,6 +36,14 @@ case "$*" in
       [ "$_l" = "$_pl" ] && { echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1; }
     done
     ;;
+  *"issues/42/comments"*)
+    # Comment-read failure modes for the exception library (#197): a read
+    # that fails, or one that succeeds with empty output.
+    case "${MOCK_EXC_COMMENTS_MODE:-}" in
+      fail) echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+      empty) exit 0 ;;
+    esac
+    ;;
 esac
 exec "$(dirname "$0")/gh-fixture" "$@"
 WRAP
@@ -195,6 +203,12 @@ _expect_refused marker_after_blank_lines none
 # An unreadable comment read covers nothing.
 MOCK_ISSUE_COMMENTS='[{"broken"'
 _expect_refused unreadable_comments unreadable
+export MOCK_EXC_COMMENTS_MODE=fail
+MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "$H40" "$BOTH")]"
+_expect_refused failed_comment_read unreadable
+export MOCK_EXC_COMMENTS_MODE=empty
+_expect_refused empty_comment_read none
+export MOCK_EXC_COMMENTS_MODE=''
 
 # A pending check is never excepted; ready-for-human-review still refuses it.
 MOCK_PR_JSON="$(_ci_state FAILURE FAILURE | jq -c '.statusCheckRollup[2] |= (.status = "IN_PROGRESS" | .conclusion = null)')"
@@ -259,6 +273,17 @@ MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "$H40" "$BOTH")]"
 run_test "lib_accepts_hex_head" "1" "$(_lib_exceptions "$H40" | jq 'length')"
 MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "${H40:0:12}" "$BOTH")]"
 run_test "lib_rejects_non_hex_head" "1" "$(_lib_exceptions "${H40:0:12}" >/dev/null 2>&1; echo $?)"
+
+# jq and read failures fail closed (#197, PR-Agent follow-up). Malformed
+# comment JSON is also covered end to end by unreadable_comments above.
+MOCK_ISSUE_COMMENTS='[{"broken"'
+run_test "lib_malformed_comments_fails" "1" "$(_lib_exceptions "$H40" >/dev/null 2>&1; echo $?)"
+MOCK_ISSUE_COMMENTS="[$(_exception maintainer User "$H40" "$BOTH")]"
+run_test "lib_comment_read_failure_fails" "1" "$(MOCK_EXC_COMMENTS_MODE=fail _lib_exceptions "$H40" >/dev/null 2>&1; echo $?)"
+run_test "lib_empty_comment_read_excepts_nothing" "[]" "$(MOCK_EXC_COMMENTS_MODE=empty _lib_exceptions "$H40")"
+run_test "cover_malformed_failing_fails" "nonzero" "$(workflow_readiness_check_exception_cover '["Ronda review"' '[]' >/dev/null 2>&1 && echo zero || echo nonzero)"
+run_test "cover_malformed_exceptions_fails" "nonzero" "$(workflow_readiness_check_exception_cover '["Ronda review"]' '[{"checks":' >/dev/null 2>&1 && echo zero || echo nonzero)"
+run_test "cover_empty_exceptions_covers_nothing" '{"covered":[],"uncovered":["Ronda review"]}' "$(workflow_readiness_check_exception_cover '["Ronda review"]' '' | jq -c '{covered, uncovered}')"
 
 disposition="$TMP_ROOT/disposition.json"
 jq -n --arg head "$H40" '{scope_source:"item", item:{number:1,title:"t"},
