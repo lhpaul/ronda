@@ -1748,12 +1748,13 @@ emit_verdict() {
     PENDING_CHECK_COUNT "$pending_count" \
     FAILING_CHECK_COUNT "$failing_count" \
     DRY_RUN "$dry_run"
-  if [ -n "$check_exception_status" ]; then
+  # ${var:-} defaults: emit_verdict is also exercised on its own under set -u.
+  if [ -n "${check_exception_status:-}" ]; then
     workflow_diagnostic_kvs \
       CHECK_EXCEPTION_STATUS "$check_exception_status" \
-      EXCEPTED_CHECK_COUNT "$excepted_count" \
-      EXCEPTED_CHECKS "$excepted_checks" \
-      CHECK_EXCEPTIONS_JSON "$check_exception_json"
+      EXCEPTED_CHECK_COUNT "${excepted_count:-0}" \
+      EXCEPTED_CHECKS "${excepted_checks:-}" \
+      CHECK_EXCEPTIONS_JSON "${check_exception_json:-[]}"
   fi
   if [ -n "${_adapter_evidence_diff:-}" ]; then
     local evidence_recovery_command
@@ -1770,7 +1771,7 @@ if sys.argv[12]:
     d.update(checkExceptionStatus=sys.argv[12], exceptedCheckCount=int(sys.argv[13]), checkExceptions=json.loads(sys.argv[14]))
 print(json.dumps(d))' \
       "$result" "$reason" "$pr_number" "$repo" "$label" "$head_sha" "$reviewer_report" "$blocking_count" "$pending_count" "$failing_count" "$dry_run" \
-      "$check_exception_status" "$excepted_count" "$check_exception_json" | workflow_redact_json
+      "${check_exception_status:-}" "${excepted_count:-0}" "${check_exception_json:-[]}" | workflow_redact_json
   fi
 }
 
