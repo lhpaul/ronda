@@ -598,8 +598,9 @@ unchanged by either):
 Human check exceptions (#197): a failing non-reviewer check does not refuse
 when a PR conversation comment whose FIRST line is
   <!-- readiness-check-exception:v1 {"head":"<40-hex head>","checks":["<exact check name>"],"reason":"<why>"} -->
-names it for the CURRENT head, and its author is a GitHub User with live
-admin, maintain or write permission (optional "by" must equal the author).
+names it (exact name after trimming) for the CURRENT head, and its author is
+a GitHub User with live admin, maintain or write permission (optional "by"
+must equal the author).
 Every failing check must be covered; a marker for another head, a check it
 does not name, a bot author, an author without that permission, or an
 unreadable comment/permission read leaves ci-failing in place (fail closed).
