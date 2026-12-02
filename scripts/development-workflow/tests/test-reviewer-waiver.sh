@@ -48,6 +48,8 @@ export MOCK_PERM_FAIL_LOGINS=''
 
 H40='aaaa111000000000000000000000000000000000'
 OTHER40='bbbb222000000000000000000000000000000000'
+# The synthesized occupancy timeline names the 40-character head (round 6).
+export MOCK_OCC_HEAD_OID="$H40"
 
 _codex_config="$TMP_ROOT/codex-waiver-config"
 mkdir -p "$_codex_config"
@@ -224,6 +226,18 @@ export MOCK_OCC_TIMELINE_RAW='[]'
 result="$(run_helper_platform "$_codex_config")"
 run_test "timeline_empty_pages_exit" "2" "${result%%|*}"
 run_test "timeline_empty_pages_no_label" "0" "$(_labels)"
+unset MOCK_OCC_TIMELINE_RAW
+# A waiver recorded during an EARLIER occupancy of the same head does not survive
+# A -> B -> A (#193 round 6): its comment sits before the last A transition.
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101},{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}}]'
+_expect_refused waiver_from_earlier_occupancy_not_waived
+# Positive control: the same waiver, recorded inside the current occupancy, stands.
+export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101}]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "waiver_current_occupancy_exit" "0" "${result%%|*}"
+run_test "waiver_current_occupancy_waived" "codex-github:waived" "$(field "$result" REVIEWER_REPORT)"
+export MOCK_OCC_TIMELINE=''
 unset MOCK_OCC_TIMELINE_RAW
 
 # A timeline comment node without a databaseId escalates; it never defaults to 0.

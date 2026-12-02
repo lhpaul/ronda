@@ -233,7 +233,7 @@ case "$*" in
     if [ -n "${MOCK_OCC_TIMELINE:-}" ]; then
       _nodes="$MOCK_OCC_TIMELINE"
     else
-      _nodes="$(jq -cn --argjson ic "[${MOCK_ISSUE_COMMENTS:-[]}]" --argjson rv "[${MOCK_REVIEWS:-[]}]" '[{"__typename":"PullRequestCommit","commit":{"oid":"aaaa111000000000000"}}] + [ $rv[][]? | {"__typename":"PullRequestReview","databaseId":(.id // 0)} ] + [ $ic[][]? | {"__typename":"IssueComment","databaseId":(.id // 0)} ]')"
+      _nodes="$(jq -cn --arg h "${MOCK_OCC_HEAD_OID:-aaaa111000000000000}" --argjson ic "[${MOCK_ISSUE_COMMENTS:-[]}]" --argjson rv "[${MOCK_REVIEWS:-[]}]" '[{"__typename":"PullRequestCommit","commit":{"oid":$h}}] + [ $rv[][]? | {"__typename":"PullRequestReview","databaseId":(.id // 0)} ] + [ $ic[][]? | {"__typename":"IssueComment","databaseId":(.id // 0)} ]')"
     fi
     if [ -n "${MOCK_OCC_TIMELINE_PAGE2:-}" ]; then
       printf '%s\n' "[{\"data\":{\"repository\":{\"pullRequest\":{\"timelineItems\":{\"nodes\":${_nodes}}}}}},{\"data\":{\"repository\":{\"pullRequest\":{\"timelineItems\":{\"nodes\":${MOCK_OCC_TIMELINE_PAGE2}}}}}}]"

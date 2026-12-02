@@ -848,6 +848,17 @@ codex_unavailability_notice_present() {
   [ "${count:-0}" -gt 0 ]
 }
 
+# waiver_in_current_occupancy <waiver_json> — round 6 (#193 PR #200). True only
+# when GitHub recorded a head transition for head_sha (_occupancy_boundary_found
+# is 1, set by the caller's codex_current_occupancy_comment_ids call) and the
+# waiver's comment id is one of the current occupancy's issue-comment ids. Any
+# missing boundary or unreadable waiver json is false (fail closed).
+waiver_in_current_occupancy() {
+  [ "${_occupancy_boundary_found:-0}" = 1 ] || return 1
+  printf '%s\n' "$1" | jq -e --argjson occ "${_occupancy_out:-[]}" '
+    (.comment_id // -1) as $cid | ($occ | index($cid)) != null' >/dev/null 2>&1
+}
+
 # comment_only_reviewer_verdict <platform> <bot_login> — the verdict path for
 # ready-phase reviewers that publish NO check run (codex-github, coderabbit,
 # claude-code-action, copilot, devin, greptile — every documented platform
@@ -1000,12 +1011,19 @@ comment_only_reviewer_verdict() {
         refuse "reviewer-unavailable"
       fi
     fi
+    # Round 6 (#193 PR #200 local blocker): a waiver is bound to the head SHA AND
+    # to the current head occupancy. After A -> B -> A, a waiver recorded during
+    # A's first occupancy must not become valid again, so its comment must sit in
+    # the server-ordered occupancy set. No recorded head transition fails closed.
     if [ "$platform_arg" = "codex-github" ] &&
         reviewer_waiver_json="$(workflow_reviewer_waiver_json "$repo" "$pr_number" "$head_sha" codex-github)"; then
-      reviewer_waiver_platform="$platform_arg"
-      reviewer_started_at=""
-      scan_blocking_count=0
-      return
+      if waiver_in_current_occupancy "$reviewer_waiver_json"; then
+        reviewer_waiver_platform="$platform_arg"
+        reviewer_started_at=""
+        scan_blocking_count=0
+        return
+      fi
+      reviewer_waiver_json='null'
     fi
     # Round 4 (#193 PR #200 review): clear only this platform's own waiver. A
     # later comment-only platform refusing here must not erase codex-github's
