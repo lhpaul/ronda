@@ -210,6 +210,20 @@ export MOCK_OCC_TIMELINE_RAW='[{"data":{"repository":{"pullRequest":null}}}]'
 result="$(run_helper_platform "$_codex_config")"
 run_test "timeline_null_pullrequest_exit" "2" "${result%%|*}"
 run_test "timeline_null_pullrequest_no_label" "0" "$(_labels)"
+# Each shape-guard disjunct has its own case (#193 round 6): GraphQL errors with a
+# readable pullRequest, a non-array node list, and an empty page list.
+export MOCK_OCC_TIMELINE_RAW='[{"errors":[{"message":"partial"}],"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101}]}}}}}]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "timeline_errors_readable_exit" "2" "${result%%|*}"
+run_test "timeline_errors_readable_no_label" "0" "$(_labels)"
+export MOCK_OCC_TIMELINE_RAW='[{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":"oops"}}}}}]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "timeline_nodes_not_array_exit" "2" "${result%%|*}"
+run_test "timeline_nodes_not_array_no_label" "0" "$(_labels)"
+export MOCK_OCC_TIMELINE_RAW='[]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "timeline_empty_pages_exit" "2" "${result%%|*}"
+run_test "timeline_empty_pages_no_label" "0" "$(_labels)"
 unset MOCK_OCC_TIMELINE_RAW
 
 # A timeline comment node without a databaseId escalates; it never defaults to 0.
