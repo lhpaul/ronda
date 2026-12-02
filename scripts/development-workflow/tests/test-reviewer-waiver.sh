@@ -155,6 +155,10 @@ _expect_refused blocking_review_not_waived blocking-findings
 export MOCK_OCC_TIMELINE=''
 MOCK_REVIEWS='[]'
 
+# An unavailability notice from the bot is never waived either.
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40"),{\"id\":9200,\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-01-02T00:00:00Z\",\"body\":\"You have reached your Codex usage limits for code reviews.\"}]"
+_expect_refused unavailability_not_waived reviewer-unavailable
+
 echo ""
 echo "=== Area 3: the library rejects unsupported input ==="
 

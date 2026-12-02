@@ -880,6 +880,10 @@ codex_unavailability_notice_present() {
 comment_only_reviewer_verdict() {
   local platform_arg="$1" bot_login_arg="$2"
   local reviews_json latest_review
+  # A waiver is decided afresh on every call (main gate and revalidation):
+  # never carry one over from an earlier call or platform (#193).
+  reviewer_waiver_platform=""
+  reviewer_waiver_json='null'
   # Round 17 (PRRT_kwDORWAxaM6m260s): the coderabbit-cli / local-ai-reviewer
   # ledger adapter may have ALREADY resolved this platform's verdict before
   # this function was entered (the loop's persisted reviewer_loop_history.v1
@@ -961,6 +965,14 @@ comment_only_reviewer_verdict() {
     # no clean root verdict; a blocking verdict was refused above). A valid,
     # head-bound waiver from a human with write access stands in for it. It
     # is re-read here on every call, including the pre-apply revalidation.
+    # An unavailability notice (usage limit, no environment) is never waived:
+    # the reviewer is currently unavailable, which the waiver does not cover.
+    if [ "$platform_arg" = "codex-github" ] && codex_unavailability_notice_present "$bot_login_arg" "" ""; then
+      result="refused"
+      reason="reviewer-unavailable"
+      reviewer_report="${platform_arg}:review"
+      refuse "reviewer-unavailable"
+    fi
     if [ "$platform_arg" = "codex-github" ] &&
         reviewer_waiver_json="$(workflow_reviewer_waiver_json "$repo" "$pr_number" "$head_sha" codex-github)"; then
       reviewer_waiver_platform="$platform_arg"
