@@ -172,6 +172,13 @@ run_test "stale_notice_earlier_head_waived" "codex-github:waived" "$(field "$res
 export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101},{"__typename":"IssueComment","databaseId":9201}]'
 _expect_refused current_occupancy_notice_not_waived reviewer-unavailable
 
+# No head transition recorded for the current head: every notice counts (the
+# unbounded fallback), so a notice on the timeline blocks the waiver.
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40"),{\"id\":9202,\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-01-02T00:00:00Z\",\"body\":\"You have reached your Codex usage limits for code reviews.\"}]"
+export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"IssueComment","databaseId":9202},{"__typename":"IssueComment","databaseId":9101}]'
+_expect_refused no_transition_notice_not_waived reviewer-unavailable
+export MOCK_OCC_TIMELINE=''
+
 # An unreadable occupancy timeline escalates fail-closed: no waiver, no label.
 export MOCK_OCC_TIMELINE=''
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
