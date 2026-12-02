@@ -122,6 +122,13 @@ MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40" claude-code-action)]"
 _expect_refused other_platform
 MOCK_ISSUE_COMMENTS="[$(_waiver 'chatgpt-codex-connector[bot]' Bot "$H40")]"
 _expect_refused bot_author
+# A bot-typed author with write permission is still not a waiver author: only
+# the comment user-type check refuses it (#193 round 3).
+_bot_perm_saved="$MOCK_PERMS"
+MOCK_PERMS="$MOCK_PERMS botwriter=write"
+MOCK_ISSUE_COMMENTS="[$(_waiver botwriter Bot "$H40")]"
+_expect_refused bot_type_with_write_not_waived
+MOCK_PERMS="$_bot_perm_saved"
 MOCK_ISSUE_COMMENTS="[$(_waiver reader User "$H40")]"
 _expect_refused read_only_author
 MOCK_ISSUE_COMMENTS="[$(_waiver outsider User "$H40")]"

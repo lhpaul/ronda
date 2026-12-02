@@ -889,9 +889,14 @@ comment_only_reviewer_verdict() {
   local platform_arg="$1" bot_login_arg="$2"
   local reviews_json latest_review
   # A waiver is decided afresh on every call (main gate and revalidation):
-  # never carry one over from an earlier call or platform (#193).
-  reviewer_waiver_platform=""
-  reviewer_waiver_json='null'
+  # never carry one over from an earlier call for the SAME platform (#193).
+  # Round 3 (#193 PR #200 local blocker): a waiver recorded for codex-github is
+  # kept when a later comment-only platform in the same run runs this function,
+  # so the verdict still reports its waiver author, reason and comment.
+  if [ "${reviewer_waiver_platform:-}" = "$platform_arg" ]; then
+    reviewer_waiver_platform=""
+    reviewer_waiver_json='null'
+  fi
   # Round 17 (PRRT_kwDORWAxaM6m260s): the coderabbit-cli / local-ai-reviewer
   # ledger adapter may have ALREADY resolved this platform's verdict before
   # this function was entered (the loop's persisted reviewer_loop_history.v1
