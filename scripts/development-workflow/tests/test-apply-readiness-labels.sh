@@ -1378,7 +1378,7 @@ run_test "waiver_survives_later_platform_waiver_platform" "codex-github" "$(fiel
 run_test "waiver_survives_later_platform_by" "maintainer" "$(field "$result" REVIEWER_WAIVER_JSON | jq -r '.by')"
 run_test "waiver_survives_later_platform_comment" "https://github.com/acme/widgets/pull/42#issuecomment-9101" "$(field "$result" REVIEWER_WAIVER_JSON | jq -r '.comment_url')"
 MOCK_OCC_TIMELINE=""
-MOCK_PR_JSON=""
+MOCK_PR_JSON="$_empty_rollup"
 MOCK_PERMS=""
 MOCK_ISSUE_COMMENTS='[]'
 MOCK_REVIEWS='[]'
