@@ -819,17 +819,25 @@ reviewer_check_name_for_platform() {
 # classifier (no fence guard): a false refusal is recoverable, a false clean
 # is not. Returns 0 when such a notice exists; an unreadable comment surface
 # escalates (fail closed).
+#
+# Round 2 (#193 review, PR #200): the optional 4th argument <occupancy_json>
+# bounds the scan to a JSON array of issue-comment database ids GitHub recorded
+# after the current head last became the PR head
+# (codex_current_occupancy_comment_ids). A notice from an earlier head then no
+# longer blocks a waiver for the current head forever. "null" (or no argument)
+# keeps the unbounded scan that the other callers rely on.
 codex_unavailability_notice_present() {
-  local bot_arg="$1" since_arg="$2" clean_arg="${3:-}" comments_json count
+  local bot_arg="$1" since_arg="$2" clean_arg="${3:-}" occ_arg="${4:-null}" comments_json count
   if ! comments_json="$(gh api "repos/$repo/issues/$pr_number/comments" --paginate --slurp 2>/dev/null)"; then
     escalate issue-comment-fetch-failed
   fi
-  if ! count="$(printf '%s\n' "${comments_json:-[]}" | jq -r --arg bot "$bot_arg" --arg plain "${bot_arg%\[bot\]}" --arg since "$since_arg" --arg clean "$clean_arg" '
+  if ! count="$(printf '%s\n' "${comments_json:-[]}" | jq -r --arg bot "$bot_arg" --arg plain "${bot_arg%\[bot\]}" --arg since "$since_arg" --arg clean "$clean_arg" --argjson occ "$occ_arg" '
         [ .[]?[]
           | select(
               (((.user.login // "") == $bot) or ((.user.login // "") == $plain) or ((.user.login // "") == ($bot + "[bot]")))
               and ((.created_at // "") >= $since)
               and (($clean == "") or ((.created_at // "") >= $clean))
+              and (($occ == null) or (((.id // 0) as $cid | $occ | index($cid)) != null))
               and ((.body // "") | contains("Reviewed commit") | not)
               and ((.body // "") | test("usage[[:space:]]+limits?|create[[:space:]]+an[[:space:]]+environment[[:space:]]+for[[:space:]]+this[[:space:]]+repo|create[[:space:]]+a[[:space:]]+codex[[:space:]]+account"; "i"))
             )
@@ -967,11 +975,25 @@ comment_only_reviewer_verdict() {
     # is re-read here on every call, including the pre-apply revalidation.
     # An unavailability notice (usage limit, no environment) is never waived:
     # the reviewer is currently unavailable, which the waiver does not cover.
-    if [ "$platform_arg" = "codex-github" ] && codex_unavailability_notice_present "$bot_login_arg" "" ""; then
-      result="refused"
-      reason="reviewer-unavailable"
-      reviewer_report="${platform_arg}:review"
-      refuse "reviewer-unavailable"
+    # Round 2 (#193 review, PR #200): only a notice posted on the CURRENT head's
+    # occupancy counts. An old notice from an earlier head must not block this
+    # head forever. When GitHub recorded no head transition for head_sha the
+    # scan stays unbounded (fail closed).
+    if [ "$platform_arg" = "codex-github" ]; then
+      _occupancy_out="[]"
+      _occupancy_reviews_out="[]"
+      codex_current_occupancy_comment_ids
+      if [ "$_occupancy_boundary_found" = 1 ]; then
+        _waiver_notice_occupancy="$_occupancy_out"
+      else
+        _waiver_notice_occupancy="null"
+      fi
+      if codex_unavailability_notice_present "$bot_login_arg" "" "" "$_waiver_notice_occupancy"; then
+        result="refused"
+        reason="reviewer-unavailable"
+        reviewer_report="${platform_arg}:review"
+        refuse "reviewer-unavailable"
+      fi
     fi
     if [ "$platform_arg" = "codex-github" ] &&
         reviewer_waiver_json="$(workflow_reviewer_waiver_json "$repo" "$pr_number" "$head_sha" codex-github)"; then
@@ -1427,8 +1449,9 @@ codex_current_occupancy_comment_ids() {
                )
              | .key
            ] | last) as $b
-        | if $b == null then {c: [], r: []}
+        | if $b == null then {b: false, c: [], r: []}
           else {
+            b: true,
             c: [ $n[($b + 1):][] | select(.__typename == "IssueComment") | (.databaseId // 0) ],
             r: [ $n[($b + 1):][] | select(.__typename == "PullRequestReview") | (.databaseId // 0) ]
           }
@@ -1436,6 +1459,10 @@ codex_current_occupancy_comment_ids() {
       ' 2>/dev/null)"; then
     escalate codex-occupancy-timeline-parse-failed
   fi
+  # Round 2 (#193 review): _occupancy_boundary_found is 1 when GitHub recorded a
+  # head transition for head_sha, 0 when none was found. Callers that need a
+  # bounded set use it to fail closed to the unbounded scan when it is 0.
+  _occupancy_boundary_found="$(printf '%s\n' "$_occupancy_out" | jq -r 'if .b then 1 else 0 end' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
   _occupancy_reviews_out="$(printf '%s\n' "$_occupancy_out" | jq -c '.r' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
   _occupancy_out="$(printf '%s\n' "$_occupancy_out" | jq -c '.c' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
 }

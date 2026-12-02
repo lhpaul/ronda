@@ -159,6 +159,20 @@ MOCK_REVIEWS='[]'
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40"),{\"id\":9200,\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-01-02T00:00:00Z\",\"body\":\"You have reached your Codex usage limits for code reviews.\"}]"
 _expect_refused unavailability_not_waived reviewer-unavailable
 
+# A usage-limit notice posted while an EARLIER head was the PR head does not
+# block the current head: GitHub's timeline shows it before the current head's
+# commit node, so it is outside the current occupancy (#193 round 2).
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40"),{\"id\":9201,\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-01-02T00:00:00Z\",\"body\":\"You have reached your Codex usage limits for code reviews.\"}]"
+export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"IssueComment","databaseId":9201},{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101}]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "stale_notice_earlier_head_exit" "0" "${result%%|*}"
+run_test "stale_notice_earlier_head_waived" "codex-github:waived" "$(field "$result" REVIEWER_REPORT)"
+
+# The same notice posted during the current occupancy still refuses.
+export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101},{"__typename":"IssueComment","databaseId":9201}]'
+_expect_refused current_occupancy_notice_not_waived reviewer-unavailable
+export MOCK_OCC_TIMELINE=''
+
 echo ""
 echo "=== Area 3: the library rejects unsupported input ==="
 
