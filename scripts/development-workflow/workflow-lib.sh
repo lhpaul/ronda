@@ -5116,6 +5116,72 @@ workflow_reviewer_human_override_json() {
   return 1
 }
 
+# Human waiver of a ready-phase reviewer that never ran (#193). A machine-local
+# `.ai-dev-workflow.local.yaml` can narrow the reviewers that run on a machine
+# (for example `review.on_draft.runner: [claude]`), while the reviewer-loop
+# completion guard in CI reads the BASE policy and still expects codex-github.
+# A human records the waiver for ONE head with a PR conversation comment whose
+# FIRST line is exactly:
+#
+#   <!-- reviewer-waiver:v1 {"platform":"codex-github","head":"<40-hex sha>","reason":"<why>"} -->
+#
+# The waiver is valid only when all of these hold at read time:
+#   - platform is codex-github (the only platform this waiver covers);
+#   - head equals the CURRENT PR head passed by the caller (a push voids it,
+#     because the old marker names another head);
+#   - reason is a non-empty string, and an optional "by" equals the author;
+#   - the author is a GitHub User (not a Bot/App) whose live repository
+#     permission is admin, maintain or write. A 404 permission read (not a
+#     collaborator) only drops that author; any other failed read returns 1.
+# The marker must be on the comment's first line (only spaces or tabs before
+# it, no leading blank lines). Agents never post this marker; it is a human
+# decision. The reason is flattened like the exception reason below.
+# Prints one JSON object {platform, head, by, reason, comment_id, comment_url,
+# created_at} for the newest valid waiver and returns 0; returns 1 when there
+# is none or anything cannot be read (fail closed).
+workflow_reviewer_waiver_json() {
+  local repo="${1:-}" pr="${2:-}" head="${3:-}" platform="${4:-}"
+  local candidates candidate login permission perm_err
+  [ -n "$repo" ] && [[ "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$platform" = codex-github ] || return 1
+  candidates="$(set -o pipefail; gh api "repos/$repo/issues/$pr/comments" --paginate --slurp 2>/dev/null |
+    jq -c --arg head "$head" --arg platform "$platform" '
+      def trim: gsub("^\\s+|\\s+$"; "");
+      [.[]? | if type == "array" then .[] else . end | select(type == "object")
+        | . as $c
+        | (($c.body // "") | capture("\\A[ \\t]*<!-- reviewer-waiver:v1 (?<json>\\{[^\\n]*\\}) -->[ \\t]*(?:\\r?\\n|\\z)")?) as $m
+        | select($m != null)
+        | ($m.json | try fromjson catch null) as $o
+        | select(($o | type) == "object")
+        | select(($o.platform // "") == $platform and ($o.head // "") == $head)
+        | select((($o.reason // null) | type) == "string" and ($o.reason | trim | length) > 0)
+        | select(($c.user.type // "") == "User" and (($c.user.login // "") | length) > 0)
+        | select((($o.by // $c.user.login) | tostring) == $c.user.login)
+        | {platform: $platform, head: $head, by: $c.user.login,
+           reason: ($o.reason | trim | gsub("[\\r\\n\\t]+"; " ") | gsub("<"; "‹") | gsub(">"; "›") | gsub("`"; "\u0027") | .[0:500]),
+           comment_id: ($c.id // null), comment_url: ($c.html_url // ""),
+           created_at: ($c.created_at // "")}]
+      | sort_by(.created_at) | reverse | .[]')" || return 1
+  perm_err="$(mktemp)" || return 1
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    login="$(printf '%s' "$candidate" | jq -r '.by // ""')" || { rm -f "$perm_err"; return 1; }
+    [ -n "$login" ] || continue
+    if ! permission="$(gh api "repos/$repo/collaborators/$login/permission" --jq '.permission // ""' 2>"$perm_err")"; then
+      # Only an explicit HTTP 404 (not a collaborator) drops this author; any
+      # other failed read fails the whole call closed.
+      grep -q 'HTTP 404' "$perm_err" 2>/dev/null || { rm -f "$perm_err"; return 1; }
+      permission="none"
+    fi
+    case "$permission" in
+      admin|maintain|write) rm -f "$perm_err"; printf '%s\n' "$candidate"; return 0 ;;
+    esac
+  done <<<"$candidates"
+  rm -f "$perm_err"
+  return 1
+}
+
 # Human exception for failing readiness checks (#197). A human accepts named
 # red checks for ONE head with a PR conversation comment whose FIRST line is
 # exactly:

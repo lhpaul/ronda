@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# The MOCK_* variables are read by the sourced readiness fixture, which also
+# defines the fixtures and counters used here.
+# shellcheck disable=SC2034,SC2154
+# test-reviewer-waiver.sh - human waiver of a codex-github reviewer that never
+# ran, for the readiness-label gate (#193).
+# covers: scripts/development-workflow/apply-readiness-labels.sh
+# covers: scripts/development-workflow/workflow-lib.sh
+# covers: docs/workflow/development-workflow/protocols/93-automated-reviewer-loop-protocol.md
+# duration: 60
+#
+# A machine-local override can exclude codex, so codex-github never runs while
+# CI still requires it (reviewer-check-absent). A human with write access can
+# record a waiver for exactly the current head with a reviewer-waiver:v1
+# marker. Everything that is not exactly that stays fail-closed.
+
+# shellcheck source=scripts/development-workflow/tests/lib/readiness-label-fixture.sh
+source "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/lib/readiness-label-fixture.sh"
+
+# Permission reads: wrap the fixture's gh stub so a login can answer like the
+# real API does for a non-collaborator (HTTP 404) or fail otherwise (HTTP 502).
+mv "$_BIN/gh" "$_BIN/gh-fixture"
+cat >"$_BIN/gh" <<'WRAP'
+#!/usr/bin/env bash
+case "$*" in
+  *"collaborators/"*"/permission"*)
+    _pl="$(printf '%s' "$*" | sed -n 's#.*collaborators/\([^/]*\)/permission.*#\1#p')"
+    for _l in ${MOCK_404_LOGINS:-}; do
+      [ "$_l" = "$_pl" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    done
+    for _l in ${MOCK_PERM_FAIL_LOGINS:-}; do
+      [ "$_l" = "$_pl" ] && { echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1; }
+    done
+    ;;
+  *"issues/42/comments"*)
+    case "${MOCK_EXC_COMMENTS_MODE:-}" in
+      fail) echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+      empty) exit 0 ;;
+    esac
+    ;;
+esac
+exec "$(dirname "$0")/gh-fixture" "$@"
+WRAP
+chmod +x "$_BIN/gh"
+export MOCK_404_LOGINS='outsider'
+export MOCK_PERM_FAIL_LOGINS=''
+
+H40='aaaa111000000000000000000000000000000000'
+OTHER40='bbbb222000000000000000000000000000000000'
+
+_codex_config="$TMP_ROOT/codex-waiver-config"
+mkdir -p "$_codex_config"
+printf 'review:\n  on_ready:\n    github:\n      - codex-github\n' >"$_codex_config/workflow.yaml"
+_codex_yaml='review:
+  on_ready:
+    github:
+      - codex-github'
+MOCK_HEAD_CONFIG="$_codex_yaml"
+MOCK_BASE_CONFIG="$_codex_yaml"
+MOCK_CHECK_RUNS='{"check_runs":[]}'
+MOCK_COMMENTS='[]'
+MOCK_REVIEWS='[]'
+MOCK_PERMS='maintainer=admin writer=write reader=read'
+MOCK_PR_JSON="$(printf '{"headRefOid":"%s","headRefName":"%s","baseRefOid":"%s","labels":[],"statusCheckRollup":[]}' "$H40" "$_BRANCH" "$BASE_SHA")"
+
+# _waiver <login> <user-type> <head> [platform] [by] [prefix]
+_waiver() {
+  local login="$1" type="$2" head="$3" platform="${4:-codex-github}" by="${5:-}" prefix="${6:-}"
+  local by_field=""
+  [ -z "$by" ] || by_field=",\"by\":\"$by\""
+  jq -cn --arg login "$login" --arg type "$type" --arg prefix "$prefix" \
+    --arg marker "<!-- reviewer-waiver:v1 {\"platform\":\"$platform\",\"head\":\"$head\",\"reason\":\"Local override excludes codex; claude approved\"$by_field} -->" \
+    '{id: 9101, html_url: "https://github.com/acme/widgets/pull/42#issuecomment-9101",
+      created_at: "2026-01-03T00:00:00Z", user: {login: $login, type: $type},
+      body: ($prefix + $marker + "\nFree text after the marker.")}'
+}
+
+_labels() { grep -c 'add-label ready-for-human-review' "$_LABEL_LOG" || true; }
+
+_expect_refused() {
+  local name="$1" reason="${2:-reviewer-check-absent}"
+  result="$(run_helper_platform "$_codex_config")"
+  run_test "${name}_exit" "1" "${result%%|*}"
+  run_test "${name}_reason" "$reason" "$(field "$result" REASON)"
+  run_test "${name}_no_waiver_field" "" "$(field "$result" REVIEWER_WAIVER_PLATFORM)"
+  run_test "${name}_no_label" "0" "$(_labels)"
+}
+
+echo "=== Area 1: a valid waiver for the current head stands in for codex-github ==="
+
+MOCK_ISSUE_COMMENTS='[]'
+_expect_refused no_waiver
+
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+result="$(run_helper_platform "$_codex_config")"
+run_test "waived_exit" "0" "${result%%|*}"
+run_test "waived_result" "labeled" "$(field "$result" RESULT)"
+run_test "waived_reason" "gate-passed" "$(field "$result" REASON)"
+run_test "waived_report" "codex-github:waived" "$(field "$result" REVIEWER_REPORT)"
+run_test "waived_platform" "codex-github" "$(field "$result" REVIEWER_WAIVER_PLATFORM)"
+run_test "waived_json_by" "maintainer" "$(field "$result" REVIEWER_WAIVER_JSON | jq -r '.by')"
+run_test "waived_json_head" "$H40" "$(field "$result" REVIEWER_WAIVER_JSON | jq -r '.head')"
+run_test "waived_json_comment" "https://github.com/acme/widgets/pull/42#issuecomment-9101" "$(field "$result" REVIEWER_WAIVER_JSON | jq -r '.comment_url')"
+run_test "waived_applies_label" "1" "$(_labels)"
+
+MOCK_ISSUE_COMMENTS="[$(_waiver writer User "$H40" codex-github writer)]"
+result="$(run_helper_platform "$_codex_config")"
+run_test "write_permission_with_by_labels" "labeled" "$(field "$result" RESULT)"
+
+MOCK_LABEL="ready-for-regression"
+result="$(run_helper_platform "$_codex_config")"
+MOCK_LABEL="ready-for-human-review"
+run_test "regression_label_waived" "labeled" "$(field "$result" RESULT)"
+
+echo ""
+echo "=== Area 2: anything else stays fail-closed ==="
+
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$OTHER40")]"
+_expect_refused other_head
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40" claude-code-action)]"
+_expect_refused other_platform
+MOCK_ISSUE_COMMENTS="[$(_waiver 'chatgpt-codex-connector[bot]' Bot "$H40")]"
+_expect_refused bot_author
+MOCK_ISSUE_COMMENTS="[$(_waiver reader User "$H40")]"
+_expect_refused read_only_author
+MOCK_ISSUE_COMMENTS="[$(_waiver outsider User "$H40")]"
+_expect_refused non_collaborator
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40" codex-github writer)]"
+_expect_refused by_mismatch
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40" codex-github '' 'Quoting an old note:\n')]"
+_expect_refused marker_not_first_line
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40" | jq -c '.body |= sub("Local override excludes codex; claude approved"; "   ")')]"
+_expect_refused blank_reason
+
+# A permission read that fails for any reason but 404 withholds the waiver,
+# even when another author's valid waiver exists.
+MOCK_PERM_FAIL_LOGINS='writer'
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40"),$(_waiver writer User "$H40" | jq -c '.id = 9102 | .created_at = "2026-01-04T00:00:00Z"')]"
+_expect_refused permission_read_fails
+MOCK_PERM_FAIL_LOGINS=''
+
+# An unreadable or empty comment read keeps the refusal.
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+export MOCK_EXC_COMMENTS_MODE=empty
+_expect_refused empty_comment_read
+export MOCK_EXC_COMMENTS_MODE=''
+
+# A blocking verdict on the head is never waived: the waiver only stands in
+# for a reviewer that never ran.
+MOCK_REVIEWS='[{"id":77,"user":{"login":"chatgpt-codex-connector[bot]"},"commit_id":"'"$H40"'","state":"CHANGES_REQUESTED","body":"","submitted_at":"2026-01-02T00:00:00Z"}]'
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"PullRequestReview","databaseId":77},{"__typename":"IssueComment","databaseId":9101}]'
+_expect_refused blocking_review_not_waived blocking-findings
+export MOCK_OCC_TIMELINE=''
+MOCK_REVIEWS='[]'
+
+echo ""
+echo "=== Area 3: the library rejects unsupported input ==="
+
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+_lib() {
+  PATH="$_BIN:$PATH" MOCK_PR_JSON="" MOCK_ISSUE_COMMENTS="$MOCK_ISSUE_COMMENTS" \
+    MOCK_404_LOGINS="$MOCK_404_LOGINS" bash -c \
+    'source "$1"; workflow_reviewer_waiver_json "${@:2}"' _ \
+    "$REPO_ROOT/scripts/development-workflow/workflow-lib.sh" "$@" 2>/dev/null
+}
+_lib acme/widgets 42 "$H40" codex-github >/dev/null; run_test "lib_valid_rc" "0" "$?"
+_lib acme/widgets 42 "$H40" local-ai-reviewer >/dev/null; run_test "lib_other_platform_rc" "1" "$?"
+_lib acme/widgets 42 "abc123" codex-github >/dev/null; run_test "lib_short_head_rc" "1" "$?"
+_lib acme/widgets abc "$H40" codex-github >/dev/null; run_test "lib_bad_pr_rc" "1" "$?"
+
+# shellcheck disable=SC2154 # Counters provided by the sourced fixture.
+echo "$pass passed, $fail failed"
+if [ "$fail" -ne 0 ]; then
+  exit 1
+fi

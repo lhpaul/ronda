@@ -612,6 +612,20 @@ unreadable>, EXCEPTED_CHECK_COUNT, EXCEPTED_CHECKS and CHECK_EXCEPTIONS_JSON
 (who, head, checks, reason, comment) — with --json: checkExceptionStatus,
 exceptedCheckCount, checkExceptions. Agents never post this marker.
 
+Human reviewer waiver (#193): a codex-github reviewer that never ran for the
+head (reviewer-check-absent) does not refuse when a PR conversation comment
+whose FIRST line is
+  <!-- reviewer-waiver:v1 {"platform":"codex-github","head":"<40-hex head>","reason":"<why>"} -->
+is for the CURRENT head and its author is a GitHub User with live admin,
+maintain or write permission (optional "by" must equal the author). A blocking
+verdict, an unavailability notice, another head or platform, a bot author, an
+author without that permission, or an unreadable comment/permission read keeps
+the refusal (fail closed; a 404 permission read only drops that author). The
+waiver is re-read in the pre-apply revalidation. The verdict then reports
+REVIEWER_REPORT=codex-github:waived plus REVIEWER_WAIVER_PLATFORM and
+REVIEWER_WAIVER_JSON (who, head, reason, comment) — with --json:
+reviewerWaiverPlatform, reviewerWaiver. Agents never post this marker.
+
 Prints RESULT=<labeled|would-label|refused|escalate> and REASON=<slug>.
 Exit codes: 0 labeled, 1 refused, 2 escalate (state could not be read).
 Refusal reasons: reviewer-check-absent, reviewer-check-not-completed,
@@ -724,6 +738,10 @@ check_exception_status=""
 check_exception_json='[]'
 excepted_checks=""
 excepted_count=0
+# Human reviewer waiver state (#193). Empty means no ready-phase reviewer was
+# waived on this run; emit_verdict then prints nothing extra.
+reviewer_waiver_platform=""
+reviewer_waiver_json='null'
 
 # configured_ready_reviewer_platforms — the platforms whose check run gates
 # readiness. Mirrors item-completion-self-check.sh's configured_review_platforms:
@@ -939,6 +957,19 @@ comment_only_reviewer_verdict() {
       blocking_count=1
       refuse "blocking-findings"
     fi
+    # Human waiver (#193): codex-github never ran for this head (no review,
+    # no clean root verdict; a blocking verdict was refused above). A valid,
+    # head-bound waiver from a human with write access stands in for it. It
+    # is re-read here on every call, including the pre-apply revalidation.
+    if [ "$platform_arg" = "codex-github" ] &&
+        reviewer_waiver_json="$(workflow_reviewer_waiver_json "$repo" "$pr_number" "$head_sha" codex-github)"; then
+      reviewer_waiver_platform="$platform_arg"
+      reviewer_started_at=""
+      scan_blocking_count=0
+      return
+    fi
+    reviewer_waiver_platform=""
+    reviewer_waiver_json='null'
     result="refused"
     reason="reviewer-check-absent"
     reviewer_report="${platform_arg}:review"
@@ -1756,6 +1787,11 @@ emit_verdict() {
       EXCEPTED_CHECKS "${excepted_checks:-}" \
       CHECK_EXCEPTIONS_JSON "${check_exception_json:-[]}"
   fi
+  if [ -n "${reviewer_waiver_platform:-}" ]; then
+    workflow_diagnostic_kvs \
+      REVIEWER_WAIVER_PLATFORM "$reviewer_waiver_platform" \
+      REVIEWER_WAIVER_JSON "${reviewer_waiver_json:-null}"
+  fi
   if [ -n "${_adapter_evidence_diff:-}" ]; then
     local evidence_recovery_command
     printf -v evidence_recovery_command \
@@ -1769,9 +1805,12 @@ emit_verdict() {
 d = dict(result=sys.argv[1], reason=sys.argv[2], prNumber=sys.argv[3], repo=sys.argv[4], label=sys.argv[5], headSha=sys.argv[6], reviewerReport=sys.argv[7], blockingFindingCount=int(sys.argv[8]), pendingCheckCount=int(sys.argv[9]), failingCheckCount=int(sys.argv[10]), dryRun=(sys.argv[11] == "true"))
 if sys.argv[12]:
     d.update(checkExceptionStatus=sys.argv[12], exceptedCheckCount=int(sys.argv[13]), checkExceptions=json.loads(sys.argv[14]))
+if sys.argv[15]:
+    d.update(reviewerWaiverPlatform=sys.argv[15], reviewerWaiver=json.loads(sys.argv[16]))
 print(json.dumps(d))' \
       "$result" "$reason" "$pr_number" "$repo" "$label" "$head_sha" "$reviewer_report" "$blocking_count" "$pending_count" "$failing_count" "$dry_run" \
-      "${check_exception_status:-}" "${excepted_count:-0}" "${check_exception_json:-[]}" | workflow_redact_json
+      "${check_exception_status:-}" "${excepted_count:-0}" "${check_exception_json:-[]}" \
+      "${reviewer_waiver_platform:-}" "${reviewer_waiver_json:-null}" | workflow_redact_json
   fi
 }
 
@@ -2289,7 +2328,11 @@ while IFS= read -r platform; do
 }${platform}:${reviewer_started_at}"
     first_scan_bot_logins="${first_scan_bot_logins}${first_scan_bot_logins:+
 }${platform}:${bot_login}"
-    reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:review"
+    if [ "$reviewer_waiver_platform" = "$platform" ]; then
+      reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:waived"
+    else
+      reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:review"
+    fi
     # Set here, not after the loop: the in-loop refusal paths below still emit
     # a verdict, and an empty REVIEWER_REPORT there would read as "no reviewer".
     reviewer_report="$reviewer_names_seen"

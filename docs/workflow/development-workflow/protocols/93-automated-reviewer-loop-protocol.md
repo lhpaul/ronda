@@ -604,6 +604,48 @@ The exception only affects readiness labels. It does not grant merge
 authority, and it does not change the checks themselves, so branch protection
 and the delegated merge gates still decide on their own evidence.
 
+### Human waiver of a codex-github reviewer that never ran (#193)
+
+A machine-local `.ai-dev-workflow.local.yaml` may narrow the reviewers that run
+on that machine, for example `review.on_draft.runner: [claude]`. The CI
+Reviewer-loop completion guard still reads the base branch policy and expects
+`codex-github`, so `apply-readiness-labels.sh` refuses
+`REASON=reviewer-check-absent` and the readiness labels have to be added by
+hand. A human with write access records the waiver for one head as a PR
+conversation comment whose **first line** is the marker:
+
+```text
+<!-- reviewer-waiver:v1 {"platform":"codex-github","head":"<full 40-character head SHA>","reason":"<why codex-github did not run>"} -->
+```
+
+Free text may follow on later lines. The waiver counts only when all of these
+hold when readiness reads it:
+
+- `platform` is `codex-github`. No other platform can be waived.
+- `head` equals the current PR head. A new push voids the waiver, because the
+  marker names another head.
+- `reason` is a non-empty string. An optional `by` field must equal the comment
+  author.
+- The author is a GitHub user (not a bot or app) whose live repository
+  permission is `admin`, `maintain` or `write`.
+
+The marker must be on the comment's first line, with nothing but spaces or tabs
+before it. Agents never post it.
+
+The waiver stands in only for a reviewer that never ran: no codex-github review
+and no clean root verdict on the head. It never overrides a blocking verdict,
+an unavailability notice, or any other reviewer. A permission read that returns
+HTTP 404 drops only that author; any other failed read, an unreadable comment
+read, another head or another platform keeps `reviewer-check-absent`. The
+pre-apply revalidation reads the waiver again.
+
+With a valid waiver the verdict reports `REVIEWER_REPORT=codex-github:waived`
+plus `REVIEWER_WAIVER_PLATFORM` and `REVIEWER_WAIVER_JSON` (who, head, reason
+and comment). With `--json` the same data is in `reviewerWaiverPlatform` and
+`reviewerWaiver`. The waiver only affects readiness labels: it grants no merge
+authority, and branch protection and the delegated merge gates still decide on
+their own evidence.
+
 ### Published evidence and verification
 
 The local reviewer receives the complete PR body and every issue-comment page
