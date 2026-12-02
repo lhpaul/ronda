@@ -1430,8 +1430,11 @@ coderabbit_cli_local_ai_ledger_verdict() {
 # an occupancy boundary; this mirrors it with the server-ordered timeline: the
 # boundary is the LAST PullRequestCommit for the head oid or
 # HeadRefForcePushedEvent whose afterCommit is the head oid, and only
-# IssueComment nodes after it qualify. No boundary found, or an unreadable
-# timeline, fails closed (empty set / escalate).
+# IssueComment nodes after it qualify. An unreadable or unparseable timeline,
+# or an IssueComment node without a databaseId, escalates. When no boundary is
+# found, the set is empty and _occupancy_boundary_found is 0; the waiver path
+# then falls back to the unbounded notice scan (Round 2, #193 PR #200), while
+# the greptile path treats an empty set as no current-occupancy evidence.
 codex_current_occupancy_comment_ids() {
   local _o_owner="${repo%%/*}" _o_name="${repo#*/}" _o_json
   if ! _o_json="$(gh api graphql --paginate --slurp \
@@ -1452,8 +1455,8 @@ codex_current_occupancy_comment_ids() {
         | if $b == null then {b: false, c: [], r: []}
           else {
             b: true,
-            c: [ $n[($b + 1):][] | select(.__typename == "IssueComment") | (.databaseId // 0) ],
-            r: [ $n[($b + 1):][] | select(.__typename == "PullRequestReview") | (.databaseId // 0) ]
+            c: [ $n[($b + 1):][] | select(.__typename == "IssueComment") | (.databaseId // error("occupancy timeline node without databaseId")) ],
+            r: [ $n[($b + 1):][] | select(.__typename == "PullRequestReview") | (.databaseId // error("occupancy timeline node without databaseId")) ]
           }
           end
       ' 2>/dev/null)"; then

@@ -190,6 +190,15 @@ run_test "timeline_read_fails_no_waiver_field" "" "$(field "$result" REVIEWER_WA
 run_test "timeline_read_fails_no_label" "0" "$(_labels)"
 export MOCK_OCC_TIMELINE_EXIT=0
 
+# A timeline comment node without a databaseId escalates; it never defaults to 0.
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment"}]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "timeline_comment_without_id_exit" "2" "${result%%|*}"
+run_test "timeline_comment_without_id_no_waiver_field" "" "$(field "$result" REVIEWER_WAIVER_PLATFORM)"
+run_test "timeline_comment_without_id_no_label" "0" "$(_labels)"
+export MOCK_OCC_TIMELINE=''
+
 echo ""
 echo "=== Area 3: the library rejects unsupported input ==="
 
