@@ -1377,6 +1377,17 @@ run_test "waiver_survives_later_platform_report" "codex-github:waived,coderabbit
 run_test "waiver_survives_later_platform_waiver_platform" "codex-github" "$(field "$result" REVIEWER_WAIVER_PLATFORM)"
 run_test "waiver_survives_later_platform_by" "maintainer" "$(field "$result" REVIEWER_WAIVER_JSON | jq -r '.by')"
 run_test "waiver_survives_later_platform_comment" "https://github.com/acme/widgets/pull/42#issuecomment-9101" "$(field "$result" REVIEWER_WAIVER_JSON | jq -r '.comment_url')"
+# The same codex waiver survives a later comment-only platform that refuses
+# (no coderabbit review on the head): the refusal stands, no label is applied,
+# and the waiver fields are still reported (round 4).
+MOCK_REVIEWS='[]'
+MOCK_COMMENTS='[]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "waiver_survives_later_refusal_exit" "1" "${result%%|*}"
+run_test "waiver_survives_later_refusal_reason" "reviewer-check-absent" "$(field "$result" REASON)"
+run_test "waiver_survives_later_refusal_waiver_platform" "codex-github" "$(field "$result" REVIEWER_WAIVER_PLATFORM)"
+run_test "waiver_survives_later_refusal_no_label" "0" "$(grep -c 'add-label ready-for-human-review' "$_LABEL_LOG" || true)"
+MOCK_REVIEWS='[{"id":77,"user":{"login":"coderabbitai"},"commit_id":"'"$_waiver_head40"'","state":"COMMENTED","body":"Ready for review","submitted_at":"2026-01-02T00:00:00Z"}]'
 MOCK_OCC_TIMELINE=""
 MOCK_PR_JSON="$_empty_rollup"
 MOCK_PERMS=""

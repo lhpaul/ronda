@@ -1007,8 +1007,13 @@ comment_only_reviewer_verdict() {
       scan_blocking_count=0
       return
     fi
-    reviewer_waiver_platform=""
-    reviewer_waiver_json='null'
+    # Round 4 (#193 PR #200 review): clear only this platform's own waiver. A
+    # later comment-only platform refusing here must not erase codex-github's
+    # waiver fields from the same run's verdict.
+    if [ "${reviewer_waiver_platform:-}" = "$platform_arg" ]; then
+      reviewer_waiver_platform=""
+      reviewer_waiver_json='null'
+    fi
     result="refused"
     reason="reviewer-check-absent"
     reviewer_report="${platform_arg}:review"
