@@ -1453,8 +1453,16 @@ codex_current_occupancy_comment_ids() {
       || [ -z "$_o_json" ]; then
     escalate codex-occupancy-timeline-fetch-failed
   fi
+  # Round 5 (#193 PR #200 local blocker): a GraphQL error, a null pullRequest, or
+  # a page without an array of timeline nodes is an UNREADABLE timeline, never an
+  # empty one. Treating it as empty would hand the waiver path the unbounded
+  # notice scan with no proof of head occupancy. Fail closed by erroring here.
   if ! _occupancy_out="$(printf '%s\n' "$_o_json" | jq -c --arg sha "$head_sha" '
-        [ .[]?.data.repository.pullRequest.timelineItems.nodes[]? ] as $n
+        . as $pages
+        | if ($pages | length) == 0
+             or ([ $pages[]? | select(((.errors // null) != null) or (((.data.repository.pullRequest.timelineItems.nodes) | type) != "array")) ] | length) > 0
+          then error("occupancy timeline unreadable") else . end
+        | [ .[]?.data.repository.pullRequest.timelineItems.nodes[]? ] as $n
         | ([ $n | to_entries[]
              | select(
                  (.value.__typename == "PullRequestCommit" and ((.value.commit.oid // "" | ascii_downcase) == ($sha | ascii_downcase)))

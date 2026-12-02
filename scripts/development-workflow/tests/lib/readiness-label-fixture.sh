@@ -228,6 +228,8 @@ case "$*" in
     # the head commit node followed by every MOCK_ISSUE_COMMENTS comment.
     printf '%s\n' "$*" >>"${MOCK_CALL_LOG:-/dev/null}" 2>/dev/null || true
     [ "${MOCK_OCC_TIMELINE_EXIT:-0}" = "0" ] || exit 1
+    # Round 5 (#193 PR #200): serve a raw GraphQL response verbatim (errors, null pullRequest).
+    if [ -n "${MOCK_OCC_TIMELINE_RAW:-}" ]; then printf '%s\n' "$MOCK_OCC_TIMELINE_RAW"; exit 0; fi
     if [ -n "${MOCK_OCC_TIMELINE:-}" ]; then
       _nodes="$MOCK_OCC_TIMELINE"
     else

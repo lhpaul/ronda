@@ -197,6 +197,21 @@ run_test "timeline_read_fails_no_waiver_field" "" "$(field "$result" REVIEWER_WA
 run_test "timeline_read_fails_no_label" "0" "$(_labels)"
 export MOCK_OCC_TIMELINE_EXIT=0
 
+# A GraphQL error or a null pullRequest is an UNREADABLE timeline, never an empty
+# one: it escalates fail-closed, with no waiver and no label (#193 round 5).
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+export MOCK_OCC_TIMELINE_RAW='[{"errors":[{"message":"Something went wrong"}],"data":{"repository":{"pullRequest":null}}}]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "timeline_graphql_error_exit" "2" "${result%%|*}"
+run_test "timeline_graphql_error_reason" "codex-occupancy-timeline-parse-failed" "$(field "$result" REASON)"
+run_test "timeline_graphql_error_no_waiver_field" "" "$(field "$result" REVIEWER_WAIVER_PLATFORM)"
+run_test "timeline_graphql_error_no_label" "0" "$(_labels)"
+export MOCK_OCC_TIMELINE_RAW='[{"data":{"repository":{"pullRequest":null}}}]'
+result="$(run_helper_platform "$_codex_config")"
+run_test "timeline_null_pullrequest_exit" "2" "${result%%|*}"
+run_test "timeline_null_pullrequest_no_label" "0" "$(_labels)"
+unset MOCK_OCC_TIMELINE_RAW
+
 # A timeline comment node without a databaseId escalates; it never defaults to 0.
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
 export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment"}]'
