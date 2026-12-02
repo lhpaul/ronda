@@ -160,15 +160,14 @@ echo "=== Area 3: the library rejects unsupported input ==="
 
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
 _lib() {
-  PATH="$_BIN:$PATH" MOCK_PR_JSON="" MOCK_ISSUE_COMMENTS="$MOCK_ISSUE_COMMENTS" \
-    MOCK_404_LOGINS="$MOCK_404_LOGINS" bash -c \
-    'source "$1"; workflow_reviewer_waiver_json "${@:2}"' _ \
-    "$REPO_ROOT/scripts/development-workflow/workflow-lib.sh" "$@" 2>/dev/null
+  PATH="$_BIN:$PATH" MOCK_ISSUE_COMMENTS="$MOCK_ISSUE_COMMENTS" MOCK_PERMS="$MOCK_PERMS" \
+    MOCK_CALL_LOG="$_CALL_LOG" MOCK_TMP_ROOT="$TMP_ROOT" \
+    workflow_reviewer_waiver_json "$@"
 }
-_lib acme/widgets 42 "$H40" codex-github >/dev/null; run_test "lib_valid_rc" "0" "$?"
-_lib acme/widgets 42 "$H40" local-ai-reviewer >/dev/null; run_test "lib_other_platform_rc" "1" "$?"
-_lib acme/widgets 42 "abc123" codex-github >/dev/null; run_test "lib_short_head_rc" "1" "$?"
-_lib acme/widgets abc "$H40" codex-github >/dev/null; run_test "lib_bad_pr_rc" "1" "$?"
+_rc=0; _lib acme/widgets 42 "$H40" codex-github >/dev/null || _rc=$?; run_test "lib_valid_rc" "0" "$_rc"
+_rc=0; _lib acme/widgets 42 "$H40" local-ai-reviewer >/dev/null || _rc=$?; run_test "lib_other_platform_rc" "1" "$_rc"
+_rc=0; _lib acme/widgets 42 "abc123" codex-github >/dev/null || _rc=$?; run_test "lib_short_head_rc" "1" "$_rc"
+_rc=0; _lib acme/widgets abc "$H40" codex-github >/dev/null || _rc=$?; run_test "lib_bad_pr_rc" "1" "$_rc"
 
 # shellcheck disable=SC2154 # Counters provided by the sourced fixture.
 echo "$pass passed, $fail failed"
