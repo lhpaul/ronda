@@ -171,7 +171,17 @@ run_test "stale_notice_earlier_head_waived" "codex-github:waived" "$(field "$res
 # The same notice posted during the current occupancy still refuses.
 export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101},{"__typename":"IssueComment","databaseId":9201}]'
 _expect_refused current_occupancy_notice_not_waived reviewer-unavailable
+
+# An unreadable occupancy timeline escalates fail-closed: no waiver, no label.
 export MOCK_OCC_TIMELINE=''
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+export MOCK_OCC_TIMELINE_EXIT=1
+result="$(run_helper_platform "$_codex_config")"
+run_test "timeline_read_fails_not_waived_exit" "2" "${result%%|*}"
+run_test "timeline_read_fails_reason" "codex-occupancy-timeline-fetch-failed" "$(field "$result" REASON)"
+run_test "timeline_read_fails_no_waiver_field" "" "$(field "$result" REVIEWER_WAIVER_PLATFORM)"
+run_test "timeline_read_fails_no_label" "0" "$(_labels)"
+export MOCK_OCC_TIMELINE_EXIT=0
 
 echo ""
 echo "=== Area 3: the library rejects unsupported input ==="

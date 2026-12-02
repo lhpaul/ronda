@@ -634,7 +634,12 @@ before it. Agents never post it.
 
 The waiver stands in only for a reviewer that never ran: no codex-github review
 and no clean root verdict on the head. It never overrides a blocking verdict,
-an unavailability notice, or any other reviewer. A permission read that returns
+an unavailability notice, or any other reviewer. An unavailability notice
+counts only when GitHub recorded it during the current head's occupancy (after
+the server-ordered timeline shows the head became the PR head). A notice from
+an earlier head does not block the current head. When the timeline records no
+head transition for the head, every notice counts (fail closed). An unreadable
+occupancy timeline escalates and grants nothing. A permission read that returns
 HTTP 404 drops only that author; any other failed read, an unreadable comment
 read, another head or another platform keeps `reviewer-check-absent`. The
 pre-apply revalidation reads the waiver again.
