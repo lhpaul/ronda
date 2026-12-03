@@ -48,7 +48,7 @@ export MOCK_PERM_FAIL_LOGINS=''
 
 H40='aaaa111000000000000000000000000000000000'
 OTHER40='bbbb222000000000000000000000000000000000'
-# The synthesized occupancy timeline names the 40-character head (round 6).
+# The synthesized occupancy timeline names the 40-character head.
 export MOCK_OCC_HEAD_OID="$H40"
 
 _codex_config="$TMP_ROOT/codex-waiver-config"
@@ -128,7 +128,7 @@ _expect_refused other_platform
 MOCK_ISSUE_COMMENTS="[$(_waiver 'chatgpt-codex-connector[bot]' Bot "$H40")]"
 _expect_refused bot_author
 # A bot-typed author with write permission is still not a waiver author: only
-# the comment user-type check refuses it (#193 round 3).
+# the comment user-type check refuses it.
 _bot_perm_saved="$MOCK_PERMS"
 MOCK_PERMS="$MOCK_PERMS botwriter=write"
 MOCK_ISSUE_COMMENTS="[$(_waiver botwriter Bot "$H40")]"
@@ -167,7 +167,7 @@ _expect_refused blocking_review_not_waived blocking-findings
 export MOCK_OCC_TIMELINE=''
 MOCK_REVIEWS='[]'
 
-# Codex P1 (#193 PR #200): a waiver covers a reviewer that never ran, not
+# A waiver covers a reviewer that never ran, not
 # findings it already left. With a DISMISSED review (no qualifying current-head
 # review) and open Codex findings, the waiver must not hide them.
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
@@ -207,7 +207,7 @@ _expect_refused unavailability_not_waived reviewer-unavailable
 
 # A usage-limit notice posted while an EARLIER head was the PR head does not
 # block the current head: GitHub's timeline shows it before the current head's
-# commit node, so it is outside the current occupancy (#193 round 2).
+# commit node, so it is outside the current occupancy.
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40"),{\"id\":9201,\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-01-02T00:00:00Z\",\"body\":\"You have reached your Codex usage limits for code reviews.\"}]"
 export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"IssueComment","databaseId":9201},{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101}]'
 result="$(run_helper_platform "$_codex_config")"
@@ -237,7 +237,7 @@ run_test "timeline_read_fails_no_label" "0" "$(_labels)"
 export MOCK_OCC_TIMELINE_EXIT=0
 
 # A GraphQL error or a null pullRequest is an UNREADABLE timeline, never an empty
-# one: it escalates fail-closed, with no waiver and no label (#193 round 5).
+# one: it escalates fail-closed, with no waiver and no label.
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
 export MOCK_OCC_TIMELINE_RAW='[{"errors":[{"message":"Something went wrong"}],"data":{"repository":{"pullRequest":null}}}]'
 result="$(run_helper_platform "$_codex_config")"
@@ -249,7 +249,7 @@ export MOCK_OCC_TIMELINE_RAW='[{"data":{"repository":{"pullRequest":null}}}]'
 result="$(run_helper_platform "$_codex_config")"
 run_test "timeline_null_pullrequest_exit" "2" "${result%%|*}"
 run_test "timeline_null_pullrequest_no_label" "0" "$(_labels)"
-# Each shape-guard disjunct has its own case (#193 round 6): GraphQL errors with a
+# Each shape-guard disjunct has its own case: GraphQL errors with a
 # readable pullRequest, a non-array node list, and an empty page list.
 export MOCK_OCC_TIMELINE_RAW='[{"errors":[{"message":"partial"}],"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101}]}}}}}]'
 result="$(run_helper_platform "$_codex_config")"
@@ -265,7 +265,7 @@ run_test "timeline_empty_pages_exit" "2" "${result%%|*}"
 run_test "timeline_empty_pages_no_label" "0" "$(_labels)"
 unset MOCK_OCC_TIMELINE_RAW
 # A waiver recorded during an EARLIER occupancy of the same head does not survive
-# A -> B -> A (#193 round 6): its comment sits before the last A transition.
+# A -> B -> A: its comment sits before the last A transition.
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
 export MOCK_OCC_TIMELINE='[{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}},{"__typename":"IssueComment","databaseId":9101},{"__typename":"PullRequestCommit","commit":{"oid":"'"$OTHER40"'"}},{"__typename":"PullRequestCommit","commit":{"oid":"'"$H40"'"}}]'
 _expect_refused waiver_from_earlier_occupancy_not_waived

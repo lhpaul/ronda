@@ -1355,7 +1355,7 @@ MOCK_COMMENTS='[{"user":{"login":"coderabbitai"},"commit_id":"'"$HEAD"'","in_rep
 result="$(run_helper_platform "$_codex_config")"
 run_test "coderabbit_addressed_finding_not_blocking_result" "labeled" "$(field "$result" RESULT)"
 # A codex-github waiver recorded for this head survives a later comment-only
-# platform (coderabbit) in the same run (#193 round 3): the verdict keeps the
+# platform (coderabbit) in the same run: the verdict keeps the
 # waiver author, reason and comment instead of losing them to coderabbit's call.
 _waiver_head40='aaaa111000000000000000000000000000000000'
 _codex_rabbit_yaml='review:
@@ -1379,7 +1379,7 @@ run_test "waiver_survives_later_platform_by" "maintainer" "$(field "$result" REV
 run_test "waiver_survives_later_platform_comment" "https://github.com/acme/widgets/pull/42#issuecomment-9101" "$(field "$result" REVIEWER_WAIVER_JSON | jq -r '.comment_url')"
 # The same codex waiver survives a later comment-only platform that refuses
 # (no coderabbit review on the head): the refusal stands, no label is applied,
-# and the waiver fields are still reported (round 4).
+# and the waiver fields are still reported.
 MOCK_REVIEWS='[]'
 MOCK_COMMENTS='[]'
 result="$(run_helper_platform "$_codex_config")"
