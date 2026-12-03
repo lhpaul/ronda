@@ -1475,7 +1475,7 @@ coderabbit_cli_local_ai_ledger_verdict() {
 # IssueComment nodes after it qualify. An unreadable or unparseable timeline,
 # or an IssueComment node without a databaseId, escalates. When no boundary is
 # found, the set is empty and _occupancy_boundary_found is 0; the waiver path
-# then falls back to the unbounded notice scan , while
+# then falls back to the unbounded notice scan, while
 # the greptile path treats an empty set as no current-occupancy evidence.
 codex_current_occupancy_comment_ids() {
   local _o_owner="${repo%%/*}" _o_name="${repo#*/}" _o_json
