@@ -86,6 +86,9 @@ _expect_refused() {
   run_test "${name}_exit" "1" "${result%%|*}"
   run_test "${name}_reason" "$reason" "$(field "$result" REASON)"
   run_test "${name}_no_waiver_field" "" "$(field "$result" REVIEWER_WAIVER_PLATFORM)"
+  # The refusal must not leak any waiver evidence: no waived report, no waiver JSON.
+  run_test "${name}_no_waiver_json" "" "$(field "$result" REVIEWER_WAIVER_JSON)"
+  run_test "${name}_report_not_waived" "0" "$(field "$result" REVIEWER_REPORT | grep -c ':waived' || true)"
   run_test "${name}_no_label" "0" "$(_labels)"
 }
 
