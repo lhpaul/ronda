@@ -632,17 +632,42 @@ hold when readiness reads it:
 The marker must be on the comment's first line, with nothing but spaces or tabs
 before it. Agents never post it.
 
+The waiver comment itself must also sit in the current head occupancy: its
+GitHub comment id must be one of the issue comments the server-ordered timeline
+records after the head last became the PR head. A waiver written during an
+earlier occupancy of the same SHA (a force-push A -> B -> A) does not count
+again, and a head with no recorded transition accepts no waiver at all (the
+refusal stays `reviewer-check-absent`). The same occupancy set bounds the
+unavailability notice below.
+
 The waiver stands in only for a reviewer that never ran: no codex-github review
 and no clean root verdict on the head. It never overrides a blocking verdict,
 an unavailability notice, or any other reviewer. An unavailability notice
 counts only when GitHub recorded it during the current head's occupancy (after
 the server-ordered timeline shows the head became the PR head). A notice from
 an earlier head does not block the current head. When the timeline records no
-head transition for the head, every notice counts (fail closed). An unreadable
-occupancy timeline escalates and grants nothing. A permission read that returns
+head transition for the head, every notice counts (fail closed). A permission read that returns
 HTTP 404 drops only that author; any other failed read, an unreadable comment
 read, another head or another platform keeps `reviewer-check-absent`. The
 pre-apply revalidation reads the waiver again.
+
+The occupancy timeline is read from GitHub GraphQL and fails closed. These
+conditions escalate (no label, exit 2) and never read as an empty timeline:
+
+- `codex-occupancy-timeline-fetch-failed`: the GraphQL call fails or returns
+  nothing.
+- `codex-occupancy-timeline-parse-failed`: the response carries GraphQL
+  `errors`, a null `pullRequest`, a page whose timeline nodes are not an array,
+  no pages at all, or an `IssueComment` / `PullRequestReview` node without a
+  `databaseId`. A missing id is never defaulted to 0, so it cannot match a
+  comment id.
+
+The same read backs the other occupancy-bounded paths in
+`apply-readiness-labels.sh`: the codex-github completion-evidence check and the
+greptile trigger check (`@greptile review` must sit in the current occupancy).
+The shape guard therefore applies to them too: an unreadable timeline now
+escalates there with the same two codes instead of being treated as an empty
+occupancy set and refused as absent evidence.
 
 With a valid waiver the verdict reports `REVIEWER_REPORT=codex-github:waived`
 plus `REVIEWER_WAIVER_PLATFORM` and `REVIEWER_WAIVER_JSON` (who, head, reason

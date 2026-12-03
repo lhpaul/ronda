@@ -263,6 +263,35 @@ _rc=0; _lib acme/widgets 42 "$H40" local-ai-reviewer >/dev/null || _rc=$?; run_t
 _rc=0; _lib acme/widgets 42 "abc123" codex-github >/dev/null || _rc=$?; run_test "lib_short_head_rc" "1" "$_rc"
 _rc=0; _lib acme/widgets abc "$H40" codex-github >/dev/null || _rc=$?; run_test "lib_bad_pr_rc" "1" "$_rc"
 
+echo ""
+echo "=== Area 4: waiver_in_current_occupancy fails closed on every branch ==="
+
+# Callers only test truthiness, so any non-zero status (jq's own codes included)
+# is normalized to 1. The function is defined in the script under test, which is not sourceable, so
+# load only its definition from the file. A missing definition fails every case.
+_fn_src="$(awk '/^waiver_in_current_occupancy\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$REPO_ROOT/scripts/development-workflow/apply-readiness-labels.sh" 2>/dev/null || true)"
+[ -n "$_fn_src" ] || _fn_src='waiver_in_current_occupancy() { return 2; }'
+eval "$_fn_src"
+
+_occ() { # <boundary_found> <occupancy_ids_json> <waiver_json>
+  local _r=0
+  _occupancy_boundary_found="$1" _occupancy_out="$2" waiver_in_current_occupancy "$3" || _r=1
+  printf '%s' "$_r"
+}
+_W='{"comment_id":9101,"head":"x"}'
+run_test "occ_in_set_true" "0" "$(_occ 1 '[9100,9101]' "$_W")"
+run_test "occ_not_in_set_false" "1" "$(_occ 1 '[9100]' "$_W")"
+run_test "occ_empty_set_false" "1" "$(_occ 1 '[]' "$_W")"
+run_test "occ_no_boundary_false" "1" "$(_occ 0 '[9101]' "$_W")"
+run_test "occ_boundary_unset_false" "1" "$(_r=0; unset _occupancy_boundary_found; _occupancy_out='[9101]' waiver_in_current_occupancy "$_W" || _r=1; printf '%s' "$_r")"
+run_test "occ_null_comment_id_false" "1" "$(_occ 1 '[9101]' '{"comment_id":null}')"
+run_test "occ_missing_comment_id_false" "1" "$(_occ 1 '[9101]' '{"head":"x"}')"
+run_test "occ_missing_comment_id_not_defaulted" "1" "$(_occ 1 '[0]' '{"head":"x"}')"
+run_test "occ_zero_comment_id_not_defaulted" "1" "$(_occ 1 '[]' '{"comment_id":0}')"
+run_test "occ_unreadable_waiver_json_false" "1" "$(_occ 1 '[9101]' 'not json')"
+run_test "occ_unreadable_set_false" "1" "$(_occ 1 'not json' "$_W")"
+run_test "occ_empty_waiver_false" "1" "$(_occ 1 '[9101]' '')"
+
 # shellcheck disable=SC2154 # Counters provided by the sourced fixture.
 echo "$pass passed, $fail failed"
 if [ "$fail" -ne 0 ]; then
