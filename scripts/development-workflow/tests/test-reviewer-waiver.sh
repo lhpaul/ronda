@@ -164,6 +164,40 @@ _expect_refused blocking_review_not_waived blocking-findings
 export MOCK_OCC_TIMELINE=''
 MOCK_REVIEWS='[]'
 
+# Codex P1 (#193 PR #200): a waiver covers a reviewer that never ran, not
+# findings it already left. With a DISMISSED review (no qualifying current-head
+# review) and open Codex findings, the waiver must not hide them.
+MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40")]"
+MOCK_REVIEWS='[{"id":78,"user":{"login":"chatgpt-codex-connector[bot]"},"commit_id":"'"$H40"'","state":"DISMISSED","body":"","submitted_at":"2026-01-02T00:00:00Z"}]'
+_codex_thread() { # <resolved> <outdated> <author> <body>
+  printf '[{"isResolved":%s,"isOutdated":%s,"comments":{"nodes":[{"author":{"login":"%s"},"body":"%s"}]}}]' "$1" "$2" "$3" "$4"
+}
+export MOCK_REVIEW_THREADS
+MOCK_REVIEW_THREADS="$(_codex_thread false false 'chatgpt-codex-connector' 'P1 finding')"
+_expect_refused waiver_unresolved_thread_still_blocks blocking-findings
+# Positive controls: resolved, outdated, addressed, or foreign threads do not block.
+MOCK_REVIEW_THREADS="$(_codex_thread true false 'chatgpt-codex-connector' 'P1 finding')"
+result="$(run_helper_platform "$_codex_config")"
+run_test "waiver_resolved_thread_waived" "codex-github:waived" "$(field "$result" REVIEWER_REPORT)"
+MOCK_REVIEW_THREADS="$(_codex_thread false true 'chatgpt-codex-connector' 'P1 finding')"
+result="$(run_helper_platform "$_codex_config")"
+run_test "waiver_outdated_thread_waived" "codex-github:waived" "$(field "$result" REVIEWER_REPORT)"
+MOCK_REVIEW_THREADS="$(_codex_thread false false 'someone-else' 'P1 finding')"
+result="$(run_helper_platform "$_codex_config")"
+run_test "waiver_foreign_thread_waived" "codex-github:waived" "$(field "$result" REVIEWER_REPORT)"
+MOCK_REVIEW_THREADS='[]'
+# An unresolved-thread read that fails escalates; it never grants the waiver.
+export MOCK_REVIEW_THREADS_EXIT=1
+result="$(run_helper_platform "$_codex_config")"
+run_test "waiver_thread_read_fails_exit" "2" "${result%%|*}"
+run_test "waiver_thread_read_fails_no_label" "0" "$(_labels)"
+export MOCK_REVIEW_THREADS_EXIT=0
+# An inline finding on this head blocks even with no thread record.
+MOCK_COMMENTS='[{"id":501,"user":{"login":"chatgpt-codex-connector[bot]"},"commit_id":"'"$H40"'","created_at":"2026-01-02T00:00:00Z","body":"P1 inline finding"}]'
+_expect_refused waiver_inline_finding_still_blocks blocking-findings
+MOCK_COMMENTS='[]'
+MOCK_REVIEWS='[]'
+
 # An unavailability notice from the bot is never waived either.
 MOCK_ISSUE_COMMENTS="[$(_waiver maintainer User "$H40"),{\"id\":9200,\"user\":{\"login\":\"chatgpt-codex-connector[bot]\",\"type\":\"Bot\"},\"created_at\":\"2026-01-02T00:00:00Z\",\"body\":\"You have reached your Codex usage limits for code reviews.\"}]"
 _expect_refused unavailability_not_waived reviewer-unavailable

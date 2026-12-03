@@ -1018,9 +1018,23 @@ comment_only_reviewer_verdict() {
     if [ "$platform_arg" = "codex-github" ] &&
         reviewer_waiver_json="$(workflow_reviewer_waiver_json "$repo" "$pr_number" "$head_sha" codex-github)"; then
       if waiver_in_current_occupancy "$reviewer_waiver_json"; then
+        # Codex P1 (#193 PR #200): a waiver covers a reviewer that never ran, not
+        # findings it already left. Count the bot's inline findings, reviews and
+        # unresolved non-outdated threads on this head exactly as every other
+        # evidence path does (persist=1, no time bound), and refuse on any, so a
+        # dismissed review cannot hide an open finding behind a waiver.
+        count_reviewer_blocking_findings "$bot_login_arg" "" "" "$platform_arg" 1
+        if [ "$scan_blocking_count" -gt 0 ]; then
+          reviewer_waiver_json='null'
+          annotate_needs_fixes_best_effort
+          result="refused"
+          reason="blocking-findings"
+          blocking_count="$scan_blocking_count"
+          reviewer_report="${platform_arg}:review"
+          refuse "blocking-findings"
+        fi
         reviewer_waiver_platform="$platform_arg"
         reviewer_started_at=""
-        scan_blocking_count=0
         return
       fi
       reviewer_waiver_json='null'

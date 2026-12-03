@@ -642,7 +642,11 @@ unavailability notice below.
 
 The waiver stands in only for a reviewer that never ran: no codex-github review
 and no clean root verdict on the head. It never overrides a blocking verdict,
-an unavailability notice, or any other reviewer. An unavailability notice
+an unavailability notice, an open finding, or any other reviewer. A valid waiver still
+runs the same finding scan as every other evidence path: Codex inline comments,
+reviews and unresolved, non-outdated review threads on the head keep
+`REASON=blocking-findings` (a dismissed review does not hide them), and a
+failed thread read escalates instead of granting the waiver. An unavailability notice
 counts only when GitHub recorded it during the current head's occupancy (after
 the server-ordered timeline shows the head became the PR head). A notice from
 an earlier head does not block the current head. When the timeline records no
