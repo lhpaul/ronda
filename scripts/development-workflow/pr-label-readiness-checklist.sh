@@ -550,7 +550,7 @@ if [ "$IS_IMPLEMENTATION_PR" = "true" ]; then
 fi
 
 # ⛔ STOP — Mandatory GraphQL reviewThreads verification (all PRs with configured review platforms)
-# Do NOT proceed to Check 4 until you have explicitly verified all review threads are resolved.
+# Do NOT proceed to Check 4 until you have explicitly verified the configured reviewer bots' threads are resolved.
 # This verification is REQUIRED even if you believe your internal tracking shows all threads resolved —
 # agents have bypassed this check in past batches by asserting reviews were "clean" based on self-
 # tracking rather than querying the API, causing PRs to be labeled ready-for-human-review with
@@ -560,10 +560,15 @@ fi
 if [ "${REVIEWER_LOOP_SKIPPED_NO_PLATFORMS:-false}" = "true" ]; then
   echo "✅ GraphQL reviewThreads check skipped: Step 7 was skipped because no review platforms are configured."
 else
-  echo "⛔ STOP: Verifying all review threads are resolved via GraphQL before applying ready-for-human-review..."
   CODEX_BOT_LOGIN="${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
   # GraphQL author.login omits the "[bot]" suffix present in REST API logins; strip it.
   CODEX_BOT_LOGIN="${CODEX_BOT_LOGIN%\[bot\]}"
+  # Only threads opened by these configured reviewer bots are counted. Threads
+  # from any other author (for example the Ronda dogfood reviewer, which posts
+  # as github-actions) are not checked, so the messages below name the bots
+  # instead of claiming every thread on the PR is resolved (#201).
+  GATED_THREAD_AUTHORS="coderabbitai, devin-ai-integration, greptile-apps, $CODEX_BOT_LOGIN"
+  echo "⛔ STOP: Verifying review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS) are resolved via GraphQL before applying ready-for-human-review..."
   JQ_FILTER="[.data.repository.pullRequest.reviewThreads.nodes[]
           | select(.isResolved == false)
           | select((.isOutdated // false) == false)
@@ -589,13 +594,13 @@ else
   UNRESOLVED_COUNT="${UNRESOLVED_COUNT:-0}"
 
   if [ "$UNRESOLVED_COUNT" -gt 0 ]; then
-    echo "ERROR: Cannot proceed to Check 4 — $UNRESOLVED_COUNT unresolved review thread(s) found."
-    echo "You MUST resolve all bot-authored review threads before applying ready-for-human-review."
+    echo "ERROR: Cannot proceed to Check 4 — $UNRESOLVED_COUNT unresolved review thread(s) from the configured reviewer bots ($GATED_THREAD_AUTHORS) found."
+    echo "You MUST resolve these reviewer-bot threads before applying ready-for-human-review."
     echo "Run the GraphQL query from Step 8c to identify unresolved threads, address them, push fixes,"
     echo "and re-run this checklist from the beginning."
     exit 4  # Exit code 4 = "unresolved review threads at pre-Check-4 gate"
   fi
-  echo "✅ GraphQL verification: all review threads resolved. Proceeding to Check 4."
+  echo "✅ GraphQL verification: review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS) resolved. Threads from other authors were not checked. Proceeding to Check 4."
 fi
 
 # Check 3.7: remove stale needs-fixes only after every pre-readiness gate that

@@ -149,7 +149,10 @@ Result: clean"
     ;;
   *graphql*)
     if [[ "$*" == *reviewThreads* ]]; then
-      payload="${MOCK_THREADS_GRAPHQL:-{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{\"nodes\":[]}}}}}}"
+      # Default kept outside ${...:-...}: braces in that word would leave
+      # stray "}" after a non-empty MOCK_THREADS_GRAPHQL.
+      payload="${MOCK_THREADS_GRAPHQL:-}"
+      [ -n "$payload" ] || payload='{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'
       if [ -n "$jq_filter" ]; then
         emit_jq "$payload"
       else
@@ -318,6 +321,39 @@ run_fails_contains() {
 
 run_fails_contains "requires_branch_flag" "--branch is required" \
   bash "$HELPER" 42 --repo owner/repo --repo-root "$REPO_ROOT"
+
+# #201: the pre-Check-4 thread gate counts only threads opened by the
+# configured reviewer bots, so its messages must name them and never claim
+# that every review thread on the PR is resolved.
+thread_node() {
+  printf '{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"%s"},"body":"Blocking finding"}]}}' "$1"
+}
+threads_payload() {
+  printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[%s]}}}}}' "$1"
+}
+
+# An unresolved thread from an author outside the configured reviewer bots
+# (the Ronda dogfood reviewer posts as github-actions) is not counted.
+run_expect_status "unconfigured_author_thread_not_gated_exit_0" 0 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
+  MOCK_THREADS_GRAPHQL="$(threads_payload "$(thread_node github-actions)")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+thread_gate_ok="$(grep -F '✅ GraphQL verification:' <<<"$LAST_RUN_OUTPUT" || true)"
+run_test "thread_gate_success_names_configured_bots" "true" \
+  "$(grep -Fq 'review threads from the configured reviewer bots (coderabbitai, devin-ai-integration, greptile-apps, chatgpt-codex-connector)' <<<"$thread_gate_ok" && echo true || echo false)"
+run_test "thread_gate_success_says_other_authors_unchecked" "true" \
+  "$(grep -Fq 'Threads from other authors were not checked.' <<<"$thread_gate_ok" && echo true || echo false)"
+run_test "thread_gate_success_no_all_threads_claim" "false" \
+  "$(grep -Fqi 'all review threads resolved' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
+
+# An unresolved thread from a configured reviewer bot still blocks (exit 4),
+# and the error names the bots it counted.
+run_expect_status "configured_bot_thread_blocks_exit_4" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
+  MOCK_THREADS_GRAPHQL="$(threads_payload "$(thread_node coderabbitai),$(thread_node github-actions)")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+run_test "thread_gate_error_counts_only_configured_bots" "true" \
+  "$(grep -Fq '1 unresolved review thread(s) from the configured reviewer bots (coderabbitai, devin-ai-integration, greptile-apps, chatgpt-codex-connector) found.' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
 
 echo ""
 echo "${PASS_COUNT} passed, ${FAIL_COUNT} failed"
