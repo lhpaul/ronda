@@ -612,6 +612,20 @@ unreadable>, EXCEPTED_CHECK_COUNT, EXCEPTED_CHECKS and CHECK_EXCEPTIONS_JSON
 (who, head, checks, reason, comment) — with --json: checkExceptionStatus,
 exceptedCheckCount, checkExceptions. Agents never post this marker.
 
+Human reviewer waiver (#193): a codex-github reviewer that never ran for the
+head (reviewer-check-absent) does not refuse when a PR conversation comment
+whose FIRST line is
+  <!-- reviewer-waiver:v1 {"platform":"codex-github","head":"<40-hex head>","reason":"<why>"} -->
+is for the CURRENT head and its author is a GitHub User with live admin,
+maintain or write permission (optional "by" must equal the author). A blocking
+verdict, an unavailability notice, another head or platform, a bot author, an
+author without that permission, or an unreadable comment/permission read keeps
+the refusal (fail closed; a 404 permission read only drops that author). The
+waiver is re-read in the pre-apply revalidation. The verdict then reports
+REVIEWER_REPORT=codex-github:waived plus REVIEWER_WAIVER_PLATFORM and
+REVIEWER_WAIVER_JSON (who, head, reason, comment) — with --json:
+reviewerWaiverPlatform, reviewerWaiver. Agents never post this marker.
+
 Prints RESULT=<labeled|would-label|refused|escalate> and REASON=<slug>.
 Exit codes: 0 labeled, 1 refused, 2 escalate (state could not be read).
 Refusal reasons: reviewer-check-absent, reviewer-check-not-completed,
@@ -724,6 +738,10 @@ check_exception_status=""
 check_exception_json='[]'
 excepted_checks=""
 excepted_count=0
+# Human reviewer waiver state (#193). Empty means no ready-phase reviewer was
+# waived on this run; emit_verdict then prints nothing extra.
+reviewer_waiver_platform=""
+reviewer_waiver_json='null'
 
 # configured_ready_reviewer_platforms — the platforms whose check run gates
 # readiness. Mirrors item-completion-self-check.sh's configured_review_platforms:
@@ -801,17 +819,25 @@ reviewer_check_name_for_platform() {
 # classifier (no fence guard): a false refusal is recoverable, a false clean
 # is not. Returns 0 when such a notice exists; an unreadable comment surface
 # escalates (fail closed).
+#
+# The optional 4th argument <occupancy_json>
+# bounds the scan to a JSON array of issue-comment database ids GitHub recorded
+# after the current head last became the PR head
+# (codex_current_occupancy_comment_ids). A notice from an earlier head then no
+# longer blocks a waiver for the current head forever. "null" (or no argument)
+# keeps the unbounded scan that the other callers rely on.
 codex_unavailability_notice_present() {
-  local bot_arg="$1" since_arg="$2" clean_arg="${3:-}" comments_json count
+  local bot_arg="$1" since_arg="$2" clean_arg="${3:-}" occ_arg="${4:-null}" comments_json count
   if ! comments_json="$(gh api "repos/$repo/issues/$pr_number/comments" --paginate --slurp 2>/dev/null)"; then
     escalate issue-comment-fetch-failed
   fi
-  if ! count="$(printf '%s\n' "${comments_json:-[]}" | jq -r --arg bot "$bot_arg" --arg plain "${bot_arg%\[bot\]}" --arg since "$since_arg" --arg clean "$clean_arg" '
+  if ! count="$(printf '%s\n' "${comments_json:-[]}" | jq -r --arg bot "$bot_arg" --arg plain "${bot_arg%\[bot\]}" --arg since "$since_arg" --arg clean "$clean_arg" --argjson occ "$occ_arg" '
         [ .[]?[]
           | select(
               (((.user.login // "") == $bot) or ((.user.login // "") == $plain) or ((.user.login // "") == ($bot + "[bot]")))
               and ((.created_at // "") >= $since)
               and (($clean == "") or ((.created_at // "") >= $clean))
+              and (($occ == null) or (((.id // 0) as $cid | $occ | index($cid)) != null))
               and ((.body // "") | contains("Reviewed commit") | not)
               and ((.body // "") | test("usage[[:space:]]+limits?|create[[:space:]]+an[[:space:]]+environment[[:space:]]+for[[:space:]]+this[[:space:]]+repo|create[[:space:]]+a[[:space:]]+codex[[:space:]]+account"; "i"))
             )
@@ -820,6 +846,17 @@ codex_unavailability_notice_present() {
     escalate issue-comment-parse-failed
   fi
   [ "${count:-0}" -gt 0 ]
+}
+
+# waiver_in_current_occupancy <waiver_json>. True only
+# when GitHub recorded a head transition for head_sha (_occupancy_boundary_found
+# is 1, set by the caller's codex_current_occupancy_comment_ids call) and the
+# waiver's comment id is one of the current occupancy's issue-comment ids. Any
+# missing boundary or unreadable waiver json is false (fail closed).
+waiver_in_current_occupancy() {
+  [ "${_occupancy_boundary_found:-0}" = 1 ] || return 1
+  printf '%s\n' "$1" | jq -e --argjson occ "${_occupancy_out:-[]}" '
+    (.comment_id // -1) as $cid | ($occ | index($cid)) != null' >/dev/null 2>&1
 }
 
 # comment_only_reviewer_verdict <platform> <bot_login> — the verdict path for
@@ -862,6 +899,15 @@ codex_unavailability_notice_present() {
 comment_only_reviewer_verdict() {
   local platform_arg="$1" bot_login_arg="$2"
   local reviews_json latest_review
+  # A waiver is decided afresh on every call (main gate and revalidation):
+  # never carry one over from an earlier call for the SAME platform (#193).
+  # A waiver recorded for codex-github is
+  # kept when a later comment-only platform in the same run runs this function,
+  # so the verdict still reports its waiver author, reason and comment.
+  if [ "${reviewer_waiver_platform:-}" = "$platform_arg" ]; then
+    reviewer_waiver_platform=""
+    reviewer_waiver_json='null'
+  fi
   # Round 17 (PRRT_kwDORWAxaM6m260s): the coderabbit-cli / local-ai-reviewer
   # ledger adapter may have ALREADY resolved this platform's verdict before
   # this function was entered (the loop's persisted reviewer_loop_history.v1
@@ -938,6 +984,67 @@ comment_only_reviewer_verdict() {
       reason="blocking-findings"
       blocking_count=1
       refuse "blocking-findings"
+    fi
+    # Human waiver (#193): codex-github never ran for this head (no review,
+    # no clean root verdict; a blocking verdict was refused above). A valid,
+    # head-bound waiver from a human with write access stands in for it. It
+    # is re-read here on every call, including the pre-apply revalidation.
+    # An unavailability notice (usage limit, no environment) is never waived:
+    # the reviewer is currently unavailable, which the waiver does not cover.
+    # Only a notice posted on the CURRENT head's
+    # occupancy counts. An old notice from an earlier head must not block this
+    # head forever. When GitHub recorded no head transition for head_sha the
+    # scan stays unbounded (fail closed).
+    if [ "$platform_arg" = "codex-github" ]; then
+      _occupancy_out="[]"
+      _occupancy_reviews_out="[]"
+      codex_current_occupancy_comment_ids
+      if [ "$_occupancy_boundary_found" = 1 ]; then
+        _waiver_notice_occupancy="$_occupancy_out"
+      else
+        _waiver_notice_occupancy="null"
+      fi
+      if codex_unavailability_notice_present "$bot_login_arg" "" "" "$_waiver_notice_occupancy"; then
+        result="refused"
+        reason="reviewer-unavailable"
+        reviewer_report="${platform_arg}:review"
+        refuse "reviewer-unavailable"
+      fi
+    fi
+    # A waiver is bound to the head SHA AND
+    # to the current head occupancy. After A -> B -> A, a waiver recorded during
+    # A's first occupancy must not become valid again, so its comment must sit in
+    # the server-ordered occupancy set. No recorded head transition fails closed.
+    if [ "$platform_arg" = "codex-github" ] &&
+        reviewer_waiver_json="$(workflow_reviewer_waiver_json "$repo" "$pr_number" "$head_sha" codex-github)"; then
+      if waiver_in_current_occupancy "$reviewer_waiver_json"; then
+        # A waiver covers a reviewer that never ran, not
+        # findings it already left. Count the bot's inline findings, reviews and
+        # unresolved non-outdated threads on this head exactly as every other
+        # evidence path does (persist=1, no time bound), and refuse on any, so a
+        # dismissed review cannot hide an open finding behind a waiver.
+        count_reviewer_blocking_findings "$bot_login_arg" "" "" "$platform_arg" 1
+        if [ "$scan_blocking_count" -gt 0 ]; then
+          reviewer_waiver_json='null'
+          annotate_needs_fixes_best_effort
+          result="refused"
+          reason="blocking-findings"
+          blocking_count="$scan_blocking_count"
+          reviewer_report="${platform_arg}:review"
+          refuse "blocking-findings"
+        fi
+        reviewer_waiver_platform="$platform_arg"
+        reviewer_started_at=""
+        return
+      fi
+      reviewer_waiver_json='null'
+    fi
+    # Clear only this platform's own waiver. A
+    # later comment-only platform refusing here must not erase codex-github's
+    # waiver fields from the same run's verdict.
+    if [ "${reviewer_waiver_platform:-}" = "$platform_arg" ]; then
+      reviewer_waiver_platform=""
+      reviewer_waiver_json='null'
     fi
     result="refused"
     reason="reviewer-check-absent"
@@ -1365,8 +1472,11 @@ coderabbit_cli_local_ai_ledger_verdict() {
 # an occupancy boundary; this mirrors it with the server-ordered timeline: the
 # boundary is the LAST PullRequestCommit for the head oid or
 # HeadRefForcePushedEvent whose afterCommit is the head oid, and only
-# IssueComment nodes after it qualify. No boundary found, or an unreadable
-# timeline, fails closed (empty set / escalate).
+# IssueComment nodes after it qualify. An unreadable or unparseable timeline,
+# or an IssueComment node without a databaseId, escalates. When no boundary is
+# found, the set is empty and _occupancy_boundary_found is 0; the waiver path
+# then falls back to the unbounded notice scan, while
+# the greptile path treats an empty set as no current-occupancy evidence.
 codex_current_occupancy_comment_ids() {
   local _o_owner="${repo%%/*}" _o_name="${repo#*/}" _o_json
   if ! _o_json="$(gh api graphql --paginate --slurp \
@@ -1375,8 +1485,16 @@ codex_current_occupancy_comment_ids() {
       || [ -z "$_o_json" ]; then
     escalate codex-occupancy-timeline-fetch-failed
   fi
+  # A GraphQL error, a null pullRequest, or
+  # a page without an array of timeline nodes is an UNREADABLE timeline, never an
+  # empty one. Treating it as empty would hand the waiver path the unbounded
+  # notice scan with no proof of head occupancy. Fail closed by erroring here.
   if ! _occupancy_out="$(printf '%s\n' "$_o_json" | jq -c --arg sha "$head_sha" '
-        [ .[]?.data.repository.pullRequest.timelineItems.nodes[]? ] as $n
+        . as $pages
+        | if ($pages | length) == 0
+             or ([ $pages[]? | select(((.errors // null) != null) or (((.data.repository.pullRequest.timelineItems.nodes) | type) != "array")) ] | length) > 0
+          then error("occupancy timeline unreadable") else . end
+        | [ .[]?.data.repository.pullRequest.timelineItems.nodes[]? ] as $n
         | ([ $n | to_entries[]
              | select(
                  (.value.__typename == "PullRequestCommit" and ((.value.commit.oid // "" | ascii_downcase) == ($sha | ascii_downcase)))
@@ -1384,15 +1502,20 @@ codex_current_occupancy_comment_ids() {
                )
              | .key
            ] | last) as $b
-        | if $b == null then {c: [], r: []}
+        | if $b == null then {b: false, c: [], r: []}
           else {
-            c: [ $n[($b + 1):][] | select(.__typename == "IssueComment") | (.databaseId // 0) ],
-            r: [ $n[($b + 1):][] | select(.__typename == "PullRequestReview") | (.databaseId // 0) ]
+            b: true,
+            c: [ $n[($b + 1):][] | select(.__typename == "IssueComment") | (.databaseId // error("occupancy timeline node without databaseId")) ],
+            r: [ $n[($b + 1):][] | select(.__typename == "PullRequestReview") | (.databaseId // error("occupancy timeline node without databaseId")) ]
           }
           end
       ' 2>/dev/null)"; then
     escalate codex-occupancy-timeline-parse-failed
   fi
+  # _occupancy_boundary_found is 1 when GitHub recorded a
+  # head transition for head_sha, 0 when none was found. Callers that need a
+  # bounded set use it to fail closed to the unbounded scan when it is 0.
+  _occupancy_boundary_found="$(printf '%s\n' "$_occupancy_out" | jq -r 'if .b then 1 else 0 end' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
   _occupancy_reviews_out="$(printf '%s\n' "$_occupancy_out" | jq -c '.r' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
   _occupancy_out="$(printf '%s\n' "$_occupancy_out" | jq -c '.c' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
 }
@@ -1756,6 +1879,11 @@ emit_verdict() {
       EXCEPTED_CHECKS "${excepted_checks:-}" \
       CHECK_EXCEPTIONS_JSON "${check_exception_json:-[]}"
   fi
+  if [ -n "${reviewer_waiver_platform:-}" ]; then
+    workflow_diagnostic_kvs \
+      REVIEWER_WAIVER_PLATFORM "$reviewer_waiver_platform" \
+      REVIEWER_WAIVER_JSON "${reviewer_waiver_json:-null}"
+  fi
   if [ -n "${_adapter_evidence_diff:-}" ]; then
     local evidence_recovery_command
     printf -v evidence_recovery_command \
@@ -1769,9 +1897,12 @@ emit_verdict() {
 d = dict(result=sys.argv[1], reason=sys.argv[2], prNumber=sys.argv[3], repo=sys.argv[4], label=sys.argv[5], headSha=sys.argv[6], reviewerReport=sys.argv[7], blockingFindingCount=int(sys.argv[8]), pendingCheckCount=int(sys.argv[9]), failingCheckCount=int(sys.argv[10]), dryRun=(sys.argv[11] == "true"))
 if sys.argv[12]:
     d.update(checkExceptionStatus=sys.argv[12], exceptedCheckCount=int(sys.argv[13]), checkExceptions=json.loads(sys.argv[14]))
+if sys.argv[15]:
+    d.update(reviewerWaiverPlatform=sys.argv[15], reviewerWaiver=json.loads(sys.argv[16]))
 print(json.dumps(d))' \
       "$result" "$reason" "$pr_number" "$repo" "$label" "$head_sha" "$reviewer_report" "$blocking_count" "$pending_count" "$failing_count" "$dry_run" \
-      "${check_exception_status:-}" "${excepted_count:-0}" "${check_exception_json:-[]}" | workflow_redact_json
+      "${check_exception_status:-}" "${excepted_count:-0}" "${check_exception_json:-[]}" \
+      "${reviewer_waiver_platform:-}" "${reviewer_waiver_json:-null}" | workflow_redact_json
   fi
 }
 
@@ -2289,7 +2420,11 @@ while IFS= read -r platform; do
 }${platform}:${reviewer_started_at}"
     first_scan_bot_logins="${first_scan_bot_logins}${first_scan_bot_logins:+
 }${platform}:${bot_login}"
-    reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:review"
+    if [ "$reviewer_waiver_platform" = "$platform" ]; then
+      reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:waived"
+    else
+      reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:review"
+    fi
     # Set here, not after the loop: the in-loop refusal paths below still emit
     # a verdict, and an empty REVIEWER_REPORT there would read as "no reviewer".
     reviewer_report="$reviewer_names_seen"
