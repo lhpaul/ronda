@@ -568,7 +568,7 @@ else
   # as github-actions) are not checked, so the messages below name the bots
   # instead of claiming every thread on the PR is resolved (#201).
   GATED_THREAD_AUTHORS="coderabbitai, devin-ai-integration, greptile-apps, $CODEX_BOT_LOGIN"
-  echo "⛔ STOP: Verifying review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS) are resolved via GraphQL before applying ready-for-human-review..."
+  echo "⛔ STOP: Checking via GraphQL for unresolved, current review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS) before applying ready-for-human-review..."
   JQ_FILTER="[.data.repository.pullRequest.reviewThreads.nodes[]
           | select(.isResolved == false)
           | select((.isOutdated // false) == false)
@@ -594,13 +594,13 @@ else
   UNRESOLVED_COUNT="${UNRESOLVED_COUNT:-0}"
 
   if [ "$UNRESOLVED_COUNT" -gt 0 ]; then
-    echo "ERROR: Cannot proceed to Check 4 — $UNRESOLVED_COUNT unresolved review thread(s) from the configured reviewer bots ($GATED_THREAD_AUTHORS) found."
+    echo "ERROR: Cannot proceed to Check 4 — $UNRESOLVED_COUNT unresolved, current review thread(s) from the configured reviewer bots ($GATED_THREAD_AUTHORS) found."
     echo "You MUST resolve these reviewer-bot threads before applying ready-for-human-review."
     echo "Run the GraphQL query from Step 8c to identify unresolved threads, address them, push fixes,"
     echo "and re-run this checklist from the beginning."
     exit 4  # Exit code 4 = "unresolved review threads at pre-Check-4 gate"
   fi
-  echo "✅ GraphQL verification: review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS) resolved. Threads from other authors were not checked. Proceeding to Check 4."
+  echo "✅ GraphQL verification: no blocking review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS). Outdated threads and threads marked ✅ Addressed are not counted, and threads from other authors were not checked. Proceeding to Check 4."
 fi
 
 # Check 3.7: remove stale needs-fixes only after every pre-readiness gate that
