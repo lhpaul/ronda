@@ -2369,12 +2369,12 @@ run_test "64_blocking_finding_platform" "local-ai-reviewer" "$(printf '%s' "$_64
 aggregate_blocking_findings=("$_64_finding")
 _64_local_json="$(reviewer_loop_local_blocking_findings_json)"
 run_test "64_local_json_length" "1" "$(printf '%s' "$_64_local_json" | jq 'length')"
-run_test "64_local_json_redacts_token" "yes" "$(printf '%s' "$_64_local_json" | jq -r '.[0].message' | grep -q 'REDACTED_TOKEN' && printf yes || printf no)"
-run_test "64_local_json_redacts_path" "yes" "$(printf '%s' "$_64_local_json" | jq -r '.[0].message' | grep -q 'REDACTED_LOCAL_PATH' && printf yes || printf no)"
+run_test "64_local_json_redacts_token" "yes" "$(grep -q 'REDACTED_TOKEN' <<<"$(printf '%s' "$_64_local_json" | jq -r '.[0].message')" && printf yes || printf no)"
+run_test "64_local_json_redacts_path" "yes" "$(grep -q 'REDACTED_LOCAL_PATH' <<<"$(printf '%s' "$_64_local_json" | jq -r '.[0].message')" && printf yes || printf no)"
 
 _64_section="$(reviewer_loop_local_blocking_findings_summary_section "$_64_local_json")"
-run_test "64_summary_section_header" "yes" "$(printf '%s' "$_64_section" | grep -q 'Local reviewer blocking findings' && printf yes || printf no)"
-run_test "64_summary_section_loc" "yes" "$(printf '%s' "$_64_section" | grep -q 'src/example.ts:12' && printf yes || printf no)"
+run_test "64_summary_section_header" "yes" "$(grep -q 'Local reviewer blocking findings' <<<"$_64_section" && printf yes || printf no)"
+run_test "64_summary_section_loc" "yes" "$(grep -q 'src/example.ts:12' <<<"$_64_section" && printf yes || printf no)"
 
 # shellcheck disable=SC2034 # Read by functions loaded from the shared harness.
 pr_number=64
@@ -2388,7 +2388,7 @@ _history_payload_64="$(reviewer_loop_history_payload_from_existing "" \
 run_test "64_history_local_blocking_count" "1" \
   "$(printf '%s\n' "$_history_payload_64" | jq -r '.entries[-1].local_blocking_findings | length')"
 run_test "64_history_local_blocking_message" "yes" \
-  "$(printf '%s\n' "$_history_payload_64" | jq -r '.entries[-1].local_blocking_findings[0].message' | grep -q 'REDACTED_TOKEN' && printf yes || printf no)"
+  "$(grep -q 'REDACTED_TOKEN' <<<"$(printf '%s\n' "$_history_payload_64" | jq -r '.entries[-1].local_blocking_findings[0].message')" && printf yes || printf no)"
 
 aggregate_blocking_findings=()
 _history_payload_64_clean="$(reviewer_loop_history_payload_from_existing "" \
@@ -2428,7 +2428,7 @@ unset MOCK_GH_BODY_CAPTURE MOCK_GH_EXIT _64_summary_body_capture _eval_64_summar
 unset -f _post_review_summary post_reviewer_loop_completion_guard_status repo_slug 2>/dev/null || true
 
 _redact_sample="$(printf 'ghp_ABCDEFGHIJKLMNOP1234567890' | workflow_audit_redact_text)"
-run_test "64_shared_redact_helper" "yes" "$(printf '%s' "$_redact_sample" | grep -q 'REDACTED_TOKEN' && printf yes || printf no)"
+run_test "64_shared_redact_helper" "yes" "$(grep -q 'REDACTED_TOKEN' <<<"$_redact_sample" && printf yes || printf no)"
 
 unset _64_output _64_finding _64_local_json _64_section _history_payload_64 _history_payload_64_clean
 unset _64_after_clear _redact_sample aggregate_blocking_findings

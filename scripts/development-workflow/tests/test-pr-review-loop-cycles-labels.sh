@@ -1687,7 +1687,7 @@ run_test "step8a_check4_has_no_label_present_skip" "0" \
   "$(printf '%s\n' "$_check4" | grep -c 'Skipping re-application' || true)"
 run_test "step8a_check4_runs_helper_unconditionally" "1" \
   "$([ "$(printf '%s\n' "$_check4" | grep -c 'workflow_apply_readiness_label' || true)" -ge 1 ] \
-      && printf '%s\n' "$_check4" | grep -q 'if ! workflow_apply_readiness_label' \
+      && grep -q 'if ! workflow_apply_readiness_label' <<<"$_check4" \
       && grep -q '"\$SCRIPT_DIR/apply-readiness-labels.sh" "\$@"' "$_p91" \
       && echo 1 || echo 0)"
 # Test 11.15 (PR #1818 F1 round 10): the restore path's label-present branch
