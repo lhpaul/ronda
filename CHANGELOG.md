@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+### Added
+
+- **Refuted findings are not re-posted** (#174): a `/ronda refuted` reply from
+  an owner, member or collaborator on a resolved Ronda thread suppresses the
+  same claim on the same path while the cited code is unchanged. Inline comments
+  carry a hidden marker for this, and the summary counts suppressed findings.
+  Merely resolved threads suppress nothing; prompt and default model unchanged.
+- **Head-bound human exceptions in readiness** (#193, #197): a human with write
+  access can accept named failing checks (`readiness-check-exception:v1`) or
+  waive a codex-github reviewer that never ran (`reviewer-waiver:v1`) for one
+  head. A push, a bot author or an unreadable read voids the exception.
+- **Quality evidence tooling**: miss-verdict provenance separating human review
+  from owner-accepted drafts (#139); exclusion evidence and `--plant-fixture`
+  in the non-publishing control pass (#142); the spec/plan miss experiment
+  replay, `npm run quality:spec-plan-experiment` (#143); and the
+  repository-context recall and cost campaign (#132).
+- **Review model studies** (#183, #191): Qwen and DeepSeek candidates measured
+  on the #143 spec/plan miss corpus. Both recommend keeping
+  `qwen-plus-2025-12-01` as the default; no default model or prompt changed.
+
+### Changed
+
+- **Repository-context compiles stop at their budget** (#131): the compiler runs
+  in a per-pass worker that is terminated when the time budget, pass deadline
+  or webhook watchdog runs out, so a slow compile no longer freezes the server.
+- **Dogfood passes run v0.3.0 with the sweep and repository context on**
+  (#135), pinned to the `qwen-plus-2025-12-01` snapshot.
+- **Sensitive-value benchmark seed** credits a secret reaching a log, and
+  benchmark records keep the redacted body of unmatched findings (#124).
+- **Workflow framework synced from template v0.45.0 to v0.52.0** (#160, #169,
+  #172, #181, #194), preserving Ronda's review policy, credential and evidence
+  guards and local safeguards.
+- **Cheaper Cursor subagent models** (#171).
+
+### Fixed
+
+- **Repository context skips built-ins, globals and external imports** (#153):
+  a pass with nothing in the repository to resolve now reports
+  `nothing_to_resolve` instead of "Repository context unavailable", and the
+  check run reports a `Non-repository references skipped` count.
+- **A refuted "credential in error message" finding is no longer re-posted on
+  every push** (#158).
+- **The "Review failed" check run names an invalid `RONDA_EXCLUDE_PATH_GLOBS`
+  setting** without echoing its value (#141).
+- **Miss capture records the head Codex actually reviewed**
+  (`original_commit_id`) (#140).
+- **PR-Agent no longer reviews committed campaign and benchmark JSON** (#122).
+- **The adoption guide documents what fork pull requests receive** on each
+  trigger (#127).
+- **Workflow gates**: no SIGPIPE false negatives on large outputs (#116, #168);
+  the expensive-reviewer gate no longer deadlocks on the completion guard or
+  `policy` check (#149, #151); a slower PR policy run no longer overwrites a
+  newer guard `success` (#196); only the implementing PR closes an item and sets
+  it to Merged (#125); the readiness thread gate names the reviewer bots it
+  counts (#201).
+
 ## [0.3.0] - 2026-10-01
 
 ### Added
@@ -110,7 +168,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deciding current-head readiness, while preserving the reviewer-loop guard that
   blocks readiness until review evidence exists.
 
-[Unreleased]: https://github.com/lhpaul/ronda/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/lhpaul/ronda/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/lhpaul/ronda/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/lhpaul/ronda/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/lhpaul/ronda/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lhpaul/ronda/releases/tag/v0.1.0
