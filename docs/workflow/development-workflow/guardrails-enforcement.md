@@ -1,5 +1,11 @@
 # Guardrails Enforcement Reference
 
+## Merge-session admission and recovery
+
+After ordinary review/CI/readiness and before any merge-operation audit, hold, bypass, merge or follow-up mutation, follow [Protocol 94 section 3.6](protocols/94-batch-merge-protocol.md#36-merge-session-admission-and-recovery). Freeze the entire selected ordered set in one authoritative owner-bound session; an unaffordable set admits no prefix. Supply the same `--merge-session` to mutating merge/cleanup helpers, and `--operation merge` to operation-owned audit calls. Direct authorized `gh pr merge` commands run through `workflow-merge-budget.py run-step` with their existing argv unchanged. Read-only risk classification remains separate; delegated merge requires the durable session plus all existing gates.
+
+Deferred reports quota/reset, recorded PR states and pending follow-up without operation-owned remote writes; fresh selected PRs stay unmerged, while recovery deferral retains historical merged/uncertain facts. Waiting records a verified queue/auto-merge submission, stops subsequent selected merges and leaves merge-dependent follow-up pending. Interrupted retains completed/uncertain/pending work locally even if every API fails; stop further selected merges and use explicit verified recovery without duplicate submission or uncertain mutation replay. Completed requires all owned planned follow-up independently verified, including tracker and audit. Budget admission grants no risk, checkpoint, admin or deletion authority. Report the session recovery command together with the existing Ground-Truth Completion Verification before claiming a workflow terminal outcome.
+
 This page defines the single enforcement path that all orchestration protocols
 (`90-batch-orchestrate-work-protocol.md`, `91-orchestrate-work-protocol.md`, and
 `95-run-epic-protocol.md`) follow when guardrails are configured. It is the
@@ -176,6 +182,7 @@ and run the existing helpers:
 
 <!-- workflow-shell-contract: bash-zsh -->
 ```bash
+set -euo pipefail
 # 1. Classify PR risk against the stage max_merge_risk. A medium-risk PR only
 #    ever reaches a mergeable verdict if why_safe_to_merge evidence is
 #    attached; --why-safe-file lets --pr carry that evidence directly instead
@@ -185,7 +192,7 @@ and run the existing helpers:
   --max-risk <stages.<stage>.max_merge_risk>
 
 # 2. Run the delegated gate with the assembled evidence
-./scripts/development-workflow/run-epic-delegated-gate.sh --input <evidence-file>
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input <evidence-file>
 ```
 
 **These two helpers use different, independently documented evidence
@@ -261,6 +268,12 @@ authorizes exactly one named command:
 gh pr merge <pr> --admin --match-head-commit <authorized-head-sha>
 ```
 
+Execute this exact argv through the admitted session executor using its frozen
+`merge_api` step. The pre-attempt and final bypass-marker writes use explicit
+`--operation merge --merge-session` and distinct frozen `--merge-step` IDs.
+Waiting or Interrupted stops the remaining selection and requires verified
+recovery; a successful command alone does not establish MERGED.
+
 Delegated mode, `may_merge_pr`, batch approval, risk tolerance, or satisfied
 unrelated checkpoints never substitute for that authorization.
 
@@ -317,7 +330,7 @@ table is required for consistent stop reporting.
 
 | Stop condition name | When it applies |
 | --- | --- |
-| `unclear_requirements` | A requirement or acceptance criterion is ambiguous and cannot be resolved without a human decision. |
+| `unclear_requirements` | A requirement or acceptance criterion is ambiguous, or an established access refusal cannot be classified as a tool/path or credential denial, and needs a human decision. |
 | `architecture_decision` | An architectural choice requires human input before the agent can safely proceed. |
 | `failing_ci` | One or more required CI checks are red or in a persistent-failure state. |
 | `unresolved_blocking_review` | A blocking review thread from a configured automated reviewer or a human reviewer remains unresolved. |
@@ -330,8 +343,10 @@ table is required for consistent stop reporting.
 | `missing_required_secret_or_permission` | A required credential, GitHub permission, or access token is absent. Also reused, per `integrations/cursor-dispatch-profiles.md`, when a run declared `cursor-parent-orchestrated` delegates an action to a reachable stage role that receives the delegation but reports the action refused because a credential, GitHub permission, or access token it needs is absent (not an inability to reach the role at all, and not a harness tool or local file-path permission denial — see the Cursor dispatch-profile stop conditions subsection below). |
 | `dispatch_profile_declaration_missing` | A bounded Cursor run (`/run-item`, `/run-items`, `/run-epic`, or `/run-work`) reaches a mutating action, or a read-only checkpoint, without a valid dispatch-profile declaration on record — see the Cursor dispatch-profile stop conditions subsection below for the full set of causes and the unblocking action. |
 | `dispatch_handoff_unavailable` | A bounded Cursor run has no handoff of any kind available (or cannot confirm initial handoff availability) for the next mutating action, or a run declared `cursor-parent-orchestrated` or `cursor-native-handoff` discovers mid-run that stage or orchestration handoff has become unavailable — see the Cursor dispatch-profile stop conditions subsection below for the full set of causes and the unblocking action. |
+| `stage_role_tool_or_path_denied` | A reachable dispatched stage role reports an explicit harness tool or local-path denial; stop the item until the operator corrects access and the same role can resume. |
 | `push_verification_failed` | A branch push could not be verified. Either the branch's upstream would send a bare `git push` somewhere other than its own remote branch on `origin`, or the commit the protocol pushed is not present on the remote afterwards. Silence is not success: a refused push prints a multi-line message that shell-output filtering can truncate to nothing. |
 | `guardrails_config_unreadable` | The `guardrails` block in `.ai-dev-workflow.yaml` is missing required fields, uses invalid values, or is internally contradictory. |
+| `budget_deferred` | Durable merge-session admission is absent, unreadable, out of scope or unaffordable. Name the selected item/PRs, report local projection/quota/reset evidence, and require corrected scope/config or explicit recovery after evidence/quota becomes available; no remote merge-operation mutation is allowed. |
 | `missing_audit_evidence` | A delegated decision required an audit record but the record could not be produced or verified. |
 | `evidence_schema_mismatch` | `run-epic-delegated-gate.sh` evidence is missing a required object (`.policy`), or `.statusChecks` is missing, `null`, or not an array — which cannot be distinguished from a genuine authority denial or a genuine "no CI has run" state (unless `ciPolicy`/`ci_policy` is `none`, where `.statusChecks` is not required at all); fix the evidence file's shape before treating the result as a real denial or CI verdict. |
 | `reviewer_preflight_blocked` | The reviewer preflight (`reviewer-preflight.sh`, Protocol 91 § Reviewer preflight before child dispatch) found the shared reviewer configuration, the machine-local override, and a reviewer platform's own configuration disagree for a lifecycle stage still ahead of this item (`OUTCOME=blocked`). |
@@ -342,7 +357,7 @@ table is required for consistent stop reporting.
 **Additive rule**: These stop conditions may **add** to but may **never remove**
 the framework's baseline human-stop conditions. The baseline stops
 (`unclear_requirements`, `architecture_decision`, `failing_ci`,
-`unresolved_blocking_review`, `high_risk_change`, and `destructive_action`) hold
+`unresolved_blocking_review`, `high_risk_change`, `destructive_action`, and `stage_role_tool_or_path_denied`) hold
 in **all** modes, including `autonomous`. Guardrails may tighten the stop
 surface but may never loosen it below the baseline. This section adds
 `dispatch_profile_declaration_missing` and `dispatch_handoff_unavailable` under
@@ -428,8 +443,7 @@ specific action to the stage role that owns it, and that stage role is
 reachable and receives the delegation but reports that this specific action
 was refused because a credential, GitHub permission, or access token it
 needs is absent — not an inability to reach the role at all, and not a
-harness tool or local file-path permission denial (Out of Scope; tracked
-separately as issue #1746).
+harness tool or local file-path permission denial (handled by `stage_role_tool_or_path_denied`).
 
 - **Affected work item**: the branch, pull request, or development-folder
   path the denied action would have applied to, and the denied target named
@@ -443,28 +457,12 @@ separately as issue #1746).
   different stage role — or explicitly accepts that this action **does not
   proceed** under the current run and records that decision; the absorbing
   context **never performs** the action inline in either case, and the
-  action's owning stage role is unchanged by the reassignment. This
-  reassignment path does not extend to a harness or local file-path
-  permission denial, which stays Out of Scope under issue #1746 with no
-  recovery path of any kind. The run remains declared parent-orchestrated
+  action's owning stage role is unchanged by the reassignment. A harness or local file-path denial follows the separate stage-role stop and its context-recovery rules. The run remains declared parent-orchestrated
   throughout; unlike `dispatch_handoff_unavailable`, no re-declaration or
   environment change is required, because the stage role's onward-handoff
   capability for other actions was never in question.
 
-**No named stop condition for a harness or local file-path denial.** A
-reachable stage role's harness tool (`Edit`, `Write`, or `Bash`) or local
-file-path permission denial on a specific delegated action, dispatched as a
-subagent under Protocol 90/91's batch dispatch mechanism, **is not a named
-stop condition** at all: `missing_required_secret_or_permission` does not
-apply because no credential, GitHub permission, or access token is missing,
-and `dispatch_handoff_unavailable` does not apply because the stage role was
-reached. This failure is only **observably similar** to the
-`SUBAGENT_PERMISSION_DENIAL` contract `91-orchestrate-work-protocol.md`
-defines, which governs solely a Work Item Runner subagent reporting that
-denial to the Portfolio Orchestrator; no corresponding contract exists today
-for a stage role dispatched by an item-orchestrator. This case is declared
-**Out of Scope** and tracked separately as **#1746**; the absorbing context
-never performs the action inline for it.
+**Stage-role tool or path denial.** A reachable stage role's explicit harness tool or local file-path refusal stops the affected item as `stage_role_tool_or_path_denied` in every mode. Protocol 91 defines the role report, receiver, durable or operator handoff, uncertain-effect reconciliation, and same-role recovery. It is distinct from the credential and handoff stops and from the Work Item Runner's `SUBAGENT_PERMISSION_DENIAL` fallback. Report every independently established applicable stop; never perform the denied stage action inline or mark the work complete.
 
 ---
 
@@ -552,8 +550,13 @@ guardrails.
 
 When `audit.pr_disposition_record` or `audit.work_item_ledger_record` is
 `required` in the effective guardrails, the runner records audit evidence using
-the existing run-epic audit helpers after any delegated review, fix, merge,
-block, or escalation decision:
+the existing run-epic audit helpers after delegated review, fix, block or
+escalation decisions on their pre-stage route. Merge-operation dispositions,
+ledgers and bypass records instead require definitive whole-set admission
+before any write and explicit `--operation merge --merge-session` scope. A
+budget deferral reports locally without creating remote audit evidence. The
+following examples are the pre-stage non-merge route; use Protocol 94 section
+3.6 for the merge-operation route:
 
 ```bash
 # Write or update a PR disposition record

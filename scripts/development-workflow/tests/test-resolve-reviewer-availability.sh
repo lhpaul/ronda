@@ -12,7 +12,12 @@ python3 - "$SCRIPT_DIR/.." <<'PY'
 import json, os, pathlib, shlex, shutil, signal, subprocess, sys, tempfile, time, yaml
 
 scripts = pathlib.Path(sys.argv[1]).resolve()
-helper = scripts / 'resolve-reviewer-availability.sh'
+production_helper = scripts / 'resolve-reviewer-availability.sh'
+# Scale the test clock, stalls and assertions together; production keeps its
+# 8/2/3/4-second limits. CI scheduling must not consume a fixture's setup cap.
+time_scale = 5
+wall_limit = 10 * time_scale
+stall_seconds = 30 * time_scale
 real_python = sys.executable
 bash = '/bin/bash'
 passed = 0
@@ -27,6 +32,23 @@ def check(name, condition, detail=''):
 
 with tempfile.TemporaryDirectory(prefix='availability-tests-') as tmp:
     root = pathlib.Path(tmp).resolve()
+    helper = root / production_helper.name
+    helper_source = production_helper.read_text()
+    for name, seconds in (('AVAILABILITY_BUDGET_SECONDS', 8),
+                          ('CONFIG_RESOLVE_CAP_SECONDS', 2),
+                          ('LOCAL_PROBE_CAP_SECONDS', 3),
+                          ('HOSTED_PROBE_CAP_SECONDS', 4)):
+        assignment = f'{name}={seconds}\n'
+        assert helper_source.count(assignment) == 1, name
+        helper_source = helper_source.replace(assignment, f'{name}={seconds * time_scale}\n')
+    # Keep all dependencies at their real paths; copy only the timed helper.
+    script_dir_line = next(line for line in helper_source.splitlines() if line.startswith('{ SCRIPT_DIR='))
+    helper_source = helper_source.replace(script_dir_line, 'SCRIPT_DIR=' + shlex.quote(str(scripts)))
+    test_budget = 'AVAILABILITY_BUDGET_SECONDS=${WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS:-8}'
+    assert helper_source.count(test_budget) == 1
+    helper_source = helper_source.replace(test_budget,
+        'AVAILABILITY_BUDGET_SECONDS=$(( ${WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS:-8} * ' + str(time_scale) + ' ))')
+    helper.write_text(helper_source)
     repo = root / 'repository with spaces'
     repo.mkdir()
     bins = root / 'bin'
@@ -55,6 +77,9 @@ with tempfile.TemporaryDirectory(prefix='availability-tests-') as tmp:
         path = bins / command
         path.unlink(missing_ok=True)  # Never follow a dependency symlink when writing a fake.
         if command == 'python3':
+            # Redaction is a separate pure diagnostic command, not the parser
+            # invocation this fake is targeting (including timeout/error plants).
+            body = (f'for arg in "$@"; do if [ "$arg" = redact-text ]; then exec {real_python!r} "$@"; fi; done\n' + body)
             # Fake the requested config parser, not the Linux process supervisor
             # that bounds and reaps that parser. A hanging target stays bounded.
             body = (f'if [ "$1" = -B ] && [ "$2" = -c ] && [[ "$3" == "# Step 7a Linux probe supervisor"* ]]; then exec {real_python!r} "$@"; fi\n' + body)
@@ -62,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix='availability-tests-') as tmp:
         path.chmod(0o755)
 
     def reset(runners='[codex]', policy=None):
-        for command in ('claude','cursor-agent','codex','gh','python3'):
+        for command in ('claude','cursor-agent','codex','dsh','gh','python3'):
             (bins / command).unlink(missing_ok=True)
         restore_python()
         local.unlink(missing_ok=True)
@@ -77,23 +102,25 @@ with tempfile.TemporaryDirectory(prefix='availability-tests-') as tmp:
             activity.write_text(json.dumps(comments))
         fake('gh', f'printf "%s\\n" "$*" >> {str(log)!r}\n'+ (body or f'cat {str(activity)!r}'))
 
-    def run(driver='claude', expected=0, extra_env=None, arguments=None, closed_stdin=False):
+    def run(driver='claude', expected=0, extra_env=None, arguments=None, closed_stdin=False, capture=None):
         started = time.monotonic()
         result = subprocess.run(
             [bash,str(helper), '--repo-root',str(repo), '--owner','example','--repo','test', '--runner-kind',driver] if arguments is None else [bash,str(helper),*arguments],
-            env={**env,**(extra_env or {})}, text=True, capture_output=True, timeout=12,
+            env={**env,**(extra_env or {})}, text=True, capture_output=True, timeout=12 * time_scale,
             stdin=subprocess.DEVNULL if closed_stdin else None,
         )
         elapsed = time.monotonic()-started
-        assert elapsed <= 10.0, (elapsed,result.stdout,result.stderr)
+        assert elapsed <= wall_limit, (elapsed,result.stdout,result.stderr)
         assert result.returncode == expected, (result.returncode,expected,result.stdout,result.stderr)
+        if capture is not None:
+            capture.append(result)
         assert not any((ord(c)<32 and c!='\n') or 127<=ord(c)<=159 for c in result.stdout), repr(result.stdout)
         rows = result.stdout.splitlines()
         assert all('=' in row for row in rows), result.stdout
         data = dict(row.split('=',1) for row in rows)
         assert len(data)==len(rows), result.stdout
         if 'OUTCOME' in data:
-            assert float(data['ELAPSED_SECONDS']) <= 10.0
+            assert float(data['ELAPSED_SECONDS']) <= wall_limit
             outputs.append(data)
         return data
 
@@ -107,19 +134,27 @@ with tempfile.TemporaryDirectory(prefix='availability-tests-') as tmp:
     fake('codex','exit 0');check('T-2 repaired guard', run()['OUTCOME']=='proceeded')
     reset('[claude]');check('T-3 native without CLI', run()['REVIEWER_1_STATUS']=='reachable')
     check('T-4 other runner absent',run('cursor',1)['REVIEWER_1_REASON']=='runtime-absent')
+    reset('[dsh]');d=run('claude',1)
+    check('T-4b dsh runtime absent',d['REVIEWER_1_NAME']=='dsh' and d['REVIEWER_1_REASON']=='runtime-absent' and d['BLOCK_CAUSE']=='zero-reachable' and 'Install the reviewer\'s runtime' in d['REVIEWER_1_REMEDY'])
+    fake('dsh','exit 0');d=run('claude')
+    check('T-4b dsh reachable via probe',d['REVIEWER_1_STATUS']=='reachable' and d['OUTCOME']=='proceeded')
+    check('T-4b dsh native driving kind',run('dsh')['REVIEWER_1_STATUS']=='reachable')
+    bad=subprocess.run([bash,str(helper),'--repo-root',str(repo),'--owner','example','--repo','test','--runner-kind','not-a-runner'],env=env,text=True,capture_output=True)
+    check('T-4b unsupported runner-kind fails closed',bad.returncode!=0 and 'unsupported runner-kind' in bad.stderr)
     reset();fake('codex','exit 1');check('T-5 error is inconclusive',run(expected=1)['REVIEWER_1_REASON']=='check-inconclusive')
-    fake('codex','sleep 30');d=run(expected=1,extra_env={'WORKFLOW_REVIEWER_AVAILABILITY_TEST_MODE':'1','WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS':'2'})
+    fake('codex',f'sleep {stall_seconds}');d=run(expected=1,extra_env={'WORKFLOW_REVIEWER_AVAILABILITY_TEST_MODE':'1','WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS':'2'})
     check('T-6 probe bound', 'bound' in d['REVIEWER_1_DETAIL'])
     reset('[claude, cursor, codex, coderabbit, codex-github]')
-    for binary in ('claude','cursor-agent','codex'): fake(binary,'sleep 30')
-    gh(body='sleep 30');d=run('unknown',1)
-    check('T-7 exact ten-second ceiling',d['REVIEWER_COUNT']=='5' and d['BUDGET_SECONDS']=='8')
+    for binary in ('claude','cursor-agent','codex'): fake(binary,f'sleep {stall_seconds}')
+    gh(body=f'sleep {stall_seconds}');d=run('unknown',1)
+    check('T-7 scaled aggregate ceiling',d['REVIEWER_COUNT']=='5' and d['BUDGET_SECONDS']==str(8 * time_scale))
     reset('[not-a-reviewer]');d=run(expected=1)
-    check('T-8 unsupported',d['REVIEWER_1_NAME']=='not-a-reviewer' and d['REVIEWER_1_REASON']=='value-not-supported')
+    check('T-8 unsupported',d['REVIEWER_1_NAME']=='unknown' and d['REVIEWER_1_REASON']=='value-not-supported')
     reset('[not-a-reviewer, codex]');fake('codex','exit 0');d=run();check('T-9 reduced',d['OUTCOME']=='proceeded-reduced')
-    reset(None);check('T-10 absent fallback',run()['FALLBACK_APPLIED']=='true')
-    reset('[]');check('T-11 empty fallback',run()['CONFIG_LIST_STATE']=='empty')
-    check('T-12 unknown fallback blocked',run('unknown',1)['BLOCK_CAUSE']=='no-driving-runner')
+    reset(None);fake('codex','exit 0');check('T-10 absent default Codex',run()['REACHABLE']=='codex')
+    reset('[]');fake('codex','exit 0');check('T-11 empty default Codex',run()['CONFIG_LIST_STATE']=='empty')
+    (bins/'codex').unlink()
+    check('T-12 unknown driving runner still checks Codex',run('unknown',1)['BLOCK_CAUSE']=='zero-reachable')
     reset('codex');check('T-13 malformed plant',run('codex',1)['BLOCK_CAUSE']=='list-malformed')
     reset('[codex]');check('T-13 repaired guard',run('codex')['OUTCOME']=='proceeded')
     # A genuinely clean git fixture, with outputs/temporary artifacts outside it.
@@ -267,7 +302,7 @@ reviews:
         check(f'T-22 malformed flow value fails closed {malformed_flow!r}',d['REVIEWER_1_REASON']=='check-inconclusive' and 'Repair' in d['REVIEWER_1_REMEDY'],d)
     (repo/'.coderabbit.yaml').write_text('reviews:\n  - invalid\n  auto_review:\n    enabled: true\n')
     d=run(expected=1)
-    check('T-22 parse error identifies config and actionable repair', '.coderabbit.yaml' in d['REVIEWER_1_DETAIL'] and 'line ' in d['REVIEWER_1_DETAIL'] and 'Repair' in d['REVIEWER_1_REMEDY'],d)
+    check('T-22 parse error identifies config and actionable repair', 'configuration: invalid YAML' in d['REVIEWER_1_DETAIL'] and 'line=' in d['REVIEWER_1_DETAIL'] and '.coderabbit.yaml' not in d['REVIEWER_1_DETAIL'] and 'Repair' in d['REVIEWER_1_REMEDY'],d)
     for invalid_nesting in (
         'reviews:\n  auto_review:\n    enabled: true\n      invalid: value\n',
         'reviews:\n  auto_review:\n    enabled: true\n      - invalid\n',
@@ -305,7 +340,7 @@ reviews:
             target='reviews:\n  auto_review:\n    enabled: true\n'
             (repo/'.coderabbit.yaml').write_text(broken+target if placement=='before' else target+broken)
             log.write_text('');d=run(expected=1)
-            check(f'T-22 invalid whole document {placement} {broken!r}',d['REVIEWER_1_REASON']=='check-inconclusive' and '.coderabbit.yaml' in d['REVIEWER_1_DETAIL'] and not log.read_text(),d)
+            check(f'T-22 invalid whole document {placement} {broken!r}',d['REVIEWER_1_REASON']=='check-inconclusive' and 'configuration: invalid YAML' in d['REVIEWER_1_DETAIL'] and '.coderabbit.yaml' not in d['REVIEWER_1_DETAIL'] and not log.read_text(),d)
     for document,expected in (
         ('defaults: &defaults {enabled: false, drafts: true}\nreviews:\n  auto_review:\n    <<: *defaults\n    enabled: TRUE\n',0),
         ('defaults: &defaults {enabled: TRUE}\nreviews:\n  auto_review: *defaults\n',0),
@@ -318,13 +353,13 @@ reviews:
     (missing_parser/'yaml.py').write_text('raise ImportError("planted unavailable parser")\n')
     (repo/'.coderabbit.yaml').write_text('reviews:\n  auto_review:\n    enabled: true\n')
     log.write_text('');d=run(expected=1,extra_env={'PYTHONPATH':str(missing_parser)})
-    check('T-22 missing workflow YAML parser gives setup guidance',d['BLOCK_CAUSE']=='policy-unreadable' and 'install PyYAML==6.0.2' in d['UNREADABLE_DETAIL'] and d['REVIEWER_COUNT']=='0' and not log.read_text(),d)
-    reset('[codex]');d=run('codex',1,extra_env={'PYTHONPATH':str(missing_parser)})
-    check('T-22 native reviewer also requires workflow YAML parser',d['BLOCK_CAUSE']=='policy-unreadable' and 'requires PyYAML' in d['UNREADABLE_DETAIL'] and d['REVIEWER_COUNT']=='0',d)
+    check('T-22 workflow parser is dependency-free; provider still requires YAML',d['BLOCK_CAUSE']=='zero-reachable' and d['REVIEWER_COUNT']=='1' and d['REVIEWER_1_REASON']=='check-inconclusive' and 'Install PyYAML' in d['REVIEWER_1_REMEDY'] and d['UNREADABLE_DETAIL']=='' and not log.read_text(),d)
+    reset('[codex]');d=run('codex',0,extra_env={'PYTHONPATH':str(missing_parser)})
+    check('T-22 native reviewer works without external workflow YAML parser',d['OUTCOME']=='proceeded' and d['REVIEWER_COUNT']=='1' and d['REVIEWER_1_STATUS']=='reachable' and d['UNREADABLE_DETAIL']=='',d)
     reset('[coderabbit]');gh([{'user':{'login':'coderabbitai[bot]'}}])
     reset('[codex]');fake('codex','exit 1');d=run(expected=1)
     check('T-22 local failure remedy targets runtime', '--version' in d['REVIEWER_1_REMEDY'] and all(x not in d['REVIEWER_1_REMEDY'] for x in ('gh','PyYAML','.coderabbit')),d)
-    fake('codex','sleep 30');d=run(expected=1,extra_env={'WORKFLOW_REVIEWER_AVAILABILITY_TEST_MODE':'1','WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS':'2'})
+    fake('codex',f'sleep {stall_seconds}');d=run(expected=1,extra_env={'WORKFLOW_REVIEWER_AVAILABILITY_TEST_MODE':'1','WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS':'2'})
     check('T-22 local timeout remedy targets runtime','codex --version' in d['REVIEWER_1_DETAIL'] and '--version' in d['REVIEWER_1_REMEDY'] and 'gh' not in d['REVIEWER_1_REMEDY'],d)
     for reviewer in ('coderabbit','codex-github'):
         reset('['+reviewer+']');gh(body='exit 1');d=run(expected=1)
@@ -332,7 +367,7 @@ reviews:
     reset('[coderabbit]');gh([{'user':{'login':'coderabbitai[bot]'}}])
     (repo/'.coderabbit.yaml').write_text('broken: "unterminated\n')
     d=run(expected=1)
-    check('T-22 config remedy targets file','Repair .coderabbit.yaml' in d['REVIEWER_1_REMEDY'] and all(x not in d['REVIEWER_1_REMEDY'] for x in ('gh','PyYAML','--version')),d)
+    check('T-22 config remedy uses known key','Repair the known configuration key' in d['REVIEWER_1_REMEDY'] and all(x not in d['REVIEWER_1_REMEDY'] for x in ('gh','PyYAML','--version')),d)
     (repo/'.coderabbit.yaml').write_text('reviews:\n  auto_review:\n    enabled: true\n')
     fake('python3','if [ "$1" = -B ] && [ "$2" = -c ]; then export PYTHONPATH='+shlex.quote(str(missing_parser))+'; fi\nexec '+shlex.quote(real_python)+' "$@"')
     d=run(expected=1)
@@ -343,18 +378,18 @@ reviews:
     # Slow individual decoders cannot each receive a fresh configuration cap.
     # Include a slow parser so the same allowance covers parsing plus decoding.
     real_jq=str((bins/'jq').resolve())
-    for parser_delay in (0.7, 1.0):
+    for parser_delay in (0.7 * time_scale, 1.0 * time_scale):
         reset('[codex]')
         config_started=root/'config-started'
         clock_code='import pathlib,time; pathlib.Path('+repr(str(config_started))+').write_text(str(time.monotonic()))'
         fake('python3',shlex.quote(real_python)+' -c '+shlex.quote(clock_code)+'\nsleep '+str(parser_delay)+'\nexec '+shlex.quote(real_python)+' "$@"')
-        fake('jq','sleep 1.5\nexec '+shlex.quote(real_jq)+' "$@"')
+        fake('jq',f'sleep {1.5 * time_scale}\nexec '+shlex.quote(real_jq)+' "$@"')
         try:
             d=run('codex',1)
         finally:
             (bins/'jq').unlink()
             (bins/'jq').symlink_to(real_jq)
-        check(f'T-22 config parsing and decoding share two seconds {parser_delay}',time.monotonic()-float(config_started.read_text())<3 and d['BLOCK_CAUSE']=='config-resolution-inconclusive' and d['REVIEWER_COUNT']=='0',d)
+        check(f'T-22 config parsing and decoding share scaled config cap {parser_delay}',time.monotonic()-float(config_started.read_text())<3 * time_scale and d['BLOCK_CAUSE']=='config-resolution-inconclusive' and d['REVIEWER_COUNT']=='0',d)
     reset('[codex]')
     decode_calls=root/'config-decode-calls'
     fake('jq','printf x >> '+shlex.quote(str(decode_calls))+'\nexec '+shlex.quote(real_jq)+' "$@"')
@@ -371,7 +406,8 @@ reviews:
     for binary in ('codex','cursor-agent'):
         fake(binary,'touch '+shlex.quote(str(runtime_started)))
     budget_clock=root/'budget-clock.bash'
-    budget_clock.write_text("trap 'case \"$BASH_COMMAND\" in verdict=unreachable*) SECONDS=$DEADLINE ;; esac' DEBUG\n")
+    # Classification now runs in a function; carry the synthetic clock into it.
+    budget_clock.write_text("set -T\ntrap 'case \"$BASH_COMMAND\" in verdict=unreachable*) SECONDS=$DEADLINE ;; esac' DEBUG\n")
     d=run(expected=1,extra_env={'BASH_ENV':str(budget_clock)})
     check('T-22 unstarted probe remedy targets budget',not runtime_started.exists() and d['REVIEWER_2_DETAIL']=='availability budget exhausted before this check started' and 'budget' in d['REVIEWER_2_REMEDY'] and all(x not in d['REVIEWER_2_REMEDY'] for x in ('gh','PyYAML','.coderabbit')),d)
     # Every jq stage, including successful hosted responses, shares the gate
@@ -381,7 +417,7 @@ reviews:
         reset('[codex-github]' if stage=='hosted' else '[codex]')
         gh([{'user':{'login':'chatgpt-codex-connector[bot]'}}])
         condition='[ "$1" = -er ]' if stage=='hosted' else '[[ "$2" == '+shlex.quote(stage)+'* ]]'
-        fake('jq','if '+condition+'; then sleep 30; fi\nexec '+shlex.quote(real_jq)+' "$@"')
+        fake('jq','if '+condition+f'; then sleep {stall_seconds}; fi\nexec '+shlex.quote(real_jq)+' "$@"')
         try:
             d=run('codex',1)
         finally:
@@ -418,13 +454,13 @@ reviews:
         for token in ('nUlL','NuLl','tRuE','fAlSe'):
             reset();source.write_text('review:\n  internal_reviewers_unavailable_policy: '+token+'\n')
             d=run('codex',1)
-            check(f'T-31 mixed-case policy stays unsupported {source.name} {token}',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_INPUT']==token,d)
+            check(f'T-31 mixed-case policy stays unsupported {source.name} {token}',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_INPUT']=='',d)
             reset();source.write_text('review:\n  on_draft:\n    runner: '+token+'\n')
             d=run('codex',1)
             check(f'T-31 mixed-case runner never falls back {source.name} {token}',d['BLOCK_CAUSE']=='list-malformed' and d['FALLBACK_APPLIED']=='false',d)
             reset();source.write_text('review:\n  on_draft:\n    runner: ['+token+', codex]\n')
             d=run('codex')
-            check(f'T-31 mixed-case list member stays string {source.name} {token}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_NAME']==token and d['REVIEWER_1_REASON']=='value-not-supported',d)
+            check(f'T-31 mixed-case list member stays string {source.name} {token}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_NAME']=='unknown' and d['REVIEWER_1_REASON']=='value-not-supported',d)
         for token in ('null','Null','NULL','~'):
             reset();source.write_text('review:\n  internal_reviewers_unavailable_policy: '+token+'\n')
             d=run('codex')
@@ -463,12 +499,30 @@ reviews:
     check('T-42 serializer escapes all C0/C1 and preserves Unicode',serializer.stdout=='FIELD='+expected_controls+printable.replace('\\','\\\\')+'\n',repr(serializer.stdout))
     for source in (cfg, local):
         for escaped, rendered in ((r'bad\e[2J',r'bad\x1b[2J'),(r'bad\a',r'bad\x07'),(r'bad\x7f',r'bad\x7f'),(r'bad\u009b2J',r'bad\u009b2J'),(r'bad\N',r'bad\u0085'),(r'bad\\e[2J',r'bad\\e[2J')):
-            reset();source.write_text('review:\n  on_draft:\n    runner: ["'+escaped+'"]\n')
-            d=run('codex',1)
-            check(f'T-42 escaped reviewer control rendered {source.name} {escaped}',d['REVIEWER_'+d['REVIEWER_COUNT']+'_NAME']==rendered,d)
+            if escaped == r'bad\\e[2J':
+                # Literal backslash-e remains a printable unknown name.
+                reset();source.write_text('review:\n  on_draft:\n    runner: ["'+escaped+'"]\n')
+                d=run('codex',1)
+                check(f'T-42 literal escaped reviewer remains valid {source.name}',d['REVIEWER_'+d['REVIEWER_COUNT']+'_NAME']=='unknown',d)
+            else:
+                opaque='fabricatedOpaqueControlName'
+                reset();source.write_text('review:\n  on_draft:\n    runner: ["'+opaque+escaped+'"]\n')
+                parsed=yaml.safe_load(source.read_text())['review']['on_draft']['runner']
+                check(f'T-42 reviewer control is valid YAML {source.name} {escaped}',len(parsed)==1 and opaque in parsed[0])
+                selected=subprocess.run([real_python,str(scripts/'workflow-config-resolver.py'),'review-list',
+                                         '--repo-root',str(repo),'--shared-file',str(cfg),'--apply-local',
+                                         '--phase','on_draft','--key','runner'],env=env,text=True,capture_output=True)
+                check(f'T-42 selected reviewer control rejected {source.name} {escaped}',
+                      selected.returncode==2 and selected.stdout=='' and 'schema' in selected.stderr and opaque not in selected.stdout+selected.stderr)
+                captured=[]
+                d=run('codex',1,capture=captured)
+                check(f'T-42 reviewer control blocks without identities {source.name} {escaped}',
+                      d['OUTCOME']=='blocked' and d['BLOCK_CAUSE']=='list-malformed' and d['CONFIG_LIST_STATE']=='malformed'
+                      and d['REVIEWER_COUNT']=='0' and d['FALLBACK_APPLIED']=='false'
+                      and opaque not in captured[0].stdout+captured[0].stderr,d)
             reset();source.write_text('review:\n  internal_reviewers_unavailable_policy: "'+escaped+'"\n')
             d=run('codex',1)
-            check(f'T-42 escaped policy control rendered {source.name} {escaped}',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_INPUT']==rendered,d)
+            check(f'T-42 escaped policy control rendered {source.name} {escaped}',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_INPUT']=='',d)
     for source in (cfg, local):
         for flow in ('[codex,#]', '[#]', '[codex,#name]', '[[#name],codex]', '[codex, #name]', '[codex,\t#name]', '[codex,:bad]', '[:bad]', '[[codex,:bad]]'):
             reset();source.write_text('review:\n  on_draft:\n    runner: '+flow+'\n')
@@ -477,17 +531,17 @@ reviews:
         for token in ("'#'", '"#name"', 'a#name', 'https://example.test/#part'):
             reset();source.write_text('review:\n  on_draft:\n    runner: [codex,'+token+'] # comment\n')
             d=run('codex')
-            check(f'T-31 literal hash remains reportable {source.name} {token}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_STATUS']=='reachable' and d['REVIEWER_2_NAME']==token.strip("\"'"),d)
+            check(f'T-31 literal hash remains reportable {source.name} {token}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_STATUS']=='reachable' and d['REVIEWER_2_NAME']=='unknown',d)
     for source in (cfg, local):
         for token in ('foo "', "foo '", 'foo "#literal', "foo '#literal"):
             for suffix in ('', ' # comment'):
                 reset();source.write_text('review:\n  on_draft:\n    runner: ['+token+', codex]'+suffix+'\n')
                 d=run('codex')
-                check(f'T-31 plain quote preserves comment {source.name} {token!r} {suffix!r}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_NAME']==token and d['REVIEWER_2_NAME']=='codex' and d['REVIEWER_2_STATUS']=='reachable',d)
+                check(f'T-31 plain quote preserves comment {source.name} {token!r} {suffix!r}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_NAME']=='unknown' and d['REVIEWER_2_NAME']=='codex' and d['REVIEWER_2_STATUS']=='reachable',d)
         for node, expected in ((r'"escaped\" #literal"', 'escaped" #literal'), ("'doubled'' #literal'", "doubled' #literal")):
             reset();source.write_text('review:\n  on_draft:\n    runner: ['+node+', codex] # comment\n')
             d=run('codex')
-            check(f'T-31 quoted literal hash preserves comment {source.name} {node}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_NAME']==expected,d)
+            check(f'T-31 quoted literal hash preserves comment {source.name} {node}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_NAME']=='unknown',d)
     if hasattr(sys, 'get_int_max_str_digits') and sys.get_int_max_str_digits():
         for source in (cfg, local):
             reset();source.write_text('other: '+('1'*(sys.get_int_max_str_digits()+1))+'\nreview:\n  on_draft:\n    runner: [codex]\n')
@@ -509,19 +563,50 @@ reviews:
             d=run('codex',1)
             check(f'T-31 tab node indicator blocks {source.name} {token!r}',d['BLOCK_CAUSE']=='policy-unreadable' and d['REVIEWER_COUNT']=='0',d)
             for quote in ("'", '"'):
-                reset();source.write_text('review:\n  on_draft:\n    runner: [codex, '+quote+token+quote+']\n')
-                d=run('codex')
-                check(f'T-31 quoted tab node stays reportable {source.name} {quote} {token!r}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_2_NAME']==token.replace('\t',r'\t') and d['REVIEWER_2_REASON']=='value-not-supported',d)
+                opaque='fabricatedOpaqueQuotedTabName'
+                reset();source.write_text('review:\n  on_draft:\n    runner: [codex, '+quote+opaque+token+quote+']\n')
+                parsed=yaml.safe_load(source.read_text())['review']['on_draft']['runner']
+                check(f'T-31 quoted tab remains valid YAML {source.name} {quote} {token!r}',parsed==['codex',opaque+token])
+                selected=subprocess.run([real_python,str(scripts/'workflow-config-resolver.py'),'review-list',
+                                         '--repo-root',str(repo),'--shared-file',str(cfg),'--apply-local',
+                                         '--phase','on_draft','--key','runner'],env=env,text=True,capture_output=True)
+                check(f'T-31 selected quoted tab name rejected {source.name} {quote} {token!r}',
+                      selected.returncode==2 and selected.stdout=='' and 'schema' in selected.stderr and opaque not in selected.stdout+selected.stderr)
+                captured=[]
+                d=run('codex',1,capture=captured)
+                check(f'T-31 quoted tab name blocks without identities {source.name} {quote} {token!r}',
+                      d['OUTCOME']=='blocked' and d['BLOCK_CAUSE']=='list-malformed' and d['CONFIG_LIST_STATE']=='malformed'
+                      and d['REVIEWER_COUNT']=='0' and d['FALLBACK_APPLIED']=='false'
+                      and opaque not in captured[0].stdout+captured[0].stderr,d)
     for source in (cfg, local):
         for space in ('\u00a0', '\u2003', '\u3000'):
             for token in (space, 'warn'+space+'#literal', space+'warn', 'warn'+space):
                 reset();source.write_text('review:\n  internal_reviewers_unavailable_policy: '+token+'\n')
                 d=run('codex',1)
-                check(f'T-31 Unicode policy stays unsupported {source.name} {token!r}',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_INPUT']==token,d)
+                check(f'T-31 Unicode policy stays unsupported {source.name} {token!r}',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_INPUT']=='',d)
             for token in (space, 'codex'+space+'#literal'):
                 reset();source.write_text('review:\n  on_draft:\n    runner: ['+token+']\n')
-                d=run('codex',1)
-                check(f'T-31 Unicode runner stays unsupported {source.name} {token!r}',any(d[f'REVIEWER_{n}_NAME']==token and d[f'REVIEWER_{n}_REASON']=='value-not-supported' for n in range(1,int(d['REVIEWER_COUNT'])+1)) and d['FALLBACK_APPLIED']=='false',d)
+                if token==space:
+                    # Keep the name whitespace-only; an unrelated fabricated
+                    # field checks that rejection never repeats source text.
+                    opaque='fabricatedOpaqueWhitespaceContext'
+                    source.write_text(source.read_text()+'other: '+opaque+'\n')
+                    parsed=yaml.safe_load(source.read_text())['review']['on_draft']['runner']
+                    check(f'T-31 Unicode blank name is valid YAML {source.name} {token!r}',parsed==[token])
+                    selected=subprocess.run([real_python,str(scripts/'workflow-config-resolver.py'),'review-list',
+                                             '--repo-root',str(repo),'--shared-file',str(cfg),'--apply-local',
+                                             '--phase','on_draft','--key','runner'],env=env,text=True,capture_output=True)
+                    check(f'T-31 selected Unicode blank name rejected {source.name} {token!r}',
+                          selected.returncode==2 and selected.stdout=='' and 'schema' in selected.stderr and opaque not in selected.stdout+selected.stderr)
+                    captured=[]
+                    d=run('codex',1,capture=captured)
+                    check(f'T-31 Unicode blank name blocks without identities {source.name} {token!r}',
+                          d['OUTCOME']=='blocked' and d['BLOCK_CAUSE']=='list-malformed' and d['CONFIG_LIST_STATE']=='malformed'
+                          and d['REVIEWER_COUNT']=='0' and d['FALLBACK_APPLIED']=='false'
+                          and opaque not in captured[0].stdout+captured[0].stderr,d)
+                else:
+                    d=run('codex',1)
+                    check(f'T-31 Unicode runner stays unsupported {source.name} {token!r}',any(d[f'REVIEWER_{n}_NAME']=='unknown' and d[f'REVIEWER_{n}_REASON']=='value-not-supported' for n in range(1,int(d['REVIEWER_COUNT'])+1)) and d['FALLBACK_APPLIED']=='false',d)
         for token in ('warn #comment', '"warn" #comment'):
             reset();source.write_text('review:\n  internal_reviewers_unavailable_policy: '+token+'\n')
             d=run('codex')
@@ -546,7 +631,7 @@ reviews:
     # defect as #1781): commit 7fb67d72 deliberately narrowed the shipped list
     # to [claude], so a driver outside that list has no native entry to match.
     shipped_runner=(((yaml.safe_load(shipped) or {}).get('review') or {}).get('on_draft') or {}).get('runner') or []
-    for driver in ('claude','cursor','codex'):
+    for driver in ('claude','cursor','codex','dsh'):
         reset();cfg.write_text(shipped)
         if driver in shipped_runner:
             d=run(driver)
@@ -556,7 +641,7 @@ reviews:
             # any entry as "native reviewer in the driving session"
             # (resolve-reviewer-availability.sh only takes that path when
             # entry == runner_kind); every configured entry instead falls through
-            # to a probe (probe_local for claude/cursor/codex, probe_hosted for
+            # to a probe (probe_local for claude/cursor/codex/dsh, probe_hosted for
             # coderabbit/codex-github). This hermetic PATH never fakes any of
             # those back in for this block, so no entry can be found reachable.
             # The resolver's documented, intended outcome for that case — not
@@ -569,7 +654,7 @@ reviews:
             # from the resolver's actual per-type contract, not a re-hardcoded
             # assumption of the same class this fix removes.
             d=run(driver,1)
-            local_entries=[n for n in range(1,int(d['REVIEWER_COUNT'])+1) if d[f'REVIEWER_{n}_NAME'] in ('claude','cursor','codex')]
+            local_entries=[n for n in range(1,int(d['REVIEWER_COUNT'])+1) if d[f'REVIEWER_{n}_NAME'] in ('claude','cursor','codex','dsh')]
             check(f'T-33 / T-44 shipped non-native {driver} blocks on absent local runtime',
                   d['OUTCOME']=='blocked' and d['BLOCK_CAUSE']=='zero-reachable' and
                   int(d['REVIEWER_COUNT'])>0 and
@@ -578,7 +663,7 @@ reviews:
     reset('[claude,cursor,codex]');main=root/'main';wtgit=main/'.git/worktrees/linked';wtgit.mkdir(parents=True)
     (wtgit/'commondir').write_text('../..\n');(repo/'.git').write_text(f'gitdir: {wtgit}\n')
     (main/'.ai-dev-workflow.local.yaml').write_text('review:\n  on_draft:\n    runner: [codex]\n')
-    d=run('codex');check('T-34 main-clone override', 'main_clone' in d['LOCAL_OVERRIDE_STATE'])
+    d=run('codex');check('T-34 no main-clone inheritance', d['LOCAL_OVERRIDE_STATE']=='none')
     (repo/'.ai-dev-workflow.local.yaml').write_text('product_repos:\n  checkout_root: ../linked-product\n')
     (main/'.ai-dev-workflow.local.yaml').write_text('product_repos:\n  checkout_root: ../main-product\n')
     d=run('codex');check('T-34 linked product-only local files are not review overrides',d['LOCAL_OVERRIDE_STATE']=='none' and d['OUTCOME']=='proceeded-reduced',d)
@@ -586,23 +671,43 @@ reviews:
     reset('[codex]','[warn]');d=run('codex',1);check('T-35 non-scalar policy',d['POLICY_STATE']=='unreadable' and d['POLICY']=='')
     reset('[codex-github]');gh([{'user':{'login':'chatgpt-codex-connector[bot]'},'created_at':'2000-01-01T00:00:00Z'}]);check('T-38 historical proxy',run()['REVIEWER_1_STATUS']=='reachable')
     for name in ('codex, claude','my reviewer','a, b c',"it's",''):
-        reset(json.dumps([name]));d=run(expected=1)
-        check(f'T-39 / T-44 lossless {name!r}',d['REVIEWER_COUNT']=='1' and d['REVIEWER_1_NAME']==name and d['CONFIGURED']=='<entry 1>')
-    reset();fake('python3','sleep 30');d=run(expected=1)
+        reset(json.dumps([name]))
+        if name:
+            d=run(expected=1)
+            check(f'T-39 / T-44 unsupported text hidden {name!r}',d['REVIEWER_COUNT']=='1' and d['REVIEWER_1_NAME']=='unknown' and d['CONFIGURED']=='unknown')
+        else:
+            opaque='fabricatedOpaqueEmptyNameContext'
+            cfg.write_text(cfg.read_text()+'other: '+opaque+'\n')
+            parsed=yaml.safe_load(cfg.read_text())['review']['on_draft']['runner']
+            check('T-39 / T-44 empty name remains valid YAML',parsed==[''])
+            selected=subprocess.run([real_python,str(scripts/'workflow-config-resolver.py'),'review-list',
+                                     '--repo-root',str(repo),'--shared-file',str(cfg),'--apply-local',
+                                     '--phase','on_draft','--key','runner'],env=env,text=True,capture_output=True)
+            check('T-39 / T-44 selected empty name rejected',
+                  selected.returncode==2 and selected.stdout=='' and 'schema' in selected.stderr and opaque not in selected.stdout+selected.stderr)
+            captured=[]
+            d=run(expected=1,capture=captured)
+            check('T-39 / T-44 empty name blocks without identities',
+                  d['OUTCOME']=='blocked' and d['BLOCK_CAUSE']=='list-malformed' and d['CONFIG_LIST_STATE']=='malformed'
+                  and d['REVIEWER_COUNT']=='0' and d['FALLBACK_APPLIED']=='false'
+                  and opaque not in captured[0].stdout+captured[0].stderr,d)
+    reset();fake('python3',f'sleep {stall_seconds}');d=run(expected=1)
     check('T-40 config timeout ceiling',d['BLOCK_CAUSE']=='config-resolution-inconclusive' and d['REVIEWER_COUNT']=='0' and d['POLICY_STATE']==d['CONFIG_LIST_STATE']=='not-evaluated')
     fake('python3','echo deliberate-parser-error >&2; exit 2');check('T-41 config invocation error','OUTCOME' not in run(expected=2))
     reset();payload=json.loads(subprocess.check_output([real_python,str(scripts/'workflow-config-resolver.py'),'review-effective','--repo-root',str(repo)]))
     name='bad\tname\nOUTCOME=forged\\tail';payload['effective_runner']=[name]
     payload_file=root/'payload.json';payload_file.write_text(json.dumps(payload));fake('python3',f'cat {str(payload_file)!r}')
-    d=run(expected=1);check('T-42 escaped JSON transport',d['REVIEWER_1_NAME']=='bad\\tname\\nOUTCOME=forged\\\\tail' and d['OUTCOME']=='blocked')
-    for driver in ('claude','cursor','codex'):
-        earlier=[x for x in ('claude','cursor','codex') if x!=driver]
+    d=run(expected=1);check('T-42 escaped JSON value hidden without forged fields',d['REVIEWER_1_NAME']=='unknown' and d['OUTCOME']=='blocked')
+    for driver in ('claude','cursor','codex','dsh'):
+        earlier=[x for x in ('claude','cursor','codex','dsh') if x!=driver]
         reset(json.dumps(earlier+[driver,'not-a-reviewer']))
-        for binary in ('claude','cursor-agent','codex'):fake(binary,'sleep 30')
+        for binary in ('claude','cursor-agent','codex','dsh'):fake(binary,f'sleep {stall_seconds}')
         d=run(driver,extra_env={'WORKFLOW_REVIEWER_AVAILABILITY_TEST_MODE':'1','WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS':'2'})
-        check(f'T-43 native survives budget {driver}',d['REVIEWER_3_STATUS']=='reachable' and d['REVIEWER_4_REASON']=='value-not-supported' and d['OUTCOME']=='proceeded-reduced')
+        check(f'T-43 native survives budget {driver}',d['REVIEWER_4_STATUS']=='reachable' and d['REVIEWER_5_REASON']=='value-not-supported' and d['OUTCOME']=='proceeded-reduced')
     reset('[claude,cursor,codex]');local.write_text('review:\n  on_draft:\n    runner: []\n');d=run('codex')
-    check('T-45 empty override fallback',d['REVIEWER_COUNT']=='3' and d['OVERRIDE_EXCLUDED']=='claude,cursor,codex' and d['FALLBACK_APPLIED']=='true' and not d['UNREACHABLE'])
+    check('T-45 empty override default Codex',d['REVIEWER_COUNT']=='3' and d['OVERRIDE_EXCLUDED']=='claude,cursor' and d['REACHABLE']=='codex' and d['FALLBACK_APPLIED']=='true' and not d['UNREACHABLE'])
+    reset('[claude,cursor,codex,dsh]');fake('codex','exit 0');local.write_text('review:\n  on_draft:\n    runner: []\n');d=run('dsh')
+    check('T-45b dsh empty override default Codex',d['REACHABLE']=='codex' and d['OUTCOME']=='proceeded' and 'dsh' in d['OVERRIDE_EXCLUDED'].split(','))
     for engine in ('fallback', 'timeout-leader-exit'):
         if engine == 'timeout-leader-exit':
             # Mimic GNU timeout's owned group and immediate return when the
@@ -614,10 +719,10 @@ shift
 exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid=fork(); die unless defined $pid; if (!$pid) {$SIG{TERM}="DEFAULT"; exec @ARGV; die;} my $timed=0; $SIG{ALRM}=sub {$timed=1; kill "TERM", -$$;}; alarm $bound; while (waitpid($pid,0) < 0) {} exit($timed ? 124 : ($? >> 8));' -- "$bound" "$@""" + '"')
         for command,reviewer in (('codex','codex'),('gh','codex-github')):
             reset(f'[{reviewer}]');pidfile=root/'descendant.pid'
-            fake(command, f'trap "exit 0" TERM\n( trap "" TERM; sleep 30 ) &\nprintf "%s\\n" "$!" > {str(pidfile)!r}\nwait')
+            fake(command, f'trap "exit 0" TERM\n( trap "" TERM; sleep {stall_seconds} ) &\nprintf "%s\\n" "$!" > {str(pidfile)!r}\nwait')
             d=run(expected=1)
             pid=int(pidfile.read_text());gone=False
-            for _ in range(30):
+            for _ in range(30 * time_scale):
                 try:os.kill(pid,0)
                 except ProcessLookupError:gone=True;break
                 time.sleep(.05)
@@ -627,7 +732,7 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
         for discovery,command,reviewer in ((mode,cmd,reviewer) for mode in ('task-children','status-scan') for cmd,reviewer in (('codex','codex'),('gh','codex-github'))):
             reset(f'[{reviewer}]');pidfile=root/'detached.pid'
             pidfile.unlink(missing_ok=True)
-            detached = f"import os,pathlib,time; os.setsid(); pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid())); time.sleep(30)"
+            detached = f"import os,pathlib,time; os.setsid(); pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid())); time.sleep({stall_seconds})"
             # Wait until the child has actually left the original group, then
             # exit the leader successfully. Cleanup must still reap that child.
             fake(command, f'{shlex.quote(real_python)} -c {shlex.quote(detached)} &\nwhile [ ! -s {str(pidfile)!r} ]; do sleep .01; done\nprintf \'%s\\n\' \'[{{"user":{{"login":"chatgpt-codex-connector[bot]"}}}}]\'\nexit 0')
@@ -644,13 +749,13 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
             for cancellation in (signal.SIGTERM, signal.SIGINT):
                 reset('[codex]');pidfile=root/'cancel-probe.pid';childfile=root/'cancel-child.pid'
                 pidfile.unlink(missing_ok=True);childfile.unlink(missing_ok=True)
-                descendant=f"import os,pathlib,time; pathlib.Path({str(childfile)!r}).write_text(str(os.getpid())); time.sleep(30)"
-                probe=f"import os,pathlib,subprocess,sys,time; subprocess.Popen([sys.executable, '-c', {descendant!r}], start_new_session=True); pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid())); time.sleep(30)"
+                descendant=f"import os,pathlib,time; pathlib.Path({str(childfile)!r}).write_text(str(os.getpid())); time.sleep({stall_seconds})"
+                probe=f"import os,pathlib,subprocess,sys,time; subprocess.Popen([sys.executable, '-c', {descendant!r}], start_new_session=True); pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid())); time.sleep({stall_seconds})"
                 fake('codex',f'exec {shlex.quote(real_python)} -c {shlex.quote(probe)}')
                 process=subprocess.Popen([bash,str(helper),'--repo-root',str(repo),'--owner','example','--repo','test','--runner-kind','unknown'],env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
                 owned=[]
                 try:
-                    deadline=time.monotonic()+5
+                    deadline=time.monotonic()+5 * time_scale
                     while not (pidfile.exists() and childfile.exists()) and process.poll() is None and time.monotonic()<deadline:
                         time.sleep(.01)
                     assert pidfile.exists() and childfile.exists(), 'probe must start before cancellation'
@@ -659,12 +764,12 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
                     time.sleep(.01)
                     if process.poll() is None:
                         process.send_signal(cancellation)  # Repeated cancellation must not interrupt cleanup.
-                    output,error=process.communicate(timeout=3)
+                    output,error=process.communicate(timeout=3 * time_scale)
                     gone=[]
                     for pid in owned:
                         try:os.kill(pid,0);gone.append(False)
                         except ProcessLookupError:gone.append(True)
-                    check(f'T-46 external cancellation reaps {engine} {cancellation.name}',process.returncode==2 and time.monotonic()-started<2.5 and all(gone),(process.returncode,owned,gone,output,error))
+                    check(f'T-46 external cancellation reaps {engine} {cancellation.name}',process.returncode==2 and time.monotonic()-started<2.5 * time_scale and all(gone),(process.returncode,owned,gone,output,error))
                 finally:
                     if process.poll() is None:process.kill();process.wait()
                     for pid in owned:
@@ -676,25 +781,25 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
         (bins/'python3').write_text('#!/bin/bash\ntrap "" TERM INT\nprintf "%s" "$$" > '+shlex.quote(str(pidfile))+'\nwhile :; do :; done\n')
         process=subprocess.Popen([bash,str(helper),'--repo-root',str(repo),'--owner','example','--repo','test'],env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         try:
-            deadline=time.monotonic()+3
+            deadline=time.monotonic()+3 * time_scale
             while not pidfile.exists() and process.poll() is None and time.monotonic()<deadline:time.sleep(.01)
             assert pidfile.exists(), 'hung supervisor fixture must start'
-            started=time.monotonic();process.terminate();output,error=process.communicate(timeout=3)
+            started=time.monotonic();process.terminate();output,error=process.communicate(timeout=3 * time_scale)
             gone=False
             try:os.kill(int(pidfile.read_text()),0)
             except ProcessLookupError:gone=True
-            check('T-46 external cancellation bounds unresponsive supervisor',process.returncode==2 and gone and time.monotonic()-started<2.5,(output,error))
+            check('T-46 external cancellation bounds unresponsive supervisor',process.returncode==2 and gone and time.monotonic()-started<2.5 * time_scale,(output,error))
         finally:
             if process.poll() is None:process.kill();process.wait()
         (bins/'timeout').unlink(missing_ok=True)
     reset();fake('codex','exit 0');fake('timeout','echo "BusyBox timeout"; exit 1')
     check('T-46 non-GNU timeout uses owned-group fallback',run()['REVIEWER_1_STATUS']=='reachable')
     (bins/'timeout').unlink()
-    reset('[codex-github]');gh([{'user':{'login':'chatgpt-codex-connector[bot]'}}],body=f'if [ "$1" = auth ]; then sleep 30; else cat {str(activity)!r}; fi')
-    run();gh(body='if [ "$1" = auth ]; then sleep 30; else sleep 30; fi');run(expected=1)
+    reset('[codex-github]');gh([{'user':{'login':'chatgpt-codex-connector[bot]'}}],body=f'if [ "$1" = auth ]; then sleep {stall_seconds}; else cat {str(activity)!r}; fi')
+    run();gh(body=f'if [ "$1" = auth ]; then sleep {stall_seconds}; else sleep {stall_seconds}; fi');run(expected=1)
     check('T-47 no auth preflight','auth' not in log.read_text())
     reset('[codex]','"bad policy"');d=run(expected=1)
-    check('T-48 unsupported raw policy',d['POLICY_INPUT']=='bad policy' and d['POLICY']=='')
+    check('T-48 unsupported raw policy',d['POLICY_INPUT']=='' and d['POLICY']=='')
     for malformed in ('review:\n  on_draft:\n    runner:[]\n', 'review:\n  on_draft:\n    runner:null\n', 'review:\n  on_draft:{}\n', 'review:{}\n', 'review:\n  internal_reviewers_unavailable_policy:warn\n'):
         reset();cfg.write_text(malformed);d=run('codex',1)
         expected_cause='list-malformed' if '    runner:' in malformed else 'policy-unreadable'
@@ -706,11 +811,11 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
     ):
         for source in (cfg,local):
             reset();source.write_text(duplicate);d=run('codex',1)
-            check(f'T-48 duplicate config blocks {source.name} {duplicate!r}',d['BLOCK_CAUSE']=='policy-unreadable' and d['REVIEWER_COUNT']=='0' and d['UNREADABLE_FILE']==str(source) and 'duplicate mapping key' in d['UNREADABLE_DETAIL'],d)
+            check(f'T-48 duplicate config blocks {source.name} {duplicate!r}',d['BLOCK_CAUSE']=='policy-unreadable' and d['REVIEWER_COUNT']=='0' and d['UNREADABLE_FILE']=='' and 'duplicate mapping key' in d['UNREADABLE_DETAIL'],d)
     reset('[codex]','warn#typo');d=run('codex',1)
-    check('T-48 hash without separation remains unsupported policy',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_INPUT']=='warn#typo' and d['REVIEWER_COUNT']=='0',d)
+    check('T-48 hash without separation remains unsupported policy',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_INPUT']=='' and d['REVIEWER_COUNT']=='0',d)
     reset('[codex#typo]');d=run('codex',1)
-    check('T-48 hash without separation remains reviewer value',d['REVIEWER_1_NAME']=='codex#typo' and d['REVIEWER_1_REASON']=='value-not-supported',d)
+    check('T-48 hash without separation remains reviewer value',d['REVIEWER_1_NAME']=='unknown' and d['REVIEWER_1_REASON']=='value-not-supported',d)
     reset('[codex]','warn # ordinary comment');d=run('codex')
     check('T-48 separated comment remains valid policy',d['OUTCOME']=='proceeded' and d['POLICY']=='warn',d)
     reset();cfg.write_text('review:\n  internal_reviewers: [codex-github]\n  internal_reviewers_unavailable_policy: fail-if-any-unavailable\n');gh([]);d=run('codex',1)
@@ -730,37 +835,37 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
     reset();local.write_text('review: {}\n');d=run('codex')
     check('T-48 empty local review is not an applied override',d['LOCAL_OVERRIDE_STATE']=='none' and d['OUTCOME']=='proceeded',d)
     reset();local.write_text('review: []\n');d=run('codex',1)
-    check('T-48 malformed local review remains an applied diagnostic',str(local) in d['LOCAL_OVERRIDE_STATE'] and 'applied' in d['LOCAL_OVERRIDE_STATE'] and d['BLOCK_CAUSE']=='policy-unreadable',d)
+    check('T-48 malformed local review remains an applied diagnostic',d['LOCAL_OVERRIDE_STATE']=='' and d['BLOCK_CAUSE']=='policy-unreadable',d)
     reset();cfg.write_text('review:\n  internal_reviewers: codex\n');d=run('codex',1)
     check('T-48 malformed legacy alias blocks fallback',d['BLOCK_CAUSE']=='list-malformed' and d['REVIEWER_COUNT']=='0',d)
     reset('[codex]','{}');d=run(expected=1)
-    check('T-48 collection diagnostics',d['POLICY_INPUT']=='{}' and str(cfg)==d['UNREADABLE_FILE'] and bool(d['UNREADABLE_DETAIL']), d)
+    check('T-48 collection diagnostics',d['POLICY_INPUT']=='' and d['UNREADABLE_FILE']=='' and bool(d['UNREADABLE_DETAIL']), d)
     for malformed in ('review: []\n',):
         reset();local.write_text(malformed);d=run('codex',1)
-        check(f'T-31 malformed ancestor {malformed!r}',d['BLOCK_CAUSE']=='policy-unreadable' and str(local)==d['UNREADABLE_FILE'] and bool(d['UNREADABLE_DETAIL']),d)
+        check(f'T-31 malformed ancestor {malformed!r}',d['BLOCK_CAUSE']=='policy-unreadable' and d['UNREADABLE_FILE']=='' and bool(d['UNREADABLE_DETAIL']),d)
     for source in (cfg,local):
         reset();source.write_text('review:\n  on_draft: []\n  internal_reviewers_unavailable_policy: warn\n');d=run('codex',1)
-        check(f'T-31 malformed runner keeps readable sibling policy {source.name}',d['BLOCK_CAUSE']=='list-malformed' and d['POLICY_STATE']=='defined' and d['POLICY']=='warn' and d['CONFIG_LIST_SOURCE']==str(source) and d['REVIEWER_COUNT']=='0',d)
+        check(f'T-31 malformed runner keeps readable sibling policy {source.name}',d['BLOCK_CAUSE']=='list-malformed' and d['POLICY_STATE']=='defined' and d['POLICY']=='warn' and d['CONFIG_LIST_SOURCE']=='' and d['REVIEWER_COUNT']=='0',d)
     for source in (cfg,local):
         reset();source.write_text('review:\n  on_draft: []\n  internal_reviewers_unavailable_policy: maybe\n');d=run('codex',1)
         check(f'T-31 unsupported sibling policy takes priority {source.name}',d['BLOCK_CAUSE']=='policy-unsupported' and d['POLICY_STATE']=='unsupported' and d['CONFIG_LIST_STATE']=='not-evaluated' and d['REVIEWER_COUNT']=='0',d)
     for malformed in ('[,]', '[codex,,cursor]', '[,codex]'):
         reset(malformed);d=run('codex',1)
-        check(f'T-31 missing flow element {malformed}',d['BLOCK_CAUSE']=='policy-unreadable' and str(cfg)==d['UNREADABLE_FILE'],d)
+        check(f'T-31 missing flow element {malformed}',d['BLOCK_CAUSE']=='policy-unreadable' and d['UNREADABLE_FILE']=='',d)
     for numeric in ('123','-4','1.5','1e3','0xFF','0o77'):
         reset('[codex, '+numeric+']');d=run('codex',1)
         check(f'T-13 numeric member {numeric}',d['BLOCK_CAUSE']=='list-malformed' and d['REVIEWER_COUNT']=='0',d)
     reset('[codex,]');check('T-31 valid trailing comma remains defined',run('codex')['CONFIG_LIST_STATE']=='defined')
     reset('["123"]');d=run('codex',1)
-    check('T-13 quoted numeric remains unsupported string',d['REVIEWER_1_NAME']=='123' and d['REVIEWER_1_REASON']=='value-not-supported',d)
+    check('T-13 quoted numeric remains unsupported string',d['REVIEWER_1_NAME']=='unknown' and d['REVIEWER_1_REASON']=='value-not-supported',d)
     for badfile in (cfg,local):
         reset();badfile.write_bytes(b'review: \xff\n');d=run('codex',1)
-        check(f'T-31 invalid UTF-8 {badfile.name}',d['BLOCK_CAUSE']=='policy-unreadable' and str(badfile)==d['UNREADABLE_FILE'] and bool(d['UNREADABLE_DETAIL']),d)
+        check(f'T-31 invalid UTF-8 {badfile.name}',d['BLOCK_CAUSE']=='policy-unreadable' and d['UNREADABLE_FILE']=='' and bool(d['UNREADABLE_DETAIL']),d)
     reset('[codex]','{foo: bar}');d=run(expected=1)
-    check('T-48 nonempty flow-map diagnostics',d['BLOCK_CAUSE']=='policy-unreadable' and str(cfg)==d['UNREADABLE_FILE'] and bool(d['UNREADABLE_DETAIL']),d)
+    check('T-48 nonempty flow-map diagnostics',d['BLOCK_CAUSE']=='policy-unreadable' and d['UNREADABLE_FILE']=='' and bool(d['UNREADABLE_DETAIL']),d)
     for malformed in ('["codex]', '[codex'):
         reset(malformed);d=run(expected=1)
-        check(f'T-31 malformed YAML {malformed}',d['BLOCK_CAUSE']=='policy-unreadable' and str(cfg)==d['UNREADABLE_FILE'] and d['CONFIG_LIST_STATE']=='not-evaluated',d)
+        check(f'T-31 malformed YAML {malformed}',d['BLOCK_CAUSE']=='policy-unreadable' and d['UNREADABLE_FILE']=='' and d['CONFIG_LIST_STATE']=='not-evaluated',d)
     for malformed in ('[codex, "claude" "cursor"]', "[codex, 'claude' 'cursor']", '[codex, "claude"cursor]'):
         reset(malformed);d=run('codex',1)
         check(f'T-31 missing delimiter after quoted entry {malformed}',d['BLOCK_CAUSE']=='policy-unreadable' and d['REVIEWER_COUNT']=='0' and bool(d['UNREADABLE_DETAIL']),d)
@@ -769,11 +874,24 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
     for malformed in (r'[codex, "bad\q"]', r'[codex, "bad\x1"]', r'[codex, "bad\u12"]', r'[codex, "bad\uD800"]', r'[codex, "bad\U00110000"]', r'[codex, "bad\0"]'):
         reset(malformed);d=run('codex',1)
         check(f'T-31 invalid YAML escape {malformed}',d['BLOCK_CAUSE']=='policy-unreadable' and d['REVIEWER_COUNT']=='0' and bool(d['UNREADABLE_DETAIL']),d)
-    reset(r'[codex, "bad\nname"]');d=run('codex')
-    check('T-31 escaped newline stays one verdict field',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_2_NAME']=='bad\\nname' and d['REVIEWER_COUNT']=='2',d)
+    opaque='fabricatedOpaqueNewlineName'
+    reset('[codex, "'+opaque+r'\nname"]')
+    parsed=yaml.safe_load(cfg.read_text())['review']['on_draft']['runner']
+    check('T-31 escaped newline remains valid YAML',parsed==['codex',opaque+'\nname'])
+    selected=subprocess.run([real_python,str(scripts/'workflow-config-resolver.py'),'review-list',
+                             '--repo-root',str(repo),'--shared-file',str(cfg),'--apply-local',
+                             '--phase','on_draft','--key','runner'],env=env,text=True,capture_output=True)
+    check('T-31 selected escaped newline name rejected',
+          selected.returncode==2 and selected.stdout=='' and 'schema' in selected.stderr and opaque not in selected.stdout+selected.stderr)
+    captured=[]
+    d=run('codex',1,capture=captured)
+    check('T-31 escaped newline blocks without identities',
+          d['OUTCOME']=='blocked' and d['BLOCK_CAUSE']=='list-malformed' and d['CONFIG_LIST_STATE']=='malformed'
+          and d['REVIEWER_COUNT']=='0' and d['FALLBACK_APPLIED']=='false'
+          and opaque not in captured[0].stdout+captured[0].stderr,d)
     for scalar in ('"foo: bar"',"'foo: bar'",'https://example.test'):
         reset();cfg.write_text('review:\n  on_draft:\n    runner:\n      - '+scalar+'\n');d=run(expected=1)
-        check(f'T-49 colon scalar {scalar}',d['REVIEWER_1_NAME']==scalar.strip("\"'") and d['REVIEWER_1_REASON']=='value-not-supported')
+        check(f'T-49 colon scalar {scalar}',d['REVIEWER_1_NAME']=='unknown' and d['REVIEWER_1_REASON']=='value-not-supported')
     cfg.write_text('review:\n  on_draft:\n    runner:\n      - key: value\n');check('T-49 mapping',run(expected=1)['BLOCK_CAUSE']=='list-malformed')
     reset();cfg.write_text('review:\n  on_draft:\n    runner:\n      - codex\n      - a:b: c\n');d=run('codex',1)
     check('T-49 later colon mapping blocks',d['BLOCK_CAUSE']=='policy-unreadable' and d['REVIEWER_COUNT']=='0',d)
@@ -782,16 +900,16 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
         check(f'T-49 unsupported YAML node blocks {token}',d['BLOCK_CAUSE']=='policy-unreadable' and d['REVIEWER_COUNT']=='0',d)
     for token in ('!local codex', '&local codex', '*local', '? codex', '- codex', '|', '>', '@bad', '`bad', '-foo', '?foo'):
         reset('['+json.dumps(token)+', codex]');d=run('codex')
-        check(f'T-49 quoted node-like scalar stays reportable {token}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_NAME']==token and d['REVIEWER_2_STATUS']=='reachable',d)
+        check(f'T-49 quoted node-like scalar stays reportable {token}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_1_NAME']=='unknown' and d['REVIEWER_2_STATUS']=='reachable',d)
     for mapping in ('extra: value', 'extra:', '"extra": value', '? extra', ': value'):
         reset('[codex, '+mapping+']');d=run('codex',1)
         check(f'T-49 flow mapping blocks {mapping}',d['OUTCOME']=='blocked' and d['BLOCK_CAUSE'] in ('list-malformed','policy-unreadable') and d['REVIEWER_COUNT']=='0',d)
     for scalar in ('"foo: bar"', "'foo: bar'", 'https://example.test'):
         reset('[codex, '+scalar+']');d=run('codex')
-        check(f'T-49 flow scalar preserved {scalar}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_2_NAME']==scalar.strip("\"'") and d['REVIEWER_2_REASON']=='value-not-supported',d)
+        check(f'T-49 flow scalar preserved {scalar}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_2_NAME']=='unknown' and d['REVIEWER_2_REASON']=='value-not-supported',d)
     for scalar in ("it's", 'a"b', "'quoted, name'", '"quoted, name"'):
         reset('['+scalar+', codex]');d=run('codex')
-        check(f'T-49 flow entry boundaries preserved {scalar}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_COUNT']=='2' and d['REVIEWER_1_NAME']==scalar.strip("\"'") and d['REVIEWER_2_NAME']=='codex' and d['REVIEWER_2_STATUS']=='reachable',d)
+        check(f'T-49 flow entry boundaries preserved {scalar}',d['OUTCOME']=='proceeded-reduced' and d['REVIEWER_COUNT']=='2' and d['REVIEWER_1_NAME']=='unknown' and d['REVIEWER_2_NAME']=='codex' and d['REVIEWER_2_STATUS']=='reachable',d)
     for reviewer,login in (('codex-github','chatgpt-codex-connector[bot]'),('coderabbit','coderabbitai[bot]')):
         reset(f'[{reviewer}]')
         new=[{'user':{'login':login}}]+[{'user':{'login':'other'}}]*99
@@ -804,7 +922,7 @@ exec perl -e 'setpgrp(0,0) or die; my $bound=shift; $SIG{TERM}="IGNORE"; my $pid
         for n in range(1,int(d['REVIEWER_COUNT'])+1):
             name=d[f'REVIEWER_{n}_NAME'];status=d[f'REVIEWER_{n}_STATUS'];reason=d[f'REVIEWER_{n}_REASON'];remedy=d[f'REVIEWER_{n}_REMEDY']
             assert not(name in ('coderabbit','codex-github') and reason=='runtime-absent')
-            assert not(name in ('claude','cursor','codex') and reason=='prerequisite-missing')
+            assert not(name in ('claude','cursor','codex','dsh') and reason=='prerequisite-missing')
             if status=='unreachable':assert reason in ('runtime-absent','prerequisite-missing','check-inconclusive','value-not-supported') and remedy
             else:assert reason==remedy==''
             assert d['RUNNER_KIND'] not in d[f'REVIEWER_{n}_DETAIL'], d

@@ -211,8 +211,19 @@ run_contains "workflow_hub_product_owner" "ACTION_REPOSITORY_KIND=product_repo_o
 run_contains "workflow_hub_product_repo_name" "ACTION_REPOSITORY=mobile-app" "$selected_output"
 run_contains "workflow_hub_product_github_repo" "ACTION_GITHUB_REPO=example/mobile-app" "$selected_output"
 
+missing_selection_bin="$TMP_ROOT/missing-selection-bin"
+mkdir -p "$missing_selection_bin"
+cat > "$missing_selection_bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  "pr list "*) printf 'unexpected merged-PR probe\n' >> "$ROUTING_PROBE_LOG" ;;
+esac
+exit 1
+SH
+chmod +x "$missing_selection_bin/gh"
 missing_selection_output="$(
-  env WORKFLOW_SKIP_FETCH=1 "$REPO_ROOT/scripts/development-workflow/workflow-next-action.sh" \
+  env PATH="$missing_selection_bin:$PATH" ROUTING_PROBE_LOG="$TMP_ROOT/missing-selection-probes" \
+    WORKFLOW_SKIP_FETCH=1 "$REPO_ROOT/scripts/development-workflow/workflow-next-action.sh" \
     --repo-root "$hub_dir" \
     --development "$hub_dev"
 )"
@@ -223,6 +234,8 @@ run_contains \
 run_contains "workflow_hub_missing_target_outcome" "ROUTING_OUTCOME_CODE=missing_target" "$missing_selection_output"
 run_contains "workflow_hub_missing_target_stops" "ROUTING_CONTINUE_ALLOWED=false" "$missing_selection_output"
 run_contains "workflow_hub_missing_target_evidence" "ROUTING_STOP_REASON=product-owned work has no selected product repository key" "$missing_selection_output"
+run_equals "workflow_hub_missing_target_never_queries_hub_prs" "absent" \
+  "$(if [ -e "$TMP_ROOT/missing-selection-probes" ]; then echo present; else echo absent; fi)"
 
 branch_resolution_output="$(
   WORKFLOW_SKIP_FETCH=1 "$REPO_ROOT/scripts/development-workflow/workflow-next-action.sh" \
@@ -252,6 +265,30 @@ fi
 
 if [ -n "${GH_ARGS_LOG:-}" ]; then
   printf '%s\n' "$*" >> "$GH_ARGS_LOG"
+fi
+
+if [ "${GH_CLEANUP_BUDGET_FIXTURE:-}" = 1 ]; then
+  case "$*" in
+    api\ rate_limit)
+      printf '{"resources":{"graphql":{"remaining":5000,"limit":5000,"reset":%s}}}\n' "$(( $(date +%s) + 3600 ))"; exit 0 ;;
+    repo\ view\ --json\ nameWithOwner\ --jq*)
+      printf 'example/workflow-hub\n'; exit 0 ;;
+    repo\ view\ --json\ nameWithOwner)
+      printf '{"nameWithOwner":"example/workflow-hub"}\n'; exit 0 ;;
+    pr\ view\ *\ --json\ number,state,headRefName*)
+      printf '{"number":%s,"state":"MERGED","headRefName":"%s","isCrossRepository":false}\n' "$3" "$GH_CLEANUP_BRANCH"; exit 0 ;;
+    pr\ view\ *\ --json\ headRefOid\ --jq*)
+      printf '%s\n' "$GH_CLEANUP_HEAD"; exit 0 ;;
+    pr\ view\ *\ --json\ isCrossRepository\ --jq*)
+      printf 'false\n'; exit 0 ;;
+    pr\ view\ *\ --json\ body,title\ --jq*|pr\ view\ *\ --json\ commits\ --jq*|pr\ view\ *\ --json\ title\ --jq*)
+      printf '\n'; exit 0 ;;
+    api\ graphql*)
+      number=""
+      for arg in "$@"; do case "$arg" in number=*) number="${arg#number=}" ;; esac; done
+      [ -n "$number" ] || { echo 'unexpected cleanup query' >&2; exit 64; }
+      printf '{"data":{"repository":{"pullRequest":{"number":%s,"state":"MERGED","headRefName":"%s","headRefOid":"%s","baseRefName":"develop-workflow-hub-mode","isInMergeQueue":false,"autoMergeRequest":null}}}}\n' "$number" "$GH_CLEANUP_BRANCH" "$GH_CLEANUP_HEAD"; exit 0 ;;
+  esac
 fi
 
 case "$1" in
@@ -330,6 +367,18 @@ pr_selection_output="$(
 )"
 run_contains "workflow_pr_requires_repo_selection" "NEXT_ACTION=resolve-repository-selection" "$pr_selection_output"
 run_contains "workflow_pr_selection_required_context" "ACTION_REPOSITORY_KIND=repository_selection_required" "$pr_selection_output"
+
+# #2158: a backport/* PR is an implementation branch, so with no --repo in a
+# workflow hub it must demand product repository selection instead of being
+# classified hub-owned (branch_prefix used to return unknown for backport/*).
+backport_pr_selection_output="$(
+  GH_PR_VIEW_JSON='{"headRefName":"backport/hotfix/123-fix","labels":[],"isDraft":false,"comments":[],"statusCheckRollup":[]}' \
+  PATH="$stub_bin:$PATH" WORKFLOW_SKIP_FETCH=1 "$REPO_ROOT/scripts/development-workflow/workflow-next-action.sh" \
+    --repo-root "$hub_dir" \
+    --pr 123
+)"
+run_contains "backport_pr_requires_repo_selection" "NEXT_ACTION=resolve-repository-selection" "$backport_pr_selection_output"
+run_contains "backport_pr_selection_required_context" "ACTION_REPOSITORY_KIND=repository_selection_required" "$backport_pr_selection_output"
 
 run_fails_contains \
   "workflow_next_action_repo_requires_value" \
@@ -423,6 +472,19 @@ run_contains "workflow_pr_without_repo_hub_only_continues" "ROUTING_CONTINUE_ALL
 run_contains "workflow_pr_without_repo_hub_owned" "ACTION_REPOSITORY_KIND=hub_owned" "$workflow_pr_output"
 run_contains "workflow_pr_without_repo_no_selection_required" "NEXT_ACTION=resolve-pr-readiness" "$workflow_pr_output"
 
+# #1401: a feat/ branch is an alias of feature/, so a hub-only (Workflow-typed)
+# feat/ PR must resolve its issue number and route hub-only too, not demand a
+# product repository selection.
+feat_workflow_pr_output="$(
+  GH_PR_VIEW_JSON='{"headRefName":"feat/901-routing","labels":[],"isDraft":false,"comments":[],"statusCheckRollup":[]}' \
+  PATH="$stub_bin:$PATH" WORKFLOW_SKIP_FETCH=1 "$REPO_ROOT/scripts/development-workflow/workflow-next-action.sh" \
+    --repo-root "$typed_hub_dir" \
+    --pr 901
+)"
+run_contains "feat_workflow_pr_hub_only_outcome" "ROUTING_OUTCOME_CODE=hub_only" "$feat_workflow_pr_output"
+run_contains "feat_workflow_pr_hub_owned" "ACTION_REPOSITORY_KIND=hub_owned" "$feat_workflow_pr_output"
+run_contains "feat_workflow_pr_no_selection_required" "NEXT_ACTION=resolve-pr-readiness" "$feat_workflow_pr_output"
+
 # A spec or plan PR (or any hub-owned implementation branch) without --repo
 # must resolve directly too: the implementation-only preflight used to run
 # unconditionally for every --pr invocation, and implementation_issue_number()
@@ -467,19 +529,23 @@ mkdir -p "$provider_fail_bin"
 cat > "$provider_fail_bin/awk" <<SH
 #!/usr/bin/env bash
 if [ "\${1:-}" = "-v" ] && [ "\${2:-}" = "section=issue_tracker" ]; then
-  echo "simulated provider resolver failure" >&2
+  printf '%s\n' "fabricatedOpaqueProviderStdout"
+  printf '%s\n' "fabricatedOpaqueProviderStderr" >&2
   exit 2
 fi
 exec "$real_awk" "\$@"
 SH
 chmod +x "$provider_fail_bin/awk"
-run_fails_contains \
-  "workflow_provider_resolution_failure_fails_closed" \
-  "ERROR: could not resolve issue tracker provider" \
-  env PATH="$provider_fail_bin:$stub_bin:$PATH" WORKFLOW_SKIP_FETCH=1 "$REPO_ROOT/scripts/development-workflow/workflow-next-action.sh" \
-    --repo-root "$typed_hub_dir" \
-    --repo mobile-app \
-    --development "$workflow_dev"
+provider_failure_status=0
+env PATH="$provider_fail_bin:$stub_bin:$PATH" WORKFLOW_SKIP_FETCH=1 "$REPO_ROOT/scripts/development-workflow/workflow-next-action.sh" \
+  --repo-root "$typed_hub_dir" \
+  --repo mobile-app \
+  --development "$workflow_dev" >"$TMP_ROOT/provider.stdout" 2>"$TMP_ROOT/provider.stderr" || provider_failure_status=$?
+run_equals "workflow_provider_resolution_failure_fails_closed" "2" "$provider_failure_status"
+run_equals "workflow_provider_resolution_failure_stdout_empty" "" "$(cat "$TMP_ROOT/provider.stdout")"
+run_equals "workflow_provider_resolution_failure_metadata_only" \
+  "configuration: configuration validation error; key=issue_tracker.provider" "$(cat "$TMP_ROOT/provider.stderr")"
+
 
 discover_output="$(
   PATH="$stub_bin:$PATH" "$REPO_ROOT/scripts/development-workflow/discover-workflow-state.sh" \
@@ -652,6 +718,10 @@ run_fails_contains \
     develop-workflow-hub-mode
 
 base_override_output="$(
+  GH_CLEANUP_BUDGET_FIXTURE=1 \
+  GH_CLEANUP_BRANCH=spec/base-override \
+  GH_CLEANUP_HEAD="$(git -C "$cleanup_repo" rev-parse spec/base-override)" \
+  GH_PR_LIST_NUMBER=42 \
   GH_PR_LIST_BASE=wrong-base \
   WORKFLOW_TARGET_GITHUB_REPO=example/workflow-hub \
   PATH="$stub_bin:$PATH" \
@@ -670,6 +740,10 @@ run_contains \
   "$base_override_output"
 
 cleanup_output="$(
+  GH_CLEANUP_BUDGET_FIXTURE=1 \
+  GH_CLEANUP_BRANCH=spec/integration-cleanup \
+  GH_CLEANUP_HEAD="$(git -C "$cleanup_repo" rev-parse spec/integration-cleanup)" \
+  GH_PR_LIST_NUMBER=42 \
   GH_PR_LIST_BASE=develop-workflow-hub-mode \
   WORKFLOW_TARGET_GITHUB_REPO=example/workflow-hub \
   PATH="$stub_bin:$PATH" \
@@ -687,6 +761,10 @@ run_contains \
   "$cleanup_output"
 
 already_deleted_output="$(
+  GH_CLEANUP_BUDGET_FIXTURE=1 \
+  GH_CLEANUP_BRANCH=spec/already-deleted \
+  GH_CLEANUP_HEAD="$(git -C "$cleanup_repo" rev-parse develop-workflow-hub-mode)" \
+  GH_PR_LIST_NUMBER=99 \
   GH_PR_LIST_BASE=develop-workflow-hub-mode \
   GH_PR_LIST_HEAD=spec/already-deleted \
   GH_PR_LIST_HEAD_NUMBER=99 \

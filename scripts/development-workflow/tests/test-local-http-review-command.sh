@@ -162,6 +162,10 @@ run_test "http_command_reviewed_head" "abc123" "$(jq -r '.reviewed_head' "$OUTPU
 run_test "http_posts_chat_completions" "yes" "$(grep -q 'https://api.deepseek.com/chat/completions' "$URL_FILE" && echo yes || echo no)"
 run_test "http_inlines_context_bundle" "yes" "$(grep -q 'local_ai_reviewer_context.v1' "$REQUEST_FILE" && echo yes || echo no)"
 run_test "http_inlines_review_md" "yes" "$(grep -q 'Review Contract' "$REQUEST_FILE" && echo yes || echo no)"
+run_test "2061_http_proof_schema" yes "$(grep -Fq 'review_evidence_verification.v1' "$REQUEST_FILE" && echo yes || echo no)"
+run_test "2061_http_pending_evidence" yes "$(grep -Fq 'required evidence stays pending until you inspect sufficient proof' "$REQUEST_FILE" && echo yes || echo no)"
+run_test "2061_http_human_decision_preserved" yes "$(grep -Fq 'Human approvals or decisions cannot be supplied by this review' "$REQUEST_FILE" && echo yes || echo no)"
+run_test "2061_http_code_blocker_preserved" yes "$(grep -Fq 'Never let evidence clearance suppress an independent code/security finding' "$REQUEST_FILE" && echo yes || echo no)"
 run_test "http_requests_json_object" "yes" "$(jq -e '.response_format.type == "json_object"' "$REQUEST_FILE" >/dev/null && echo yes || echo no)"
 run_test "http_model_id" "deepseek-v4-pro" "$(jq -r '.model' "$REQUEST_FILE")"
 run_test "http_timeout_default" "270" "$(tr -d '[:space:]' < "$TIMEOUT_FILE")"
@@ -338,9 +342,9 @@ export MOCK_MODEL_CONTENT
 run_test "http_empty_content_exits" "yes" "$(grep -q 'empty message content' "$STDERR_FILE" && echo yes || echo no)"
 unset MOCK_MODEL_CONTENT
 
-run_test "wrapper_help_mentions_evidence_file" "yes" "$("$WRAPPER" --help 2>&1 | grep -q -- '--evidence-file' && echo yes || echo no)"
-run_test "wrapper_help_mentions_model" "yes" "$("$WRAPPER" --help 2>&1 | grep -q 'LOCAL_AI_REVIEWER_MODEL' && echo yes || echo no)"
-run_test "wrapper_help_mentions_http_timeout" "yes" "$("$WRAPPER" --help 2>&1 | grep -q 'LOCAL_AI_REVIEWER_HTTP_TIMEOUT' && echo yes || echo no)"
+run_test "wrapper_help_mentions_evidence_file" "yes" "$("$WRAPPER" --help 2>&1 | grep -- '--evidence-file' > /dev/null && echo yes || echo no)"
+run_test "wrapper_help_mentions_model" "yes" "$("$WRAPPER" --help 2>&1 | grep 'LOCAL_AI_REVIEWER_MODEL' > /dev/null && echo yes || echo no)"
+run_test "wrapper_help_mentions_http_timeout" "yes" "$("$WRAPPER" --help 2>&1 | grep 'LOCAL_AI_REVIEWER_HTTP_TIMEOUT' > /dev/null && echo yes || echo no)"
 
 MOCK_GIT_FAIL=1
 export MOCK_GIT_FAIL
@@ -412,6 +416,11 @@ cat > "$CONTEXT_BUNDLE_PATH" <<'EOF'
 EOF
 
 # Backend resolution through local-ai-reviewer.sh
+# #1957 (plan D7): pin the shared workflow configuration to a neutral file so
+# a consumer's review.local_ai_reviewer.backend cannot change these cases.
+NEUTRAL_WORKFLOW_CONFIG="$WORK_DIR/neutral-workflow-config.yaml"
+: > "$NEUTRAL_WORKFLOW_CONFIG"
+export AI_DEV_WORKFLOW_CONFIG_FILE="$NEUTRAL_WORKFLOW_CONFIG"
 unset LOCAL_AI_REVIEWER_COMMAND
 LOCAL_AI_REVIEWER_BACKEND=http
 export LOCAL_AI_REVIEWER_BACKEND
@@ -419,7 +428,7 @@ export LOCAL_AI_REVIEWER_BACKEND
 HARNESS_MODE=1 source "$REVIEWER"
 resolve_stderr="$(mktemp)"
 resolve_local_ai_reviewer_command 2>"$resolve_stderr"
-run_test "backend_defaults_to_http_preset" "yes" "$(printf '%s' "$LOCAL_AI_REVIEWER_COMMAND" | grep -q 'local-http-review-command.sh' && echo yes || echo no)"
+run_test "backend_defaults_to_http_preset" "yes" "$(grep -q 'local-http-review-command.sh' <<< "$LOCAL_AI_REVIEWER_COMMAND" && echo yes || echo no)"
 run_test "backend_info_mentions_http_preset" "yes" "$(grep -q 'bundled HTTP preset' "$resolve_stderr" && echo yes || echo no)"
 rm -f "$resolve_stderr"
 unset LOCAL_AI_REVIEWER_COMMAND
@@ -428,7 +437,7 @@ LOCAL_AI_REVIEWER_BACKEND=openai_compat
 export LOCAL_AI_REVIEWER_BACKEND
 resolve_stderr="$(mktemp)"
 resolve_local_ai_reviewer_command 2>"$resolve_stderr"
-run_test "backend_openai_compat_alias_still_works" "yes" "$(printf '%s' "$LOCAL_AI_REVIEWER_COMMAND" | grep -q 'local-http-review-command.sh' && echo yes || echo no)"
+run_test "backend_openai_compat_alias_still_works" "yes" "$(grep -q 'local-http-review-command.sh' <<< "$LOCAL_AI_REVIEWER_COMMAND" && echo yes || echo no)"
 rm -f "$resolve_stderr"
 unset LOCAL_AI_REVIEWER_COMMAND
 LOCAL_AI_REVIEWER_BACKEND=openai
@@ -438,7 +447,7 @@ resolve_local_ai_reviewer_command 2>"$STDERR_FILE"
 alias_rc=$?
 set -e
 run_test "backend_rejects_bare_openai_alias" "1" "$alias_rc"
-run_test "backend_alias_error_names_http" "yes" "$(grep -q 'expected codex or http' "$STDERR_FILE" && echo yes || echo no)"
+run_test "backend_alias_error_names_http" "yes" "$(grep -Fxq 'ERROR: configuration validation error; key=LOCAL_AI_REVIEWER_BACKEND' "$STDERR_FILE" && echo yes || echo no)"
 unset LOCAL_AI_REVIEWER_COMMAND
 LOCAL_AI_REVIEWER_BACKEND=chat_completions
 export LOCAL_AI_REVIEWER_BACKEND

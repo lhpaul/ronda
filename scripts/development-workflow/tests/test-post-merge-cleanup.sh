@@ -71,6 +71,36 @@ set -euo pipefail
 args=" $* "
 
 case "$1 $2" in
+  "api graphql")
+    [[ "$args" == *"MergeBudgetPR"* ]] || { echo "Unexpected fixture GraphQL" >&2; exit 1; }
+    number="${GH_MERGED_PR:-0}"
+    printf '{"data":{"repository":{"pullRequest":{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%040d","baseRefName":"develop","isInMergeQueue":false,"autoMergeRequest":null}}}}\n' "$number" "${GH_PR_STATE:-MERGED}" "${GH_PR_HEAD_REF_NAME:-${GH_MERGED_HEAD:-}}" 1 ;;
+  "api repos/"*|"api --paginate")
+    if [[ "${2:-}" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)$ ]]; then
+      # #2021: issue-vs-pull-request kind lookup for a closing-keyword ref.
+      # Space-separated GH_PULL_REQUEST_REFS name refs that are pull requests;
+      # GH_ISSUE_KIND_FAIL_REFS name refs whose lookup fails. Each lookup is
+      # logged to GH_ISSUE_KIND_LOG when set.
+      ref="${BASH_REMATCH[1]}"
+      [ -z "${GH_ISSUE_KIND_LOG:-}" ] || printf '%s\n' "$2" >>"$GH_ISSUE_KIND_LOG"
+      if [[ " ${GH_ISSUE_KIND_FAIL_REFS:-} " == *" $ref "* ]]; then
+        echo "mock issue kind lookup failure" >&2
+        exit 1
+      fi
+      if [[ " ${GH_PULL_REQUEST_REFS:-} " == *" $ref "* ]]; then
+        printf 'pull_request\n'
+      else
+        printf 'issue\n'
+      fi
+      exit 0
+    fi
+    common="$(git rev-parse --git-common-dir)"
+    endpoint="${3:-${2:-}}"
+    for value in "$@"; do case "$value" in repos/*/issues/*/comments*) endpoint="$value" ;; esac; done
+    issue="$(printf '%s' "$endpoint" | sed -E 's@.*/issues/([0-9]+)/comments.*@\1@')"
+    [ -f "$common/1890-comment-$issue" ] && jq -Rs '[[{body:.}]]' "$common/1890-comment-$issue" || printf '[]\n'
+    ;;
+  "api rate_limit") printf '{"resources":{"graphql":{"remaining":5000,"limit":5000,"reset":%s}}}\n' "$(( $(date +%s) + 3600 ))" ;;
   "pr list")
     head=""
     while [ "$#" -gt 0 ]; do
@@ -108,7 +138,13 @@ case "$1 $2" in
     ;;
   "pr view")
     pr_number="${3:-}"
-    if [[ "$args" == *"--json number,state,headRefName,isCrossRepository"* ]]; then
+    if [[ "$args" == *"--json isCrossRepository"* ]]; then
+      printf '%s\n' "${GH_IS_CROSS_REPOSITORY:-false}"
+    elif [[ "$args" == *"--json headRefOid"* ]]; then
+      printf '%040d\n' 1
+    elif [[ "$args" == *"--json number,state,headRefName,headRefOid,baseRefName,isInMergeQueue,autoMergeRequest"* ]]; then
+      printf '{"number":%s,"state":"%s","headRefName":"%s","headRefOid":"%040d","baseRefName":"develop","isInMergeQueue":false,"autoMergeRequest":null}\n' "$pr_number" "${GH_PR_STATE:-MERGED}" "${GH_PR_HEAD_REF_NAME:-${GH_MERGED_HEAD:-}}" 1
+    elif [[ "$args" == *"--json number,state,headRefName,isCrossRepository"* ]]; then
       if [ "$pr_number" = "${GH_MERGED_PR:-}" ] && [ "${GH_PR_STATE:-MERGED}" = "MERGED" ] && [ "${GH_PR_HEAD_REF_NAME:-${GH_MERGED_HEAD:-}}" = "${GH_MERGED_HEAD:-}" ]; then
         printf '{"number":%s,"state":"%s","headRefName":"%s","isCrossRepository":%s,"headRepository":{"name":"repo","owner":{"login":"owner"}},"headRepositoryOwner":{"login":"owner"}}\n' \
           "$GH_MERGED_PR" \
@@ -155,14 +191,28 @@ case "$1 $2" in
     fi
     ;;
   "issue view")
+    common="$(git rev-parse --git-common-dir)"
+    issue_state="${GH_ISSUE_STATE:-CLOSED}"
+    [ ! -f "$common/1890-closed-${3:-0}" ] || issue_state=CLOSED
     if [[ "$args" == *"--jq"* ]]; then
-      printf '%s\n' "${GH_ISSUE_STATE:-CLOSED}"
+      printf '%s\n' "$issue_state"
     else
-      printf '{"state":"%s"}\n' "${GH_ISSUE_STATE:-CLOSED}"
+      printf '{"number":%s,"state":"%s"}\n' "${3:-0}" "$issue_state"
     fi
     ;;
   "issue close")
-    printf 'closed %s\n' "$*"
+    original_args="$*"
+    common="$(git rev-parse --git-common-dir)"
+    issue="${3:-0}"
+    touch "$common/1890-closed-$issue"
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = --comment ]; then
+        printf '%s' "$2" >"$common/1890-comment-$issue"
+        break
+      fi
+      shift
+    done
+    printf 'closed %s\n' "$original_args"
     ;;
   "repo view")
     # Hub slug lookup (#1538). GH_HUB_REPO_FAIL simulates an unresolvable hub.
@@ -170,7 +220,15 @@ case "$1 $2" in
       echo "mock repo view failure" >&2
       exit 1
     fi
-    printf '%s\n' "${GH_HUB_REPO:-example/hub}"
+    fixture_repo=example/repo
+    if [ -f .ai-dev-workflow.yaml ] && grep -Eq '^[[:space:]]*product_repos:' .ai-dev-workflow.yaml; then
+      fixture_repo="${GH_HUB_REPO:-example/hub}"
+    fi
+    if [[ "$args" == *"--jq"* ]]; then
+      printf '%s\n' "$fixture_repo"
+    else
+      printf '{"nameWithOwner":"%s"}\n' "$fixture_repo"
+    fi
     ;;
   *)
     echo "unexpected gh invocation: $*" >&2
@@ -268,6 +326,7 @@ cp "$REPO_ROOT/scripts/development-workflow/workflow-lib.sh" "$worktree_repo/scr
 # point fails on a missing file rather than on the behaviour it tests.
 cp "$REPO_ROOT/scripts/development-workflow/closing-keyword-lib.sh" "$worktree_repo/scripts/development-workflow/closing-keyword-lib.sh"
 cp "$REPO_ROOT/scripts/development-workflow/workflow-config-resolver.py" "$worktree_repo/scripts/development-workflow/workflow-config-resolver.py"
+cp "$REPO_ROOT/scripts/development-workflow/workflow-merge-budget.py" "$worktree_repo/scripts/development-workflow/workflow-merge-budget.py"
 chmod +x "$worktree_repo/scripts/development-workflow/post-merge-cleanup.sh"
 worktree_pr_path="$TMP_ROOT/worktree-cleanup-pr"
 "$REAL_GIT" -C "$worktree_repo" worktree add -q "$worktree_pr_path" "$worktree_branch"
@@ -276,6 +335,7 @@ cp "$REPO_ROOT/scripts/development-workflow/post-merge-cleanup.sh" "$worktree_pr
 cp "$REPO_ROOT/scripts/development-workflow/workflow-lib.sh" "$worktree_pr_path/scripts/development-workflow/workflow-lib.sh"
 cp "$REPO_ROOT/scripts/development-workflow/closing-keyword-lib.sh" "$worktree_pr_path/scripts/development-workflow/closing-keyword-lib.sh"
 cp "$REPO_ROOT/scripts/development-workflow/workflow-config-resolver.py" "$worktree_pr_path/scripts/development-workflow/workflow-config-resolver.py"
+cp "$REPO_ROOT/scripts/development-workflow/workflow-merge-budget.py" "$worktree_pr_path/scripts/development-workflow/workflow-merge-budget.py"
 chmod +x "$worktree_pr_path/scripts/development-workflow/post-merge-cleanup.sh"
 worktree_output="$(
   GH_MERGED_HEAD="$worktree_branch" \
@@ -298,7 +358,7 @@ run_contains \
   "$worktree_output"
 run_contains \
   "worktree_cleanup_uses_stable_tracker_root" \
-  "TRACKER_REPO_ROOT=$worktree_repo" \
+  "TRACKER_REPO_ROOT=$(CDPATH='' cd -- "$worktree_repo" && pwd -P)" \
   "$worktree_output"
 run_contains \
   "worktree_cleanup_processes_numbered_issue_after_reentry" \
@@ -332,7 +392,7 @@ install_cleanup_helper() {
   local checkout="$1"
   local file
   mkdir -p "$checkout/scripts/development-workflow"
-  for file in post-merge-cleanup.sh workflow-lib.sh closing-keyword-lib.sh workflow-config-resolver.py; do
+  for file in post-merge-cleanup.sh workflow-lib.sh closing-keyword-lib.sh workflow-config-resolver.py workflow-merge-budget.py; do
     cp "$REPO_ROOT/scripts/development-workflow/$file" "$checkout/scripts/development-workflow/$file"
   done
   chmod +x "$checkout/scripts/development-workflow/post-merge-cleanup.sh"
@@ -370,7 +430,7 @@ run_test "caller_cwd_worktree_survives" "yes" "$(
 run_contains "caller_cwd_worktree_detached" "CALLER_WORKTREE_ACTION=detached" "$caller_cwd_output"
 run_contains "caller_cwd_local_delete_reported" "LOCAL_DELETE_RESULT=deleted" "$caller_cwd_output"
 run_test "caller_cwd_worktree_still_registered" "yes" "$(
-  if "$REAL_GIT" -C "$caller_cwd_repo" worktree list --porcelain | grep -Fqx "worktree $(cd "$caller_cwd_worktree" && pwd -P)"; then
+  if "$REAL_GIT" -C "$caller_cwd_repo" worktree list --porcelain | grep -Fx "worktree $(cd "$caller_cwd_worktree" && pwd -P)" > /dev/null; then
     printf 'yes'
   else
     printf 'no'
@@ -511,6 +571,55 @@ run_contains "dirty_no_base_tracker_processing_still_runs" \
   "Issue #1391 is already CLOSED, skipping close." \
   "$dirty_nobase_output"
 
+# #1450: the caller is on an unrelated branch with uncommitted tracked changes
+# that a base checkout would overwrite. Cleanup must not abort on the checkout:
+# it fast-forwards the base ref without checking it out, leaves the caller's
+# branch and edit alone, and still deletes the merged local and remote branch.
+dirty_other_branch="feature/1450-dirty-other-branch"
+dirty_other_repo="$(make_repo dirty-other "$dirty_other_branch" yes)"
+install_cleanup_helper "$dirty_other_repo"
+"$REAL_GIT" -C "$dirty_other_repo" checkout -q -b ops/current
+printf 'current\n' >"$dirty_other_repo/README.md"
+"$REAL_GIT" -C "$dirty_other_repo" commit -q -am "diverge README on current branch"
+dirty_other_pusher="$TMP_ROOT/dirty-other-pusher"
+"$REAL_GIT" clone -q -b develop "$TMP_ROOT/dirty-other.git" "$dirty_other_pusher"
+"$REAL_GIT" -C "$dirty_other_pusher" -c user.email=fixture@example.com -c user.name=Fixture \
+  commit -q --allow-empty -m "advance develop"
+"$REAL_GIT" -C "$dirty_other_pusher" push -q origin develop
+dirty_other_remote_tip="$("$REAL_GIT" -C "$dirty_other_pusher" rev-parse HEAD)"
+printf 'uncommitted edit\n' >"$dirty_other_repo/README.md"
+set +e
+dirty_other_output="$(
+  cd "$dirty_other_repo" &&
+    GH_MERGED_HEAD="$dirty_other_branch" \
+    GH_MERGED_PR=1450 \
+    WORKFLOW_TARGET_GITHUB_REPO=example/repo \
+    PATH="$stub_bin:$PATH" \
+    "$dirty_other_repo/scripts/development-workflow/post-merge-cleanup.sh" \
+      --base develop \
+      --pr 1450 \
+      "$dirty_other_branch" 2>&1
+)"
+dirty_other_status=$?
+set -e
+run_test "dirty_other_exit_status" "0" "$dirty_other_status"
+run_contains "dirty_other_checkout_skipped" "BASE_CHECKOUT_SKIPPED=dirty_other_branch" "$dirty_other_output"
+run_test "dirty_other_base_fast_forwarded" "$dirty_other_remote_tip" \
+  "$("$REAL_GIT" -C "$dirty_other_repo" rev-parse develop)"
+run_contains "dirty_other_done_message" "stayed on 'ops/current' with its uncommitted changes; local branch '$dirty_other_branch' has been removed locally" "$dirty_other_output"
+run_test "dirty_other_caller_stays_on_branch" "ops/current" \
+  "$("$REAL_GIT" -C "$dirty_other_repo" symbolic-ref --quiet --short HEAD)"
+run_test "dirty_other_edit_survives" "uncommitted edit" "$(cat "$dirty_other_repo/README.md" 2>/dev/null || true)"
+run_test "dirty_other_local_branch_removed" "no" "$(
+  if "$REAL_GIT" -C "$dirty_other_repo" show-ref --quiet "refs/heads/$dirty_other_branch"; then
+    printf 'yes'
+  else
+    printf 'no'
+  fi
+)"
+run_contains "dirty_other_remote_deleted" "REMOTE_DELETE_RESULT=deleted" "$dirty_other_output"
+run_test "dirty_other_remote_ref_absent" "" "$("$REAL_GIT" -C "$dirty_other_repo" ls-remote --heads origin "$dirty_other_branch")"
+
 # Step 7a review: a local base that is ahead of origin (unpushed commits) must
 # not stop cleanup, just as `git pull --ff-only` does not.
 ahead_branch="feature/1392-base-ahead"
@@ -621,7 +730,7 @@ run_fails_contains \
     PATH="$stub_bin:$PATH" \
     "$HELPER" --repo-root "$unmerged_repo" --base develop "$unmerged_branch"
 run_test "unmerged_remote_ref_still_exists" "yes" "$(
-  if "$REAL_GIT" -C "$unmerged_repo" ls-remote --heads origin "$unmerged_branch" | grep -q .; then
+  if "$REAL_GIT" -C "$unmerged_repo" ls-remote --heads origin "$unmerged_branch" | grep . > /dev/null; then
     printf 'yes'
   else
     printf 'no'
@@ -671,7 +780,7 @@ run_contains "fork_remote_delete_skipped" "REMOTE_DELETE_RESULT=skipped" "$fork_
 run_contains "fork_remote_delete_reason" "REMOTE_DELETE_REASON=cross_repository_pr" "$fork_output"
 run_contains "fork_remote_delete_records_pr" "REMOTE_DELETE_PR_NUMBER=81" "$fork_output"
 run_test "fork_remote_ref_remains" "yes" "$(
-  if "$REAL_GIT" -C "$fork_repo" ls-remote --heads origin "$fork_branch" | grep -q .; then
+  if "$REAL_GIT" -C "$fork_repo" ls-remote --heads origin "$fork_branch" | grep . > /dev/null; then
     printf 'yes'
   else
     printf 'no'
@@ -681,13 +790,15 @@ run_test "fork_remote_ref_remains" "yes" "$(
 spec_branch="spec/noissue-persistent"
 spec_repo="$(make_repo spec "$spec_branch" yes)"
 spec_output="$(
+  GH_MERGED_HEAD="$spec_branch" \
+  GH_MERGED_PR=83 \
   WORKFLOW_TARGET_GITHUB_REPO=example/repo \
   PATH="$stub_bin:$PATH" \
   "$HELPER" --repo-root "$spec_repo" --base develop "$spec_branch"
 )"
 run_contains "spec_branch_expected_persistent" "BRANCH_LIFECYCLE=expected_persistent" "$spec_output"
 run_test "spec_remote_ref_remains" "yes" "$(
-  if "$REAL_GIT" -C "$spec_repo" ls-remote --heads origin "$spec_branch" | grep -q .; then
+  if "$REAL_GIT" -C "$spec_repo" ls-remote --heads origin "$spec_branch" | grep . > /dev/null; then
     printf 'yes'
   else
     printf 'no'
@@ -757,10 +868,74 @@ run_contains \
   "workflow_hub_reentry_uses_hub_helper" \
   "Re-entering cleanup through the workflow hub helper" \
   "$hub_product_output"
-run_contains "workflow_hub_reentry_preserves_tracker_root" "TRACKER_REPO_ROOT=$hub_repo" "$hub_product_output"
+run_contains "workflow_hub_reentry_preserves_tracker_root" "TRACKER_REPO_ROOT=$(CDPATH='' cd -- "$hub_repo" && pwd -P)" "$hub_product_output"
 run_contains "workflow_hub_reentry_uses_product_base_worktree" "CLEANUP_REPO_ROOT=$hub_product_repo" "$hub_product_output"
 run_test "workflow_hub_reentry_removes_product_branch" "no" "$(
   if "$REAL_GIT" -C "$hub_product_repo" show-ref --quiet "refs/heads/$hub_product_branch"; then
+    printf 'yes'
+  else
+    printf 'no'
+  fi
+)"
+
+hub_budget_states=("$hub_repo"/.git/workflow-merge-budget/*/state.json)
+run_test "workflow_hub_one_owner_journal" "1" "${#hub_budget_states[@]}"
+run_test "workflow_hub_journal_owner_binding" "$(cd "$hub_repo" && pwd -P)" "$(jq -r '.ownerRoot' "${hub_budget_states[0]}")"
+run_test "workflow_hub_product_worktree_one_session_completed" "Completed" "$(jq -r '.outcome' "${hub_budget_states[0]}")"
+run_test "workflow_hub_product_worktree_declared_participants" "true" "$(jq -r --arg root "$(cd "$hub_product_repo" && pwd -P)" '.participants | index($root)!=null' "${hub_budget_states[0]}")"
+
+# #2158: backport/* is an implementation branch. In a workflow hub, cleanup
+# (and --inspect-targets, which the merge budget runs) must require the product
+# repository selection instead of treating the branch as hub-owned.
+run_fails_contains \
+  "workflow_hub_backport_requires_product_repo" \
+  "product repository selection is required for implementation branch cleanup" \
+  env GH_MERGED_HEAD="backport/hotfix/86-carry" GH_MERGED_PR=86 \
+    PATH="$stub_bin:$PATH" \
+    "$HELPER" --repo-root "$hub_repo" --base develop --pr 86 "backport/hotfix/86-carry"
+
+# #2158 positive proof: with the product repository selected, the same
+# backport/* branch resolves to the product worktree and its branch is removed.
+backport_product_branch="backport/hotfix/87-carry"
+backport_product_repo="$(make_repo backport-product "$backport_product_branch" yes)"
+backport_product_worktree="$TMP_ROOT/backport-product-worktree"
+"$REAL_GIT" -C "$backport_product_repo" worktree add -q "$backport_product_worktree" "$backport_product_branch"
+backport_hub_repo="$TMP_ROOT/workflow-hub-backport"
+"$REAL_GIT" init -q -b develop "$backport_hub_repo"
+"$REAL_GIT" -C "$backport_hub_repo" config user.email "fixture@example.com"
+"$REAL_GIT" -C "$backport_hub_repo" config user.name "Fixture User"
+cat >"$backport_hub_repo/.ai-dev-workflow.yaml" <<BACKPORT_HUB_CONFIG
+schema_version: 2
+mode: workflow_hub
+workflow_hub:
+  product_repos:
+    - name: mobile-app
+      github_repo: example/repo
+      default_branch: develop
+      role: mobile
+      scope: fixture app
+      tracker:
+        component: mobile
+BACKPORT_HUB_CONFIG
+cat >"$backport_hub_repo/.ai-dev-workflow.local.yaml" <<BACKPORT_HUB_LOCAL_CONFIG
+product_repos:
+  - name: mobile-app
+    local_path: "$backport_product_worktree"
+BACKPORT_HUB_LOCAL_CONFIG
+"$REAL_GIT" -C "$backport_hub_repo" add .ai-dev-workflow.yaml .ai-dev-workflow.local.yaml
+"$REAL_GIT" -C "$backport_hub_repo" commit -q -m "hub config"
+backport_product_output="$(
+  GH_MERGED_HEAD="$backport_product_branch" \
+  GH_MERGED_PR=87 \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --repo-root "$backport_hub_repo" --repo mobile-app --base develop --pr 87 "$backport_product_branch"
+)"
+run_contains \
+  "workflow_hub_backport_reentry_uses_product_base_worktree" \
+  "CLEANUP_REPO_ROOT=$backport_product_repo" \
+  "$backport_product_output"
+run_test "workflow_hub_backport_removes_product_branch" "no" "$(
+  if "$REAL_GIT" -C "$backport_product_repo" show-ref --quiet "refs/heads/$backport_product_branch"; then
     printf 'yes'
   else
     printf 'no'
@@ -774,7 +949,7 @@ write_gh_stub "$fail_bin"
 write_git_failure_stub "$fail_bin"
 run_fails_contains \
   "exact_pr_head_mismatch_blocks_delete" \
-  "REMOTE_DELETE_REASON=pr_not_merged_or_branch_mismatch" \
+  "PR branch differs from cleanup target" \
   env GH_MERGED_HEAD="$merged_branch" \
     GH_MERGED_PR=82 \
     GH_PR_HEAD_REF_NAME="feature/different-branch" \
@@ -786,7 +961,7 @@ quoted_branch='feature/x"),true#'
 quoted_repo="$(make_repo quoted "$quoted_branch" yes)"
 run_fails_contains \
   "quoted_branch_does_not_bypass_exact_pr_filter" \
-  "REMOTE_DELETE_REASON=pr_not_merged_or_branch_mismatch" \
+  "PR branch differs from cleanup target" \
   env GH_MERGED_HEAD="$quoted_branch" \
     GH_MERGED_PR=83 \
     GH_PR_HEAD_REF_NAME="feature/different-branch" \
@@ -794,7 +969,7 @@ run_fails_contains \
     PATH="$stub_bin:$PATH" \
     "$HELPER" --repo-root "$quoted_repo" --base develop --pr 83 "$quoted_branch"
 run_test "quoted_branch_remote_ref_remains" "yes" "$(
-  if "$REAL_GIT" -C "$quoted_repo" ls-remote --heads origin "$quoted_branch" | grep -q .; then
+  if "$REAL_GIT" -C "$quoted_repo" ls-remote --heads origin "$quoted_branch" | grep . > /dev/null; then
     printf 'yes'
   else
     printf 'no'
@@ -845,6 +1020,20 @@ multi_output="$(
 run_contains "branch_issue_still_closed" "Closing issue #1520..." "$multi_output"
 run_contains "body_extra_ref_processed" "Processing issue #1517 from PR #1521" "$multi_output"
 run_contains "extras_announced" "PR #1521 also closes: 1517" "$multi_output"
+
+# #1401: feat/ is an alias of feature/, so cleanup must parse the issue number
+# from the branch and run the implementation-branch tracker/close path.
+feat_branch="feat/1401-alias-cleanup"
+feat_repo="$(make_repo feat-alias "$feat_branch" yes)"
+feat_output="$(
+  GH_MERGED_HEAD="$feat_branch" \
+  GH_MERGED_PR=1402 \
+  GH_ISSUE_STATE=OPEN \
+  WORKFLOW_TARGET_GITHUB_REPO=example/repo \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --repo-root "$feat_repo" --base develop --pr 1402 "$feat_branch"
+)"
+run_contains "feat_alias_issue_closed" "Closing issue #1401..." "$feat_output"
 
 commitmsg_branch="fix/1600-commit-ref"
 commitmsg_repo="$(make_repo commitmsg-close "$commitmsg_branch" yes)"
@@ -1381,7 +1570,7 @@ run_test \
   "$([ "$sort_failure_status" -ne 0 ] && printf 'nonzero' || printf 'zero')"
 run_contains \
   "extraction_sort_failure_error_message" \
-  "ERROR: failed to sort extracted closing-keyword issue numbers" \
+  '"projectionComplete": false' \
   "$sort_failure_output"
 run_test \
   "extraction_sort_failure_does_not_fall_back_to_slug_issue" \
@@ -1524,8 +1713,8 @@ h1538e_branch="feature/hub1538-unresolved-hub"
 h1538e_hub="$(make_hub_fixture unresolved "$h1538e_branch")"
 h1538e_out="$(run_hub_cleanup "$h1538e_hub" "$h1538e_branch" 95 'Fixes #604
 Closes example/hub#605' GH_HUB_REPO_FAIL=1)"
-run_contains "hub_slug_unresolved_exit_ok" "EXIT=0" "$h1538e_out"
-run_contains "hub_slug_unresolved_is_announced" "could not resolve the workflow hub GitHub repository" "$h1538e_out"
+run_contains "hub_slug_unresolved_deferred" '"outcome": "Deferred"' "$h1538e_out"
+run_contains "hub_slug_unresolved_unknown_projection" '"projectionComplete": false' "$h1538e_out"
 run_test "hub_slug_unresolved_nothing_closed" "yes" "$(lacks "Closing issue" "$h1538e_out")"
 
 # F: team-prefixed branch — bare PR-body refs no longer override the
@@ -1546,6 +1735,177 @@ run_contains "hub_numeric_branch_close_comment_names_product_repo" \
   "1538 --comment Closed by example/repo#97." "$h1538g_out"
 run_test "hub_numeric_branch_extra_bare_ref_not_closed" "yes" "$(lacks "also closes" "$h1538g_out")"
 run_test "hub_numeric_branch_extra_bare_ref_no_tracker_update" "yes" "$(lacks "Processing issue #601" "$h1538g_out")"
+
+# #2021: GitHub numbers issues and pull requests from one sequence, so a
+# closing keyword can name a pull request (PR #2017's commit message named
+# merged PR #326 in prose). A ref that resolves to a pull request is skipped
+# with a NOTE naming it; a real issue ref next to it keeps working.
+prref_branch="fix/2100-pr-closing-ref"
+prref_commits=$'test: cover closing refs\n\nKeeps the plain-prose Closes #326 behavior.\nCloses #2102'
+prref_repo="$(make_repo prref-close "$prref_branch" yes)"
+prref_log="$TMP_ROOT/prref-kind.log"
+prref_output="$(
+  GH_MERGED_HEAD="$prref_branch" \
+  GH_MERGED_PR=2101 \
+  GH_PR_TITLE="fix(#2100): thing" \
+  GH_PR_BODY="No closing keyword in the body." \
+  GH_PR_COMMITS_TEXT="$prref_commits" \
+  GH_PULL_REQUEST_REFS="326" \
+  GH_ISSUE_KIND_LOG="$prref_log" \
+  GH_ISSUE_STATE=OPEN \
+  WORKFLOW_TARGET_GITHUB_REPO=example/repo \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --repo-root "$prref_repo" --base develop --pr 2101 "$prref_branch" 2>&1
+)"
+run_contains "pr_closing_ref_skip_note_names_ref" \
+  "NOTE: closing-keyword reference #326 in PR #2101 resolves to a pull request in 'example/repo', not an issue" \
+  "$prref_output"
+run_test "pr_closing_ref_not_processed" "no" \
+  "$(if grep -Fq "Processing issue #326" <<<"$prref_output"; then printf yes; else printf no; fi)"
+run_test "pr_closing_ref_not_closed" "no" \
+  "$(if grep -Fq "issue close 326" <<<"$prref_output"; then printf yes; else printf no; fi)"
+run_contains "pr_closing_ref_real_commit_issue_processed" "Processing issue #2102 from PR #2101" "$prref_output"
+run_contains "pr_closing_ref_real_commit_issue_closed" "Closing issue #2102..." "$prref_output"
+run_contains "pr_closing_ref_branch_issue_closed" "Closing issue #2100..." "$prref_output"
+run_contains "pr_closing_ref_kind_checked_in_tracker_repo" "repos/example/repo/issues/326" "$(cat "$prref_log" 2>/dev/null || true)"
+
+# #2021: the merge budget plans tracker/close steps from --inspect-targets, so
+# the projection must leave the pull-request ref out as well.
+prref_inspect_repo="$(make_repo prref-inspect "$prref_branch" yes)"
+prref_inspect_output="$(
+  GH_MERGED_HEAD="$prref_branch" \
+  GH_MERGED_PR=2101 \
+  GH_PR_TITLE="fix(#2100): thing" \
+  GH_PR_BODY="No closing keyword in the body." \
+  GH_PR_COMMITS_TEXT="$prref_commits" \
+  GH_PULL_REQUEST_REFS="326" \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --inspect-targets --repo-root "$prref_inspect_repo" --cleanup-repo-root "$prref_inspect_repo" \
+    --base develop --pr 2101 "$prref_branch" 2>/dev/null
+)"
+run_test "pr_closing_ref_inspect_plans_only_issues" "2100,2102" \
+  "$(printf '%s' "$prref_inspect_output" | jq -r '[.issues[].id] | join(",")')"
+
+# #2021: when the issue/PR kind cannot be determined, cleanup fails closed —
+# the ref is neither closed as an issue nor silently dropped. Cleanup admits
+# its merge session from the --inspect-targets projection first, so the
+# failure surfaces there: the session ends Deferred before any mutation.
+prref_fail_repo="$(make_repo prref-fail "$prref_branch" yes)"
+set +e
+prref_fail_output="$(
+  GH_MERGED_HEAD="$prref_branch" \
+  GH_MERGED_PR=2101 \
+  GH_PR_TITLE="fix(#2100): thing" \
+  GH_PR_BODY="No closing keyword in the body." \
+  GH_PR_COMMITS_TEXT="$prref_commits" \
+  GH_ISSUE_KIND_FAIL_REFS="2102" \
+  GH_ISSUE_STATE=OPEN \
+  WORKFLOW_TARGET_GITHUB_REPO=example/repo \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --repo-root "$prref_fail_repo" --base develop --pr 2101 "$prref_branch" 2>&1
+)"
+prref_fail_status=$?
+set -e
+run_test "pr_closing_ref_unknown_kind_fails" "2" "$prref_fail_status"
+run_contains "pr_closing_ref_unknown_kind_session_deferred" '"outcome": "Deferred"' "$prref_fail_output"
+run_test "pr_closing_ref_unknown_kind_no_close_recorded" "no" \
+  "$(if [ -e "$prref_fail_repo/.git/1890-closed-2102" ]; then printf yes; else printf no; fi)"
+run_test "pr_closing_ref_unknown_kind_not_closed" "no" \
+  "$(if grep -Fq "Closing issue #2102" <<<"$prref_fail_output"; then printf yes; else printf no; fi)"
+
+prref_fail_inspect_repo="$(make_repo prref-fail-inspect "$prref_branch" yes)"
+run_fails_contains "pr_closing_ref_unknown_kind_inspect_fails_closed" \
+  "could not determine whether closing-keyword reference #2102" \
+  env GH_MERGED_HEAD="$prref_branch" GH_MERGED_PR=2101 GH_PR_TITLE="fix(#2100): thing" \
+    GH_PR_BODY="No closing keyword in the body." GH_PR_COMMITS_TEXT="$prref_commits" \
+    GH_ISSUE_KIND_FAIL_REFS="2102" PATH="$stub_bin:$PATH" \
+    "$HELPER" --inspect-targets --repo-root "$prref_fail_inspect_repo" --cleanup-repo-root "$prref_fail_inspect_repo" \
+      --base develop --pr 2101 "$prref_branch"
+
+# #2021: Linear is unchanged — its duties use native identifiers, so closing
+# refs are not looked up as GitHub issues/pull requests at all.
+prref_linear_branch="fix/lh-97-linear-pr-ref"
+prref_linear_repo="$(make_repo prref-linear "$prref_linear_branch" yes)"
+cat >"$prref_linear_repo/.ai-dev-workflow.yaml" <<'PRREF_LINEAR_CONFIG'
+issue_tracker:
+  provider: linear
+PRREF_LINEAR_CONFIG
+prref_linear_log="$TMP_ROOT/prref-linear-kind.log"
+set +e
+prref_linear_output="$(
+  GH_MERGED_HEAD="$prref_linear_branch" \
+  GH_MERGED_PR=2103 \
+  GH_PR_TITLE="fix: linear thing" \
+  GH_PR_BODY="Closes #326" \
+  GH_ISSUE_KIND_FAIL_REFS="326" \
+  GH_ISSUE_KIND_LOG="$prref_linear_log" \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --inspect-targets --repo-root "$prref_linear_repo" --cleanup-repo-root "$prref_linear_repo" \
+    --base develop --pr 2103 "$prref_linear_branch" 2>/dev/null
+)"
+prref_linear_status=$?
+set -e
+run_test "pr_closing_ref_linear_inspect_succeeds" "0" "$prref_linear_status"
+run_test "pr_closing_ref_linear_projection_unchanged" "lh-97:linear" \
+  "$(printf '%s' "$prref_linear_output" | jq -r '[.issues[] | "\(.id):\(.provider)"] | join(",")' 2>/dev/null || true)"
+run_test "pr_closing_ref_linear_no_kind_lookup" "" "$(cat "$prref_linear_log" 2>/dev/null || true)"
+
+# #2021 review: a PR whose closing refs override an ambiguous team-prefixed
+# slug (fix/http-500) must keep overriding it when every ref turns out to be
+# a pull request. "Had closing refs, none of them issues" is not "had no
+# closing refs", so it must not authorize the slug-derived #500 fallback —
+# live or in the merge-budget projection. (no_closing_reference_falls_back_to_slug_issue
+# above still pins the genuine no-refs fallback.)
+prref_slug_branch="fix/http-500-retry-thing"
+prref_slug_repo="$(make_repo prref-slug "$prref_slug_branch" yes)"
+prref_slug_output="$(
+  GH_MERGED_HEAD="$prref_slug_branch" \
+  GH_MERGED_PR=2104 \
+  GH_PR_TITLE="fix: retry thing" \
+  GH_PR_BODY="Follows the approach of the earlier change. Closes #326" \
+  GH_PULL_REQUEST_REFS="326" \
+  GH_ISSUE_STATE=OPEN \
+  WORKFLOW_TARGET_GITHUB_REPO=example/repo \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --repo-root "$prref_slug_repo" --base develop --pr 2104 "$prref_slug_branch" 2>&1
+)"
+run_test "pr_closing_ref_all_prs_no_slug_fallback" "no" \
+  "$(if grep -Eq "Closing issue #(500|326)|Processing issue #(500|326)" <<<"$prref_slug_output"; then printf yes; else printf no; fi)"
+run_contains "pr_closing_ref_all_prs_slug_note" \
+  "PR #2104's closing keyword refs all resolve to pull requests; no issue to close or move on the tracker." \
+  "$prref_slug_output"
+
+prref_slug_inspect_repo="$(make_repo prref-slug-inspect "$prref_slug_branch" yes)"
+prref_slug_inspect_output="$(
+  GH_MERGED_HEAD="$prref_slug_branch" \
+  GH_MERGED_PR=2104 \
+  GH_PR_TITLE="fix: retry thing" \
+  GH_PR_BODY="Follows the approach of the earlier change. Closes #326" \
+  GH_PULL_REQUEST_REFS="326" \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --inspect-targets --repo-root "$prref_slug_inspect_repo" --cleanup-repo-root "$prref_slug_inspect_repo" \
+    --base develop --pr 2104 "$prref_slug_branch" 2>/dev/null
+)"
+run_test "pr_closing_ref_all_prs_inspect_plans_no_slug_issue" "0" \
+  "$(printf '%s' "$prref_slug_inspect_output" | jq -r '.issues | length' 2>/dev/null || printf 'unreadable')"
+
+# Mixed refs on the same ambiguous slug: the real issue still overrides the
+# slug, and only the pull-request ref is skipped.
+prref_slug_mixed_repo="$(make_repo prref-slug-mixed "$prref_slug_branch" yes)"
+prref_slug_mixed_output="$(
+  GH_MERGED_HEAD="$prref_slug_branch" \
+  GH_MERGED_PR=2104 \
+  GH_PR_TITLE="fix: retry thing" \
+  GH_PR_BODY=$'Closes #326\nCloses #2105' \
+  GH_PULL_REQUEST_REFS="326" \
+  GH_ISSUE_STATE=OPEN \
+  WORKFLOW_TARGET_GITHUB_REPO=example/repo \
+  PATH="$stub_bin:$PATH" \
+  "$HELPER" --repo-root "$prref_slug_mixed_repo" --base develop --pr 2104 "$prref_slug_branch" 2>&1
+)"
+run_contains "pr_closing_ref_mixed_slug_closes_real_issue" "Closing issue #2105..." "$prref_slug_mixed_output"
+run_test "pr_closing_ref_mixed_slug_no_fallback_or_pr" "no" \
+  "$(if grep -Eq "Closing issue #(500|326)|Processing issue #(500|326)" <<<"$prref_slug_mixed_output"; then printf yes; else printf no; fi)"
 
 echo ""
 echo "Passed: $PASS_COUNT"

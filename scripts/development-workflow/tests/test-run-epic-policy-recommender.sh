@@ -144,17 +144,17 @@ run_test "recommends_delegated_review" "true" "$(printf '%s\n' "$backlog_output"
 run_test "recommends_merge_when_scope_safe" "true" "$(printf '%s\n' "$backlog_output" | jq -r '.recommendedPolicy.mayMerge')"
 run_test "workflow_scope_recommends_medium" "medium" "$(printf '%s\n' "$backlog_output" | jq -r '.recommendedPolicy.maxRisk')"
 run_test "missing_values_require_confirmation" "true" "$(printf '%s\n' "$backlog_output" | jq -r '.requiresConfirmation')"
-run_test "copy_paste_contains_effective_flags" "yes" "$(printf '%s\n' "$backlog_output" | jq -r '.copyPasteCommand' | grep -Fq -- '--may-start-backlog true --max-risk medium --base develop' && echo yes || echo no)"
+run_test "copy_paste_contains_effective_flags" "yes" "$(printf '%s\n' "$backlog_output" | jq -r '.copyPasteCommand' | grep -F -- '--may-start-backlog true --max-risk medium --base develop' > /dev/null && echo yes || echo no)"
 
 blocked_fixture="$(write_fixture blocked "$(jq '.groups.blocked = [.groups.eligible[0] | .dependencies.state = "blocked"] | .groups.eligible = [] | .items[0].dependencies.state = "blocked"' "$backlog_fixture")")"
 blocked_output="$(recommend_json "$blocked_fixture" "\$run-epic --items 949")"
 run_test "blocked_backlog_recommends_no_start" "false" "$(printf '%s\n' "$blocked_output" | jq -r '.recommendedPolicy.mayStartBacklog')"
-run_test "blocked_backlog_explains_reason" "yes" "$(printf '%s\n' "$blocked_output" | jq -r '.rationale.mayStartBacklog' | grep -q 'blocked or ambiguous' && echo yes || echo no)"
+run_test "blocked_backlog_explains_reason" "yes" "$(printf '%s\n' "$blocked_output" | jq -r '.rationale.mayStartBacklog' | grep 'blocked or ambiguous' > /dev/null && echo yes || echo no)"
 
 ambiguous_fixture="$(write_fixture ambiguous "$(jq '.baseBranch = null | .baseAmbiguous = true | .baseReason = "conflicting integration labels"' "$backlog_fixture")")"
 ambiguous_output="$(recommend_json "$ambiguous_fixture" "\$run-epic --items 949")"
 run_test "ambiguous_base_requires_confirmation" "true" "$(printf '%s\n' "$ambiguous_output" | jq -r '.requiresConfirmation')"
-run_test "ambiguous_base_omits_copy_paste_base" "yes" "$(printf '%s\n' "$ambiguous_output" | jq -r '.copyPasteCommand' | grep -Fq -- '--base' && echo no || echo yes)"
+run_test "ambiguous_base_omits_copy_paste_base" "yes" "$(printf '%s\n' "$ambiguous_output" | jq -r '.copyPasteCommand' | grep -F -- '--base' > /dev/null && echo no || echo yes)"
 
 explicit_output="$("$HELPER" \
   --scope "$backlog_fixture" \
@@ -182,7 +182,7 @@ disabled_output="$("$HELPER" \
 run_test "explicit_delegate_disable_preserved" "false" "$(printf '%s\n' "$disabled_output" | jq -r '.effectivePolicy.delegateReview')"
 run_test "explicit_merge_disable_preserved" "false" "$(printf '%s\n' "$disabled_output" | jq -r '.effectivePolicy.mayMerge')"
 run_test "disabled_sources_recorded" "explicit" "$(printf '%s\n' "$disabled_output" | jq -r '.fieldSources.delegateReview')"
-run_test "disabled_copy_paste_omits_positive_flags" "yes" "$(printf '%s\n' "$disabled_output" | jq -r '.copyPasteCommand' | grep -Eq -- '--delegate-review|--may-merge' && echo no || echo yes)"
+run_test "disabled_copy_paste_omits_positive_flags" "yes" "$(printf '%s\n' "$disabled_output" | jq -r '.copyPasteCommand' | grep -E -- '--delegate-review|--may-merge' > /dev/null && echo no || echo yes)"
 
 assignment_output="$("$HELPER" \
   --scope "$backlog_fixture" \
@@ -254,7 +254,7 @@ run_test "run_items_copy_paste_uses_run_items" "yes" "$(
 items_list_fixture="$(write_fixture items-list "$(jq '.itemInput = "949,950"' "$backlog_fixture")")"
 items_list_output="$("$HELPER" --scope "$items_list_fixture" --original-command "/run-items 949 950" --json)"
 run_test "run_items_copy_paste_space_separates_items" "yes" "$(
-  printf '%s\n' "$items_list_output" | jq -r '.copyPasteCommand' | grep -Fq -- '/run-items 949 950' && echo yes || echo no
+  printf '%s\n' "$items_list_output" | jq -r '.copyPasteCommand' | grep -F -- '/run-items 949 950' > /dev/null && echo yes || echo no
 )"
 
 PATH="$MOCK_BIN:$PATH" "$HELPER" --scope "$backlog_fixture" --original-command "\$run-epic issues 949" --json >/dev/null
@@ -283,8 +283,8 @@ schema_output="$(recommend_json "$schema_fixture" "\$run-epic --items 200")"
 run_test "schema_scope_recommends_plan_checkpoint" "plan:technical" "$(printf '%s\n' "$schema_output" | jq -r '.recommendedPolicy.checkpoints[0] | .stage + ":" + .domain')"
 run_test "schema_checkpoint_pending" "pending" "$(printf '%s\n' "$schema_output" | jq -r '.recommendedPolicy.checkpoints[0].satisfaction_state')"
 run_test "schema_checkpoint_requires_confirmation" "true" "$(printf '%s\n' "$schema_output" | jq -r '.requiresConfirmation')"
-run_test "schema_copy_paste_includes_checkpoint_file" "yes" "$(printf '%s\n' "$schema_output" | jq -r '.copyPasteCommand' | grep -Fq -- '--checkpoints-file checkpoint-policy.json' && echo yes || echo no)"
-run_test "schema_checkpoint_reason_names_title_signal" "yes" "$(printf '%s\n' "$schema_output" | jq -r '.recommendedPolicy.checkpoints[0].reason' | grep -Fq "title phrase 'database migration'" && echo yes || echo no)"
+run_test "schema_copy_paste_includes_checkpoint_file" "yes" "$(printf '%s\n' "$schema_output" | jq -r '.copyPasteCommand' | grep -F -- '--checkpoints-file checkpoint-policy.json' > /dev/null && echo yes || echo no)"
+run_test "schema_checkpoint_reason_names_title_signal" "yes" "$(printf '%s\n' "$schema_output" | jq -r '.recommendedPolicy.checkpoints[0].reason' | grep -F "title phrase 'database migration'" > /dev/null && echo yes || echo no)"
 
 generic_data_body_fixture="$(write_fixture generic-data-body '{
   "scopeSource": "items",
@@ -335,7 +335,7 @@ label_signal_fixture="$(write_fixture label-signal "$(jq '
   | .items[0] = .groups.eligible[0]
 ' "$generic_data_body_fixture")")"
 label_signal_output="$(recommend_json "$label_signal_fixture" "\$run-epic --items 204")"
-run_test "explicit_migration_labels_checkpoint_with_exact_reason" "yes" "$(printf '%s\n' "$label_signal_output" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "plan" and .domain == "technical") | .reason' | grep -Fq "label 'Database Migration'; label 'schema-change'" && echo yes || echo no)"
+run_test "explicit_migration_labels_checkpoint_with_exact_reason" "yes" "$(printf '%s\n' "$label_signal_output" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "plan" and .domain == "technical") | .reason' | grep -F "label 'Database Migration'; label 'schema-change'" > /dev/null && echo yes || echo no)"
 
 action_title_fixture="$(write_fixture action-title "$(jq '
   .groups.eligible[0].number = 205
@@ -345,7 +345,7 @@ action_title_fixture="$(write_fixture action-title "$(jq '
   | .items[0] = .groups.eligible[0]
 ' "$generic_data_body_fixture")")"
 action_title_output="$(recommend_json "$action_title_fixture" "\$run-epic --items 205")"
-run_test "action_oriented_schema_title_checkpoints" "yes" "$(printf '%s\n' "$action_title_output" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "plan" and .domain == "technical") | .reason' | grep -Fq "title phrase 'Add customer schema column'" && echo yes || echo no)"
+run_test "action_oriented_schema_title_checkpoints" "yes" "$(printf '%s\n' "$action_title_output" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "plan" and .domain == "technical") | .reason' | grep -F "title phrase 'Add customer schema column'" > /dev/null && echo yes || echo no)"
 
 false_signal_title_fixture="$(write_fixture false-signal-title "$(jq '
   .groups.eligible[0].number = 206
@@ -363,7 +363,7 @@ migration_title_fixture="$(write_fixture migration-title "$(jq '
   | .items[0] = .groups.eligible[0]
 ' "$generic_data_body_fixture")")"
 migration_title_output="$(recommend_json "$migration_title_fixture" "\$run-epic --items 207")"
-run_test "migration_title_phrases_checkpoint" "yes" "$(printf '%s\n' "$migration_title_output" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "plan" and .domain == "technical") | .reason' | grep -Fq "title phrase 'database migration'" && echo yes || echo no)"
+run_test "migration_title_phrases_checkpoint" "yes" "$(printf '%s\n' "$migration_title_output" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "plan" and .domain == "technical") | .reason' | grep -F "title phrase 'database migration'" > /dev/null && echo yes || echo no)"
 
 body_phrase_fixture="$(write_fixture body-phrase "$(jq '
   .groups.eligible[0].number = 208
@@ -372,7 +372,7 @@ body_phrase_fixture="$(write_fixture body-phrase "$(jq '
   | .items[0] = .groups.eligible[0]
 ' "$generic_data_body_fixture")")"
 body_phrase_output="$(recommend_json "$body_phrase_fixture" "\$run-epic --items 208")"
-run_test "migration_body_phrases_checkpoint_with_exact_reason" "yes" "$(printf '%s\n' "$body_phrase_output" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "plan" and .domain == "technical") | .reason' | grep -Fq "body phrase 'CREATE TABLE'; body phrase 'ALTER TABLE'; body phrase 'new column'; body phrase 'database migration'" && echo yes || echo no)"
+run_test "migration_body_phrases_checkpoint_with_exact_reason" "yes" "$(printf '%s\n' "$body_phrase_output" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "plan" and .domain == "technical") | .reason' | grep -F "body phrase 'CREATE TABLE'; body phrase 'ALTER TABLE'; body phrase 'new column'; body phrase 'database migration'" > /dev/null && echo yes || echo no)"
 
 lookalike_migration_fixture="$(write_fixture lookalike-migration "$(jq '
   .groups.eligible[0].number = 209
@@ -513,7 +513,7 @@ run_test "secret_word_still_checkpoints" "1" "$(security_case_checkpoint_count "
 
 credential_fixture="$(security_case_fixture credential-tp 327 "Store credential in vault" "The credential should be stored in a secrets vault.")"
 run_test "credential_word_still_checkpoints" "1" "$(security_case_checkpoint_count "$credential_fixture" 327)"
-run_test "security_checkpoint_reason_names_matched_term_and_line" "yes" "$(security_case_checkpoint_reason "$credential_fixture" 327 | grep -Fq "keyword 'credential' in line: \"The credential should be stored in a secrets vault.\"" && echo yes || echo no)"
+run_test "security_checkpoint_reason_names_matched_term_and_line" "yes" "$(security_case_checkpoint_reason "$credential_fixture" 327 | grep -F "keyword 'credential' in line: \"The credential should be stored in a secrets vault.\"" > /dev/null && echo yes || echo no)"
 
 # "un-" negated auth terms are real security vocabulary ("unauthorized access",
 # "unauthenticated request") that the pre-fix bare-substring regex also matched
@@ -566,6 +566,98 @@ ambiguous_fixture_word="$(write_fixture ambiguous-word "$(jq '
 ' "$complete_criteria_fixture")")"
 ambiguous_output_word="$(recommend_json "$ambiguous_fixture_word" "\$run-epic --items 401")"
 run_test "ambiguous_word_still_recommends_product_checkpoint" "issue signals unresolved product requirements or acceptance-criteria ambiguity" "$(printf '%s\n' "$ambiguous_output_word" | jq -r '.recommendedPolicy.checkpoints[] | select(.stage == "spec" and .domain == "product") | .reason')"
+
+# Issue #2136: identifiers and code are not requirement wording. The #2116 text
+# quotes the reason literal 'ambiguous' in its title and cites
+# `pr_agent_ambiguous_review` in its body; neither may raise the spec/product
+# checkpoint, while real ambiguous wording still does.
+product_checkpoint_count() {
+  jq -r '[.recommendedPolicy.checkpoints[]? | select(.stage == "spec" and .domain == "product")] | length'
+}
+issue_2116_title="pr-review-loop: a human override of local-ai-reviewer can never close the loop, because PR-Agent verification then escalates as 'ambiguous'"
+issue_2116_body='## Problem\nThe loop ends with `RESULT=escalate`, `REASON=pr_agent_ambiguous_review`. Do not use `pr_agent_ambiguous_review`, which says PR-Agent output was unparseable.\n\n## Acceptance\n- [ ] With a valid override marker, the loop reaches the ready phase.\n- [ ] An override for an older head has no effect.\n'
+issue_2116_fixture="$(write_fixture issue-2116 "$(jq --arg t "$issue_2116_title" --arg b "$(printf '%b' "$issue_2116_body")" '
+  .groups.eligible[0].title = $t | .groups.eligible[0].body = $b
+  | .items[0].title = $t | .items[0].body = $b
+' "$complete_criteria_fixture")")"
+issue_2116_output="$(recommend_json "$issue_2116_fixture" "\$run-item 401")"
+run_test "issue_2116_text_does_not_recommend_product_checkpoint" "0" "$(printf '%s\n' "$issue_2116_output" | product_checkpoint_count)"
+
+for identifier_case in \
+  'backtick|## Problem\nThe code `ambiguous` is reported.\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'snake_case|## Problem\nThe reason pr_agent_ambiguous_review is reported.\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'fenced|## Problem\nSample output:\n```\nREASON ambiguous\nunclear\n```\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'tilde-fenced|## Problem\nSample output:\n~~~\nREASON ambiguous\nunclear\n~~~\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'mixed-fence|## Problem\nSample:\n```\nline\n~~~\nREASON ambiguous\n```\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'two-distinct-fences|## Problem\nFirst sample:\n~~~\nREASON ambiguous\n~~~\nBetween the blocks.\n```\nunclear ambiguous\n```\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'unclosed-fence|## Problem\nSee the report.\n\n## Acceptance Criteria\n- The report labels each proposed item.\n\n## Notes\n```\nREASON ambiguous\nunclear\n' \
+  'longer-fence|## Problem\nSample:\n````\n```\nREASON ambiguous\n```\nunclear ambiguous\n````\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'indented-fence|## Problem\nSample output:\n  ```\nREASON ambiguous\nunclear\n  ```\nThree spaces:\n   ~~~\nunclear ambiguous\n   ~~~\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'double-backtick-span|## Problem\nThe code ``ambiguous`` is reported.\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'mixed-run-span|## Problem\nThe code ``a ` ambiguous`` and ```b `` ambiguous``` are reported.\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'multiline-span|## Problem\nThe code `first line\nambiguous second line` is reported.\n\n## Acceptance Criteria\n- The report labels each proposed item.\n' \
+  'quoted|## Problem\nThe verdict is labelled "ambiguous" by the loop.\n\n## Acceptance Criteria\n- The report labels each proposed item.\n'; do
+  identifier_name="${identifier_case%%|*}"
+  identifier_body="$(printf '%b' "${identifier_case#*|}")"
+  identifier_fixture="$(write_fixture "identifier-$identifier_name" "$(jq --arg b "$identifier_body" '
+    .groups.eligible[0].body = $b | .items[0].body = $b
+  ' "$complete_criteria_fixture")")"
+  identifier_output="$(recommend_json "$identifier_fixture" "\$run-item 401")"
+  run_test "ambiguous_inside_${identifier_name}_does_not_recommend_product_checkpoint" "0" "$(printf '%s\n' "$identifier_output" | product_checkpoint_count)"
+done
+
+# Real ambiguity in criteria wording, next to an identifier, still checkpoints.
+ambiguous_criteria_fixture="$(write_fixture ambiguous-criteria "$(jq '
+  .groups.eligible[0].body = "## Problem\nThe reason `pr_agent_ambiguous_review` is reported.\n\n## Acceptance Criteria\n- The expected behavior is ambiguous and unclear.\n"
+  | .items[0].body = .groups.eligible[0].body
+' "$complete_criteria_fixture")")"
+ambiguous_criteria_output="$(recommend_json "$ambiguous_criteria_fixture" "\$run-item 401")"
+run_test "ambiguous_criteria_wording_still_recommends_product_checkpoint" "1" "$(printf '%s\n' "$ambiguous_criteria_output" | product_checkpoint_count)"
+
+# An inline mention of a triple backtick does not open a fence, so real
+# ambiguity in the criteria that follows it is still detected.
+inline_fence_fixture="$(write_fixture inline-fence-mention "$(jq '
+  .groups.eligible[0].body = "## Problem\nThe parser treats ``` as a fence marker.\n\n## Acceptance Criteria\n- The behavior is ambiguous and unclear.\n"
+  | .items[0].body = .groups.eligible[0].body
+' "$complete_criteria_fixture")")"
+inline_fence_output="$(recommend_json "$inline_fence_fixture" "\$run-item 401")"
+run_test "inline_triple_backtick_mention_does_not_hide_real_ambiguity" "1" "$(printf '%s\n' "$inline_fence_output" | product_checkpoint_count)"
+
+# A stray backtick in the title must not pair with one in the body and hide the
+# real ambiguity wording between them.
+cross_field_fixture="$(write_fixture cross-field-backtick "$(jq '
+  .groups.eligible[0].title = "Handle the `odd title" | .items[0].title = "Handle the `odd title"
+  | .groups.eligible[0].body = "## Problem\nThe expected behavior is ambiguous and unclear, see `code` here.\n\n## Acceptance Criteria\n- The report labels each proposed item.\n"
+  | .items[0].body = .groups.eligible[0].body
+' "$complete_criteria_fixture")")"
+cross_field_output="$(recommend_json "$cross_field_fixture" "\$run-item 401")"
+run_test "stray_title_backtick_does_not_hide_body_ambiguity" "1" "$(printf '%s\n' "$cross_field_output" | product_checkpoint_count)"
+
+# Quoted words inside Acceptance Criteria are requirement wording, not codes.
+quoted_criteria_fixture="$(write_fixture quoted-criteria "$(jq '
+  .groups.eligible[0].body = "## Problem\nThe reason is reported.\n\n## Acceptance Criteria\n- The expected behavior is \"ambiguous\".\n"
+  | .items[0].body = .groups.eligible[0].body
+' "$complete_criteria_fixture")")"
+quoted_criteria_output="$(recommend_json "$quoted_criteria_fixture" "\$run-item 401")"
+run_test "quoted_ambiguous_in_acceptance_criteria_still_recommends_product_checkpoint" "1" "$(printf '%s\n' "$quoted_criteria_output" | product_checkpoint_count)"
+
+# A heading inside a fenced example must not end the criteria section early and
+# leak the example text (fences are stripped before section extraction).
+fenced_criteria_fixture="$(write_fixture fenced-criteria "$(jq '
+  .groups.eligible[0].body = "## Acceptance Criteria\n- The report labels each proposed item.\n```\nREASON ambiguous\n## Example\n```\n- The report names held items.\n"
+  | .items[0].body = .groups.eligible[0].body
+' "$complete_criteria_fixture")")"
+fenced_criteria_output="$(recommend_json "$fenced_criteria_fixture" "\$run-item 401")"
+run_test "fenced_heading_inside_acceptance_criteria_does_not_leak_example_text" "0" "$(printf '%s\n' "$fenced_criteria_output" | product_checkpoint_count)"
+
+# Text after the Acceptance Criteria section is "outside criteria": quoted
+# literals there are still stripped, and criteria text is counted once.
+after_criteria_fixture="$(write_fixture after-criteria "$(jq '
+  .groups.eligible[0].body = "## Acceptance Criteria\n- The report labels each proposed item.\n\n## Notes\nThe verdict is labelled \"ambiguous\" by the loop.\n"
+  | .items[0].body = .groups.eligible[0].body
+' "$complete_criteria_fixture")")"
+after_criteria_output="$(recommend_json "$after_criteria_fixture" "\$run-item 401")"
+run_test "quoted_ambiguous_after_acceptance_criteria_section_does_not_recommend_product_checkpoint" "0" "$(printf '%s\n' "$after_criteria_output" | product_checkpoint_count)"
 
 case_variant_fixture="$(write_fixture case-variant "$(jq '.groups.eligible[0].body = "## ACCEPTANCE CRITERIA\n- The heading case is normalized.\n" | .items[0].body = .groups.eligible[0].body' "$complete_criteria_fixture")")"
 case_variant_output="$(recommend_json "$case_variant_fixture" "\$run-epic --items 401")"
@@ -668,6 +760,74 @@ blocked_schema_output="$(recommend_json "$blocked_schema_fixture" "\$run-epic --
 run_test "blocked_item_skips_checkpoint_recommendation" "0" "$(printf '%s\n' "$blocked_schema_output" | jq -r '.recommendedPolicy.checkpoints | length')"
 
 echo ""
+# Re-run generated options through the production recommender parser. The scope
+# is synthetic; replace only the command prefix and documented file placeholders.
+# Each run has an isolated temporary directory and no external writes.
+python3 - "$HELPER" "$schema_fixture" "$TMP_ROOT" <<'PY_ROUNDTRIP'
+import itertools
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+helper, fixture, scratch = sys.argv[1:]
+scope = json.loads(Path(fixture).read_text())
+scope.update(scopeSource="item", itemInput="200")
+scope_path = Path(scratch) / "round trip scope.json"
+scope_path.write_text(json.dumps(scope))
+
+
+def recommend(options):
+    result = subprocess.run(
+        [helper, "--scope", str(scope_path), "--original-command",
+         "/run-item 200", *options, "--json"],
+        check=True, capture_output=True, text=True,
+    )
+    return json.loads(result.stdout)
+
+
+for review, merge, checkpoints in itertools.product((False, True), repeat=3):
+    options = [
+        "--delegate-review" if review else "--no-delegate-review",
+        "--may-merge" if merge else "--no-may-merge",
+        "--may-start-backlog", "false", "--max-risk", "medium",
+        "--base", "develop",
+    ]
+    if not checkpoints:
+        scope["items"][0].update(title="Narrow text fix", body="", labels=[])
+        scope["groups"]["eligible"] = scope["items"]
+    else:
+        scope = json.loads(Path(fixture).read_text())
+        scope.update(scopeSource="item", itemInput="200")
+    scope_path.write_text(json.dumps(scope))
+    original = recommend(options)
+    checkpoint_path = Path(scratch) / "round trip checkpoints.json"
+    checkpoint_path.write_text(json.dumps(original["checkpointPolicyExport"]))
+    for field in ("copyPasteCommand", "copyPasteCheckpointCommand"):
+        command = original[field]
+        if command is None:
+            assert not checkpoints, (field, original)
+            continue
+        argv = shlex.split(command)
+        if field == "copyPasteCommand":
+            assert argv[:2] == ["/run-item", "200"], argv
+            argv = argv[2:]
+        else:
+            assert argv[1:5] == ["--scope", "<resolver-json>",
+                                 "--original-command", "/run-item 200"], argv
+            argv = argv[5:]
+        argv = [str(checkpoint_path) if arg == "checkpoint-policy.json" else arg
+                for arg in argv]
+        for flag in (options[0], options[1]):
+            assert flag in argv, (field, flag, argv)
+        replay = recommend(argv)
+        assert replay["effectivePolicy"] == original["effectivePolicy"], (
+            field, original["effectivePolicy"], replay["effectivePolicy"]
+        )
+        print(f"PASS: policy_round_trip {field} review={review} merge={merge} checkpoints={checkpoints}")
+PY_ROUNDTRIP
+
 echo "=== Summary ==="
 echo "Passed: $PASS_COUNT"
 echo "Failed: $FAIL_COUNT"

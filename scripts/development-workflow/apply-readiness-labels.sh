@@ -16,19 +16,13 @@
 # "reviewer clean". The same applies to a `neutral` check run that accompanies a
 # Bugbot usage/spend-limit notice: the reviewer never actually reviewed.
 #
-# The reviewer leg applies to implementation branches only (`feature/*`,
-# `fix/*`, `refactor/*`, `backport/hotfix/*`) — the same boundary Protocol 91
-# draws for `IS_IMPLEMENTATION_PR` and for its Step 7b label derivation table.
-# Ready-phase reviewers are not dispatched on `spec/*`,
-# `implementation-plan/*`, graduation (`develop-<slug>`), `release/*`, or
-# `hotfix/*` PRs, so no check run can exist for them; gating on one would
-# refuse every doc-stage, release, and hotfix PR. `hotfix/*` is exempt the
-# same way `release/*` is because pr-review-loop.sh's `_check_release_pr_guard`
-# skips the reviewer loop for `release/*` AND `hotfix/*` head branches — no
-# reviewer check is ever dispatched on a hotfix, so requiring one would
-# permanently refuse both readiness labels `reviewer-check-absent`. Hotfix PRs
-# still get what release PRs get: the CI leg applies unchanged (PR #1818
-# finding 1, round 7). The CI leg still applies on those branches.
+# The reviewer leg applies to implementation branches as classified by
+# workflow_branch_is_implementation() (workflow-lib.sh, from branch_prefix()):
+# feature/* (and its feat/* alias), fix/*, refactor/*, hotfix/* and backport/*
+# (including backport/hotfix/*). A bare `backport/` is not an implementation
+# branch. Hotfixes and backports carry production code and require the same
+# reviewer evidence as fixes. Documentation, graduation and release branches
+# skip the reviewer leg; the CI leg still applies.
 #
 # `ready-for-regression` blocks on failing non-reviewer checks but permits
 # pending ones: that label is what *starts* the configured regression workflow,
@@ -49,15 +43,522 @@
 # rule as `run_bugbot_review()` (pr-review-loop.sh ~3838).
 set -euo pipefail
 
+# Pure stdin classifier shared with pr-review-loop.sh (#1946). Keeping this
+# entry before workflow setup lets both callers use one verdict contract without
+# loading another command runner or performing any GitHub operation.
+classify_pr_agent_review() {
+  python3 -c '
+import json
+import re
+import runpy
+import sys
+from html import unescape
+from html.parser import HTMLParser
+
+body = sys.stdin.read()
+runtime = runpy.run_path(sys.argv[2])
+mask_review_code = runtime["mask_review_code"]
+blockers = {"critical", "must fix", "breaking change", "security concern",
+            "api change", "backward compatibility"}
+# Verdict-bearing values are closed sets. Descriptive requirement bullets are
+# evidence under these known headings, never additional status values.
+negative_values = {"no", "none", "false", "n/a", "not applicable"}
+security_negatives = negative_values | {"no security concerns identified", "no security concerns detected"}
+security_findings = blockers | {"yes", "true", "unsafe input execution"}
+focus_negatives = {"no major issues detected", "no issues detected", "no issues found", "none"}
+focus_advisories = {"possible issue", "edge case", "code quality", "best practice",
+                    "performance", "readability", "maintainability"}
+compliance_values = {"fully compliant", "partially compliant",
+                     "not compliant", "pr code verified"}
+analysis_headings = {"Compliant requirements", "Non-compliant requirements",
+                     "Requires further human verification"}
+
+verification_heading = r"^[ \t]*(?:(?:#{1,6}|[-*]|[0-9]+[.)])\s+)?(?:[^\w\s]*\s*)?(?:(?:Review status|Review metadata)\s*[—:-]\s*)?(?:Human\s+verification|Verification\s+status|Verification)\b"
+
+def value_verdict(value, negatives, findings):
+    value = " ".join(value.split()).lower().rstrip(".")
+    if value in negatives:
+        return "clean"
+    if value in findings:
+        return "needs_fixes"
+    return "escalate"
+
+class ReviewStructure(HTMLParser):
+    void_tags = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                 "link", "meta", "param", "source", "track", "wbr"}
+    start_syntax = re.compile(r"<[A-Za-z][A-Za-z0-9:-]*(?:\s+[^\s/=>\"\x27<\x00-\x1f]+(?:\s*=\s*(?:\"[^\"]*\"|\x27[^\x27]*\x27|[^\s\"\x27=<>`]+))?)*\s*/?>")
+
+    def __init__(self, source):
+        super().__init__()
+        self.stack = []
+        self.source = source
+        self.line_offsets = [0] + [match.end() for match in re.finditer(r"\n", source)]
+        self.valid = True
+
+    def handle_starttag(self, tag, attrs):
+        # HTMLParser is tolerant of malformed attributes; the verdict is not.
+        if not self.start_syntax.fullmatch(self.get_starttag_text()):
+            self.valid = False
+        names = [name for name, _ in attrs]
+        if len(names) != len(set(names)):
+            self.valid = False
+        if tag not in self.void_tags:
+            if tag == "table" and tag in self.stack:
+                self.valid = False  # Unknown nested-table rendering.
+            self.stack.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag not in self.void_tags:
+            self.valid = False  # A non-void HTML heading cannot self-close.
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        line, column = self.getpos()
+        offset = self.line_offsets[line - 1] + column
+        if not re.match(r"</" + re.escape(tag) + r"\s*>", self.source[offset:], re.I):
+            self.valid = False
+        if tag in self.void_tags or not self.stack or self.stack.pop() != tag:
+            self.valid = False
+
+
+    def unknown_decl(self, data):
+        self.valid = False  # Unsupported marked declarations are not evidence.
+
+    def source_tail(self):
+        line, column = self.getpos()
+        return self.source[self.line_offsets[line - 1] + column:]
+
+    def handle_comment(self, data):
+        if not self.source_tail().startswith("<!--"):
+            self.valid = False  # Bogus declarations parsed as comments are invalid.
+
+    def handle_data(self, data):
+        # Inspect literal data positions, never quoted attributes or opaque comments.
+        if re.match(r"<\s+/?\s*(?:h[1-6]|strong|b|em|span|p|div|summary|header)\b", self.source_tail(), re.I):
+            self.valid = False
+
+    def handle_decl(self, decl):
+        if self.stack:
+            self.valid = False
+
+    def handle_pi(self, data):
+        if self.stack:
+            self.valid = False
+
+
+def structurally_valid(body):
+    structure = ReviewStructure(body)
+    try:
+        structure.feed(body)
+    except (AssertionError, ValueError):
+        return False
+    return structure.valid and not structure.stack and not structure.rawdata.strip()
+
+
+class FocusLabels(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.labels = []
+        self.current = None
+        self.count = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "strong":
+            self.count += 1
+            self.current = []
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "strong" and self.current is not None:
+            self.labels.append("".join(self.current))
+            self.current = None
+
+
+
+class ReviewText(HTMLParser):
+    """Render status fields once; inline markup does not change their values."""
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"br", "p", "div", "table", "tr", "td", "li", "summary", "details", "h1", "h2", "h3", "h4", "h5", "h6"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        self.handle_starttag(tag, [])
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def independent_ticket_control(text):
+    """Match decoded whitespace in place, preserving rendered label offsets."""
+    text = re.sub(r"[*_]", "", text)
+    return re.match(verification_heading, text, re.I) or re.match(
+        r"^[ \t]*(?:(?:[-*]|[0-9]+[.)])\s+)?[^\w]*"
+        r"(?:Security\s+concerns|Recommended\s+focus\s+areas\s+for\s+review|Key\s+issues\s+to\s+review)\b", text, re.I)
+
+
+def styled_ticket_control(text, html_spans=()):
+    """Refuse control labels overlapping Markdown or allowed inline HTML."""
+    # Map rendered characters back to the raw line so ordinary emphasis after
+    # a prose mention does not turn that mention into a control label.
+    offsets = [index for index, char in enumerate(text) if char not in "*_"]
+    rendered = "".join(text[index] for index in offsets)
+    ticket_requests = list(re.finditer(r"\bRequires\s+further\s+human\s+verification\b", rendered, re.I))
+    for word in re.finditer(r"\b(?:Verification|Human|Review|Security|Recommended|Key)\b", rendered, re.I):
+        control = independent_ticket_control(rendered[word.start():])
+        if not control:
+            continue
+        # Preserve the approved ticket-only request, including inline styling.
+        if any(request.start() <= word.start()
+               and word.start() + control.end() <= request.end()
+               for request in ticket_requests):
+            continue
+        start = offsets[word.start()]
+        end = offsets[word.start() + control.end() - 1] + 1
+        if (re.search(r"[*_]", text[start:end])
+                or (start > 0 and text[start - 1] in "*_")
+                # A boundary within the label is partial label formatting;
+                # an element enclosing descriptive prose is not a new heading.
+                or any(start <= span_start < end or start < span_end <= end
+                       for span_start, span_end in html_spans)):
+            return True
+    return False
+
+
+class TicketBulletText(HTMLParser):
+    """Positive inline grammar for one complete requirement bullet line."""
+    inline_tags = {"em", "strong", "b", "span"}
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.length = 0
+        self.spans = []
+        self.stack = []
+        self.valid = True
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in self.inline_tags or attrs:
+            self.valid = False
+        self.stack.append((tag, self.length))
+
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack[-1][0] != tag:
+            self.valid = False
+            return
+        _, start = self.stack.pop()
+        self.spans.append((start, self.length))
+        label = " ".join("".join(self.parts)[start:].split())
+        # Inline emphasis may format prose, never an independent status label.
+        if independent_ticket_control(label):
+            self.valid = False
+
+    def handle_data(self, data):
+        self.parts.append(data)
+        self.length += len(data)
+
+    def handle_comment(self, data):
+        self.valid = False
+
+    def handle_decl(self, decl):
+        self.valid = False
+
+    def handle_pi(self, data):
+        self.valid = False
+
+
+def valid_ticket_requirements(requirements):
+    """Consume the whole slice: known headers and their complete data lines."""
+    heading = None
+    kind = None
+    seen = set()
+    for source_line in requirements.splitlines():
+        line = source_line.strip()
+        if not line:
+            continue
+        if line in {name + ":" for name in analysis_headings}:
+            if (heading is not None and kind is None) or line in seen:
+                return False
+            heading, kind = line, None
+            seen.add(line)
+            continue
+        if heading is None:
+            return False
+        inline = TicketBulletText()
+        inline.feed(line)
+        rendered = "".join(inline.parts)
+        text = rendered.strip()
+        if not inline.valid or inline.stack or len(text.splitlines()) != 1:
+            return False
+        normalized = " ".join(text.split()).lower().rstrip(".")
+        if normalized in negative_values:
+            if kind is not None:
+                return False
+            kind = "negative"
+            continue
+        bullet = re.fullmatch(r"(?:[-*]|[0-9]+[.)])[ \t]+(\S.*)", text)
+        if bullet is None or kind == "negative":
+            return False
+        content = bullet.group(1)
+        if (not re.sub(r"[\s*#_`-]", "", content)
+                or re.fullmatch(r"[A-Za-z][A-Za-z -]*:", content)):
+            return False  # An empty field heading is not requirement data.
+        # Use the independent gate grammar, including bullet/number prefixes.
+        if independent_ticket_control(text) or styled_ticket_control(rendered, inline.spans):
+            return False
+        if re.fullmatch(r"(?:unknown|tbd|unavailable|undetermined|pending|not assessed)[.!?]?", content, re.I):
+            return False
+        kind = "bullets"
+    return heading is not None and kind is not None
+
+
+def visible_review(body):
+    try:
+        body = mask_review_code(body, preserve_offsets=False)
+    except ValueError:
+        return None
+    # Validate HTML after masking code, before comment removal can join tags.
+    if not structurally_valid(body):
+        return None
+    if body.count("<!--") != body.count("-->"):
+        return None
+    return re.sub(r"<!--[\s\S]*?-->", "", body)
+
+
+def focus_labels(body):
+    try:
+        explicit = runtime["explicit_finding_labels"](body)
+    except ValueError:
+        return [""]
+    # Focus prefixes are presentation; a known hard blocker still counts.
+    focus_name = "Recommended focus areas for review"
+    parts = []
+    end = 0
+    html_headings = r"(?=(<(?P<tag>h[1-6]|strong|b|em|span|p|div|summary)\b[^>]*>(?P<title>[\s\S]*?)</(?P=tag)\s*>))"
+    for heading in re.finditer(html_headings, body, re.I):
+        # A containing review section is not itself a heading: never discard
+        # nested sections or findings while normalizing a presentation prefix.
+        if re.search(r"<(?:h[1-6]|p|div|br|table|tr|td|li|details|summary)\b", heading.group("title"), re.I):
+            continue
+        title_reader = ReviewText()
+        title_reader.feed(heading.group("title"))
+        title = " ".join("".join(title_reader.parts).split())
+        if heading.start() < end or not re.search(re.escape(focus_name) + r"\s*:?$", title, re.I):
+            continue
+        parts.extend([body[end:heading.start()], "<strong>" + focus_name + "</strong>"])
+        end = heading.end(1)
+    body = "".join(parts) + body[end:]
+    # Complete plain/Markdown headings can carry the same prefix.
+    body = re.sub(r"^[ \t]*(?:#{1,6}[ \t]+|\*\*)?[^<>\n]*?" + re.escape(focus_name) + r":?(?:\*\*)?[ \t]*(?:\n|$)", focus_name + "\n", body, flags=re.M | re.I)
+    names = r"Recommended focus areas for review|Key issues to review"
+    headings = list(re.finditer(r"<strong>(?:" + names + r"):?</strong>|^[ \t]*(?:#{1,6}[ \t]+(?:⚡[ \t]*)?)?(?:" + names + r"):?[ \t]*(?:\n|$)", body, re.M))
+    rendered_headings = FocusLabels()
+    rendered_headings.feed(body)
+    html_candidates = sum(bool(re.search(r"(?:" + names + r"):?$", " ".join(label.split()))) for label in rendered_headings.labels)
+    markdown_candidates = len(re.findall(r"^[ \t]*(?:#{1,6}|\*\*)[^\n]*(?:" + names + r")", body, re.M))
+    focus_reader = ReviewText()
+    focus_reader.feed(body)
+    rendered_candidates = len(re.findall(r"^[ \t]*[^\n]*?(?:" + names + r"):?[ \t]*$", "".join(focus_reader.parts), re.M | re.I))
+    if max(html_candidates + markdown_candidates, rendered_candidates) > len(headings) or len(headings) > 1:
+        return [""]  # A valid section cannot hide a later unknown section.
+    if not headings:
+        return None
+    # Structured findings own the complete HTML cell. Markdown headings/rules
+    # inside that cell cannot terminate evidence scanning (#2086).
+    if explicit is not None:
+        try:
+            parsed, _ = runtime["focus_title_nodes"](body)
+        except ValueError:
+            return [""]
+        cells = [node for node in parsed.nodes if node.tag == "td"
+                 and node.open_end <= headings[0].start() < node.close_start]
+        if len(cells) != 1:
+            return [""]
+        # Only marked strong titles carry structured finding metadata. Other
+        # HTML emphasis cannot inherit their advisory verdict (#2086).
+        if any(node.tag in {"b", "em"}
+               and headings[0].end() <= node.start < cells[0].close_start
+               for node in parsed.nodes):
+            return [""]
+        content = body[headings[0].end():cells[0].close_start]
+    else:
+        # Legacy Markdown sections still end at their next section boundary.
+        content = re.split(r"</td>|^[ \t]*#{1,6}[ \t]+\S|^---$", body[headings[0].end():], maxsplit=1, flags=re.M)[0]
+    rendered = FocusLabels()
+    rendered.feed(content)
+    html_labels = rendered.labels
+    markdown_labels = re.findall(r"\*\*([^*\n]*)\*\*", content)
+    if len(html_labels) != rendered.count or content.count("**") != 2 * len(markdown_labels):
+        return [""]  # A complete earlier label must not hide a broken one.
+    if explicit is not None:
+        # Metadata may replace title interpretation, never hide extra evidence.
+        return [""] if markdown_labels else explicit
+    return [" ".join(label.split()) for label in html_labels] + [" ".join(unescape(label).split()) for label in markdown_labels]
+
+
+def classify(body):
+    if not body:
+        return "none"
+    body = visible_review(body)
+    # Sanitization must not create invalid markup from otherwise valid input.
+    if body is None or not structurally_valid(body):
+        return "escalate"
+    ticket_matches = list(re.finditer(r"^[ \t]*\*\*[^*\n]*Ticket compliance analysis[^*\n]*\*\*[ \t]*$|^### [^\n]*Ticket compliance analysis[^\n]*$|<strong>Ticket compliance analysis</strong>", body, re.M))
+    if len(ticket_matches) > 1:
+        return "escalate"
+    ticket = bool(ticket_matches)
+    rendered_headers = FocusLabels()
+    rendered_headers.feed(body)
+    ticket_candidates = len(re.findall(r"^[ \t]*(?:\*\*|#{1,6})[^\n]*Ticket compliance analysis", body, re.M))
+    ticket_candidates += sum("Ticket compliance analysis" in label for label in rendered_headers.labels)
+    if ticket_candidates != len(ticket_matches):
+        return "escalate"  # A malformed heading is not just a prose mention.
+    if ticket:
+        section = body[ticket_matches[0].end():]
+        section = re.split(r"</td>|^### ", section, maxsplit=1, flags=re.M)[0]
+        tickets = re.findall(r"\*\*(?:\[[^\]\n<>]+\]\([^\n<>]*?\)|Untracked ticket) - ([^*\n]+)\*\*([\s\S]*?)(?=\*\*(?:\[|Untracked ticket)|\Z)", section)
+        candidates = re.findall(r"^[ \t]*\*\*(?:\[|Untracked ticket)", section, re.M)
+        first_ticket = re.search(r"\*\*(?:\[|Untracked ticket)", section)
+        if (not tickets or len(tickets) != len(candidates) or first_ticket is None
+                or not re.fullmatch(r"(?:\s|<br\s*/?>)*", section[:first_ticket.start()], re.I)):
+            return "escalate"
+        for level, requirements in tickets:
+            level = level.strip().lower()
+            if level not in compliance_values:
+                return "escalate"
+            if not valid_ticket_requirements(requirements):
+                return "escalate"
+        # Only fully validated ticket commentary is informational (#2064).
+        # Keep the surrounding markup and all outside sections for the existing
+        # independent verification, security and code checks below.
+        start = ticket_matches[0].end()
+        body = body[:start] + re.sub(r"[^\r\n]", " ", section) + body[start + len(section):]
+    rendered_headers = FocusLabels()
+    rendered_headers.feed(body)
+    if (any(re.match(r"Requires further human verification\b", " ".join(label.split()), re.I) for label in rendered_headers.labels) or re.search(r"^[ \t]*(?:#{1,6}[ \t]+|\*\*)?Requires further human verification\b", body, re.M | re.I)):
+        return "escalate"
+    verification_reader = ReviewText()
+    verification_reader.feed(body)
+    # Markdown emphasis is presentation; HTMLParser decodes entities once.
+    def render_emphasis(match):
+        text = match.group(2)
+        if re.match(verification_heading, text, re.I):
+            return "\n" + text + "\n"
+        return text
+    verification_text = re.sub(r"(\*\*|__)([\s\S]*?)\1", render_emphasis, "".join(verification_reader.parts))
+    verification_text = re.sub(r"[*_]", "", verification_text)
+    # Rendered HTML headings carry the same manual request as plain text.
+    # Anchor the known phrase so custom prefixes remain outside this scope.
+    if re.search(r"^[ \t]*Requires\s+further\s+human\s+verification\b", verification_text, re.M | re.I):
+        return "escalate"
+    verification_sections = list(re.finditer(verification_heading + r"\s*:?\s*([^\n]*)(?:\n|$)", verification_text, re.M | re.I))
+    verification_candidates = len(re.findall(verification_heading, verification_text, re.M | re.I))
+    styled_candidates = sum(bool(re.match(verification_heading, re.sub(r"[*_]", "", label), re.I)) for label in rendered_headers.labels)
+    styled_candidates += len(re.findall(r"^[ \t]*(?:#{1,6}|\*\*|__)[^\n]*Verification\s+status\b", body, re.M | re.I))
+    verification_candidates = max(verification_candidates, styled_candidates)
+    if len(verification_sections) != verification_candidates or len(verification_sections) > 1:
+        return "escalate"
+    if verification_sections:
+        verification_value = verification_sections[0].group(1)
+        if value_verdict(verification_value, negative_values | {"not required", "no further human verification required"}, {"yes", "true", "required", "pending"}) != "clean":
+            return "escalate"  # Known requests and unknown statuses both need a human.
+    needs_fixes = False
+    # An explicit security section cannot be overridden by clean compliance.
+    # Normalize only the known unprefixed HTML heading, retaining its body.
+    security_parts = []
+    security_end = 0
+    html_headings = r"(?=(<(?P<tag>h[1-6]|strong|b|em|span|p|div|summary)\b[^>]*>(?P<title>[\s\S]*?)</(?P=tag)\s*>))"
+    for heading in re.finditer(html_headings, body, re.I):
+        title_reader = ReviewText()
+        title_reader.feed(heading.group("title"))
+        title = " ".join("".join(title_reader.parts).split())
+        if heading.start() < security_end or not re.fullmatch(r"Security concerns\s*:?", title, re.I):
+            continue
+        security_parts.extend([body[security_end:heading.start()], "<strong>Security concerns</strong>"])
+        security_end = heading.end(1)
+    security_body = "".join(security_parts) + body[security_end:]
+    security_sections = list(re.finditer(r"(?:<strong>Security concerns</strong>|^#{1,6}[ \t]+(?:🔒[ \t]*)?Security concerns)[ :]*(?:<br>)*([\s\S]*?)(?=</td>|^#{1,6} |<h[1-6]\b|\Z)", security_body, re.M | re.I))
+    security_candidates = sum(bool(re.match(r"Security concerns\b", " ".join(label.split()), re.I)) for label in rendered_headers.labels)
+    security_candidates += len(re.findall(r"^[ \t]*(?:#{1,6}|\*\*)[^\n]*(?<!No )Security concerns", body, re.M | re.I))
+    security_candidates += len(re.findall(r"^[ \t]*Security concerns\b", body, re.M | re.I))
+    # An unreadable/unclosed HTML heading must not disappear from the gate.
+    security_candidates = max(security_candidates, len(re.findall(r"^[ \t]*Security\s+concerns\b", verification_text, re.M | re.I)))
+    if security_candidates != len(security_sections) or len(security_sections) > 1:
+        return "escalate"
+    if security_sections:
+        value = unescape(re.sub(r"<[^>]*>", "", security_sections[0].group(1))).strip()
+        security_verdict = value_verdict(value, security_negatives, security_findings)
+        if security_verdict == "escalate":
+            return "escalate"
+        if security_verdict == "needs_fixes" and "data-pr-agent-finding" in body:
+            return "escalate"
+        needs_fixes = needs_fixes or security_verdict == "needs_fixes"
+    # Both rendered focus headings use the same hard-blocker/advisory labels.
+    labels = focus_labels(body)
+    if labels is not None:
+        labels = [label.lower() for label in labels]
+        if any(not label for label in labels):
+            return "escalate"
+        if not labels:
+            return "escalate"  # An unreadable section cannot establish a fix.
+        focus_verdicts = [value_verdict(label, focus_negatives | focus_advisories, blockers) for label in labels]
+        if "escalate" in focus_verdicts:
+            return "escalate"
+        if "needs_fixes" in focus_verdicts:
+            return "needs_fixes"
+        return "needs_fixes" if needs_fixes else "clean"
+    no_major = re.search(r"<strong>No major issues detected</strong>|^[ \t]*(?:#{1,6}[ \t]+(?:⚡[ \t]*)?)?No major issues detected[.]?[ \t]*$", body, re.M)
+    if needs_fixes:
+        return "needs_fixes"
+    if ticket or no_major:
+        return "clean"
+    return "escalate"
+
+if sys.argv[1] == "labels":
+    visible = visible_review(body)
+    if visible is not None:
+        print("\n".join(focus_labels(visible) or []), end="")
+elif sys.argv[1] == "inspect":
+    verdict = classify(body)
+    print(json.dumps({"verdict": verdict, "verification_only": False}), end="")
+else:
+    print(classify(body), end="")
+' "${1:-verdict}" "$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/pr-agent-runtime.py"
+}
+
+case "${1:-}" in
+  --classify-pr-agent|--pr-agent-focus-labels|--inspect-pr-agent)
+    [ "$#" -eq 1 ] || { echo "Usage: apply-readiness-labels.sh --classify-pr-agent|--pr-agent-focus-labels|--inspect-pr-agent < review.txt" >&2; exit 64; }
+    if [ "$1" = --pr-agent-focus-labels ]; then
+      classify_pr_agent_review labels
+    elif [ "$1" = --inspect-pr-agent ]; then
+      classify_pr_agent_review inspect
+    else
+      classify_pr_agent_review
+    fi
+    exit 0
+    ;;
+esac
+
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 # shellcheck source=scripts/development-workflow/workflow-lib.sh
 source "$SCRIPT_DIR/workflow-lib.sh"
 
+# This entry emits diagnostic reports; shared config/control transport stays raw.
+print_kv() { workflow_diagnostic_kv "$@"; }
+
 usage() {
   cat <<'USAGE'
-Usage: apply-readiness-labels.sh --pr <number> [--repo <owner/repo>] \
+Usage: apply-readiness-labels.sh --classify-pr-agent|--pr-agent-focus-labels|--inspect-pr-agent < review.txt
+       apply-readiness-labels.sh --pr <number> [--repo <owner/repo>] \
   --label <ready-for-human-review|ready-for-regression> \
-  [--branch <branch>] [--dry-run] [--json]
+  [--branch <branch>] [--repo-root <path>] [--dry-run] [--json]
 
 Refuses to apply the label unless every configured ready-phase reviewer check
 run is `completed` for the current head SHA, the reviewer posted no blocking
@@ -94,6 +595,37 @@ unchanged by either):
                               mutates (gh/jq failure, or no --branch on a
                               non-workflow checkout); fix gh/jq or pass --branch
 
+Human check exceptions (#197): a failing non-reviewer check does not refuse
+when a PR conversation comment whose FIRST line is
+  <!-- readiness-check-exception:v1 {"head":"<40-hex head>","checks":["<exact check name>"],"reason":"<why>"} -->
+names it (exact name after trimming) for the CURRENT head, and its author is
+a GitHub User with live admin, maintain or write permission (optional "by"
+must equal the author).
+Every failing check must be covered; a marker for another head, a check it
+does not name, a bot author, an author without that permission, or an
+unreadable comment/permission read leaves ci-failing in place (fail closed;
+a 404 permission read only drops that non-collaborator author).
+Pending checks and reviewer checks are never excepted. The exception is
+re-read in the final pre-apply revalidation. Whenever failing checks were
+evaluated, the verdict adds CHECK_EXCEPTION_STATUS=<covered|partial|none|
+unreadable>, EXCEPTED_CHECK_COUNT, EXCEPTED_CHECKS and CHECK_EXCEPTIONS_JSON
+(who, head, checks, reason, comment) — with --json: checkExceptionStatus,
+exceptedCheckCount, checkExceptions. Agents never post this marker.
+
+Human reviewer waiver (#193): a codex-github reviewer that never ran for the
+head (reviewer-check-absent) does not refuse when a PR conversation comment
+whose FIRST line is
+  <!-- reviewer-waiver:v1 {"platform":"codex-github","head":"<40-hex head>","reason":"<why>"} -->
+is for the CURRENT head and its author is a GitHub User with live admin,
+maintain or write permission (optional "by" must equal the author). A blocking
+verdict, an unavailability notice, another head or platform, a bot author, an
+author without that permission, or an unreadable comment/permission read keeps
+the refusal (fail closed; a 404 permission read only drops that author). The
+waiver is re-read in the pre-apply revalidation. The verdict then reports
+REVIEWER_REPORT=codex-github:waived plus REVIEWER_WAIVER_PLATFORM and
+REVIEWER_WAIVER_JSON (who, head, reason, comment) — with --json:
+reviewerWaiverPlatform, reviewerWaiver. Agents never post this marker.
+
 Prints RESULT=<labeled|would-label|refused|escalate> and REASON=<slug>.
 Exit codes: 0 labeled, 1 refused, 2 escalate (state could not be read).
 Refusal reasons: reviewer-check-absent, reviewer-check-not-completed,
@@ -113,9 +645,8 @@ platforms from the base configuration, so head-only additions are never
 required, but a head cannot waive a base-configured reviewer. The base policy
 is resolved with local review overrides applied (the same effective policy
 the loop dispatches); an absent .ai-dev-workflow.local.yaml falls back to the
-shared policy. hotfix/* branches are exempt from the reviewer leg exactly as
-release/* branches are — the reviewer loop is never dispatched on them — but
-the CI leg still applies.
+shared policy. hotfix/* branches require reviewer evidence like fix/*;
+release/* branches skip the reviewer leg but still require CI.
 USAGE
 }
 
@@ -125,37 +656,44 @@ label=""
 json_output="false"
 branch_name=""
 dry_run="false"
+repo_root=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --pr)
-      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { printf 'ERROR: missing value for --pr\n' >&2; exit 2; }
-      [ -z "$pr_number" ] || { printf 'ERROR: repeated option: --pr\n' >&2; exit 2; }
+      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { workflow_diagnostic_printf 'ERROR: missing value for --pr\n' >&2; exit 2; }
+      [ -z "$pr_number" ] || { workflow_diagnostic_printf 'ERROR: repeated option: --pr\n' >&2; exit 2; }
       pr_number="$2"
       shift 2
       ;;
     --repo)
-      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { printf 'ERROR: missing value for --repo\n' >&2; exit 2; }
-      [ -z "$repo" ] || { printf 'ERROR: repeated option: --repo\n' >&2; exit 2; }
+      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { workflow_diagnostic_printf 'ERROR: missing value for --repo\n' >&2; exit 2; }
+      [ -z "$repo" ] || { workflow_diagnostic_printf 'ERROR: repeated option: --repo\n' >&2; exit 2; }
       repo="$2"
       shift 2
       ;;
+    --repo-root)
+      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { workflow_diagnostic_printf 'ERROR: missing value for --repo-root\n' >&2; exit 2; }
+      [ -z "$repo_root" ] || { workflow_diagnostic_printf 'ERROR: repeated option: --repo-root\n' >&2; exit 2; }
+      repo_root="$2"
+      shift 2
+      ;;
     --label)
-      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { printf 'ERROR: missing value for --label\n' >&2; exit 2; }
-      [ -z "$label" ] || { printf 'ERROR: repeated option: --label\n' >&2; exit 2; }
+      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { workflow_diagnostic_printf 'ERROR: missing value for --label\n' >&2; exit 2; }
+      [ -z "$label" ] || { workflow_diagnostic_printf 'ERROR: repeated option: --label\n' >&2; exit 2; }
       label="$2"
       shift 2
       ;;
     --branch)
-      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { printf 'ERROR: missing value for --branch\n' >&2; exit 2; }
-      [ -z "$branch_name" ] || { printf 'ERROR: repeated option: --branch\n' >&2; exit 2; }
+      [ "$#" -ge 2 ] && [ -n "${2:-}" ] || { workflow_diagnostic_printf 'ERROR: missing value for --branch\n' >&2; exit 2; }
+      [ -z "$branch_name" ] || { workflow_diagnostic_printf 'ERROR: repeated option: --branch\n' >&2; exit 2; }
       branch_name="$2"
       shift 2
       ;;
     --dry-run) dry_run="true"; shift ;;
     --json) json_output="true"; shift ;;
     --help|-h) usage; exit 0 ;;
-    *) printf 'ERROR: unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    *) workflow_diagnostic_printf 'ERROR: unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
@@ -165,14 +703,20 @@ if [ -z "$pr_number" ] || [ -z "$label" ]; then
 fi
 case "$label" in
   ready-for-human-review|ready-for-regression) ;;
-  *) printf 'ERROR: --label must be ready-for-human-review or ready-for-regression\n' >&2; exit 2 ;;
+  *) workflow_diagnostic_printf 'ERROR: --label must be ready-for-human-review or ready-for-regression\n' >&2; exit 2 ;;
 esac
 case "$pr_number" in
-  ''|*[!0-9]*) printf 'ERROR: --pr must be a number\n' >&2; exit 2 ;;
+  ''|*[!0-9]*) workflow_diagnostic_printf 'ERROR: --pr must be a number\n' >&2; exit 2 ;;
 esac
 
+# Bind explicit checkout authority before any private-source or remote operation.
+# The default remains this tool checkout; children pass their selected root.
+[ -n "$repo_root" ] || repo_root="$(workflow_repo_root 2>/dev/null)"
+workflow_bind_local_config_root "$repo_root" || exit 2
+repo_root="$(workflow_local_config_root)"
+
 require_gh
-cd_workflow_repo_root
+cd -- "$repo_root" 2>/dev/null || { root_status=$?; printf 'configuration: checkout access error\n' >&2; exit "$root_status"; }
 [ -n "$repo" ] || repo="$(repo_slug)"
 
 # Readiness gate verdict.
@@ -188,6 +732,16 @@ failing_count=0
 # (e.g. the ownership guard, which runs before any label-presence capture) —
 # default "0" so an early refusal/escalation never attempts a removal.
 label_initially_present="0"
+# Human check exception state (#197). An empty status means no failing check
+# was evaluated against exceptions; emit_verdict then prints nothing extra.
+check_exception_status=""
+check_exception_json='[]'
+excepted_checks=""
+excepted_count=0
+# Human reviewer waiver state (#193). Empty means no ready-phase reviewer was
+# waived on this run; emit_verdict then prints nothing extra.
+reviewer_waiver_platform=""
+reviewer_waiver_json='null'
 
 # configured_ready_reviewer_platforms — the platforms whose check run gates
 # readiness. Mirrors item-completion-self-check.sh's configured_review_platforms:
@@ -209,8 +763,9 @@ configured_ready_reviewer_platforms() {
 # configuration no longer declares. Fail closed: a fetch/parse failure
 # escalates rather than falling back to the local checkout silently — the
 # reviewer set is the gate, so an unreadable one is an unreadable gate.
-# When called for the BASE sha (loop_dispatched_base=1), the effective policy
-# is resolved the same way pr-review-loop.sh resolves its base snapshot
+# For both head and base, resolve the effective policy with the same explicitly
+# selected local source and precedence that pr-review-loop.sh uses for its base
+# snapshot
 # (WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 on workflow_config_review_platforms,
 # pr-review-loop.sh ~12423-12449): a local `.ai-dev-workflow.local.yaml` that
 # declares `review.on_ready.github` REPLACES the shared list, and the loop
@@ -224,7 +779,7 @@ configured_ready_reviewer_platforms() {
 # loop dispatched.
 pr_head_config_ready_platforms() {
   local repo_arg="$1" sha_arg="$2"
-  local content_b64 config_body head_config_file rc
+  local content_b64 config_body head_config_file rc=0
   content_b64="$(gh api "repos/$repo_arg/contents/.ai-dev-workflow.yaml?ref=$sha_arg" \
       --jq '.content // ""' 2>/dev/null)" || return 1
   [ -n "$content_b64" ] || return 1
@@ -232,12 +787,7 @@ pr_head_config_ready_platforms() {
   [ -n "$config_body" ] || return 1
   head_config_file="$(mktemp)" || return 1
   printf '%s\n' "$config_body" >"$head_config_file"
-  if [ "${loop_dispatched_base:-0}" = "1" ]; then
-    WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_on_ready_github "$head_config_file"
-  else
-    workflow_config_review_on_ready_github "$head_config_file"
-  fi
-  rc=$?
+  WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_on_ready_github "$head_config_file" || rc=$?
   rm -f "$head_config_file"
   return "$rc"
 }
@@ -269,17 +819,25 @@ reviewer_check_name_for_platform() {
 # classifier (no fence guard): a false refusal is recoverable, a false clean
 # is not. Returns 0 when such a notice exists; an unreadable comment surface
 # escalates (fail closed).
+#
+# The optional 4th argument <occupancy_json>
+# bounds the scan to a JSON array of issue-comment database ids GitHub recorded
+# after the current head last became the PR head
+# (codex_current_occupancy_comment_ids). A notice from an earlier head then no
+# longer blocks a waiver for the current head forever. "null" (or no argument)
+# keeps the unbounded scan that the other callers rely on.
 codex_unavailability_notice_present() {
-  local bot_arg="$1" since_arg="$2" clean_arg="${3:-}" comments_json count
+  local bot_arg="$1" since_arg="$2" clean_arg="${3:-}" occ_arg="${4:-null}" comments_json count
   if ! comments_json="$(gh api "repos/$repo/issues/$pr_number/comments" --paginate --slurp 2>/dev/null)"; then
     escalate issue-comment-fetch-failed
   fi
-  if ! count="$(printf '%s\n' "${comments_json:-[]}" | jq -r --arg bot "$bot_arg" --arg plain "${bot_arg%\[bot\]}" --arg since "$since_arg" --arg clean "$clean_arg" '
+  if ! count="$(printf '%s\n' "${comments_json:-[]}" | jq -r --arg bot "$bot_arg" --arg plain "${bot_arg%\[bot\]}" --arg since "$since_arg" --arg clean "$clean_arg" --argjson occ "$occ_arg" '
         [ .[]?[]
           | select(
               (((.user.login // "") == $bot) or ((.user.login // "") == $plain) or ((.user.login // "") == ($bot + "[bot]")))
               and ((.created_at // "") >= $since)
               and (($clean == "") or ((.created_at // "") >= $clean))
+              and (($occ == null) or (((.id // 0) as $cid | $occ | index($cid)) != null))
               and ((.body // "") | contains("Reviewed commit") | not)
               and ((.body // "") | test("usage[[:space:]]+limits?|create[[:space:]]+an[[:space:]]+environment[[:space:]]+for[[:space:]]+this[[:space:]]+repo|create[[:space:]]+a[[:space:]]+codex[[:space:]]+account"; "i"))
             )
@@ -288,6 +846,17 @@ codex_unavailability_notice_present() {
     escalate issue-comment-parse-failed
   fi
   [ "${count:-0}" -gt 0 ]
+}
+
+# waiver_in_current_occupancy <waiver_json>. True only
+# when GitHub recorded a head transition for head_sha (_occupancy_boundary_found
+# is 1, set by the caller's codex_current_occupancy_comment_ids call) and the
+# waiver's comment id is one of the current occupancy's issue-comment ids. Any
+# missing boundary or unreadable waiver json is false (fail closed).
+waiver_in_current_occupancy() {
+  [ "${_occupancy_boundary_found:-0}" = 1 ] || return 1
+  printf '%s\n' "$1" | jq -e --argjson occ "${_occupancy_out:-[]}" '
+    (.comment_id // -1) as $cid | ($occ | index($cid)) != null' >/dev/null 2>&1
 }
 
 # comment_only_reviewer_verdict <platform> <bot_login> — the verdict path for
@@ -330,6 +899,15 @@ codex_unavailability_notice_present() {
 comment_only_reviewer_verdict() {
   local platform_arg="$1" bot_login_arg="$2"
   local reviews_json latest_review
+  # A waiver is decided afresh on every call (main gate and revalidation):
+  # never carry one over from an earlier call for the SAME platform (#193).
+  # A waiver recorded for codex-github is
+  # kept when a later comment-only platform in the same run runs this function,
+  # so the verdict still reports its waiver author, reason and comment.
+  if [ "${reviewer_waiver_platform:-}" = "$platform_arg" ]; then
+    reviewer_waiver_platform=""
+    reviewer_waiver_json='null'
+  fi
   # Round 17 (PRRT_kwDORWAxaM6m260s): the coderabbit-cli / local-ai-reviewer
   # ledger adapter may have ALREADY resolved this platform's verdict before
   # this function was entered (the loop's persisted reviewer_loop_history.v1
@@ -406,6 +984,67 @@ comment_only_reviewer_verdict() {
       reason="blocking-findings"
       blocking_count=1
       refuse "blocking-findings"
+    fi
+    # Human waiver (#193): codex-github never ran for this head (no review,
+    # no clean root verdict; a blocking verdict was refused above). A valid,
+    # head-bound waiver from a human with write access stands in for it. It
+    # is re-read here on every call, including the pre-apply revalidation.
+    # An unavailability notice (usage limit, no environment) is never waived:
+    # the reviewer is currently unavailable, which the waiver does not cover.
+    # Only a notice posted on the CURRENT head's
+    # occupancy counts. An old notice from an earlier head must not block this
+    # head forever. When GitHub recorded no head transition for head_sha the
+    # scan stays unbounded (fail closed).
+    if [ "$platform_arg" = "codex-github" ]; then
+      _occupancy_out="[]"
+      _occupancy_reviews_out="[]"
+      codex_current_occupancy_comment_ids
+      if [ "$_occupancy_boundary_found" = 1 ]; then
+        _waiver_notice_occupancy="$_occupancy_out"
+      else
+        _waiver_notice_occupancy="null"
+      fi
+      if codex_unavailability_notice_present "$bot_login_arg" "" "" "$_waiver_notice_occupancy"; then
+        result="refused"
+        reason="reviewer-unavailable"
+        reviewer_report="${platform_arg}:review"
+        refuse "reviewer-unavailable"
+      fi
+    fi
+    # A waiver is bound to the head SHA AND
+    # to the current head occupancy. After A -> B -> A, a waiver recorded during
+    # A's first occupancy must not become valid again, so its comment must sit in
+    # the server-ordered occupancy set. No recorded head transition fails closed.
+    if [ "$platform_arg" = "codex-github" ] &&
+        reviewer_waiver_json="$(workflow_reviewer_waiver_json "$repo" "$pr_number" "$head_sha" codex-github)"; then
+      if waiver_in_current_occupancy "$reviewer_waiver_json"; then
+        # A waiver covers a reviewer that never ran, not
+        # findings it already left. Count the bot's inline findings, reviews and
+        # unresolved non-outdated threads on this head exactly as every other
+        # evidence path does (persist=1, no time bound), and refuse on any, so a
+        # dismissed review cannot hide an open finding behind a waiver.
+        count_reviewer_blocking_findings "$bot_login_arg" "" "" "$platform_arg" 1
+        if [ "$scan_blocking_count" -gt 0 ]; then
+          reviewer_waiver_json='null'
+          annotate_needs_fixes_best_effort
+          result="refused"
+          reason="blocking-findings"
+          blocking_count="$scan_blocking_count"
+          reviewer_report="${platform_arg}:review"
+          refuse "blocking-findings"
+        fi
+        reviewer_waiver_platform="$platform_arg"
+        reviewer_started_at=""
+        return
+      fi
+      reviewer_waiver_json='null'
+    fi
+    # Clear only this platform's own waiver. A
+    # later comment-only platform refusing here must not erase codex-github's
+    # waiver fields from the same run's verdict.
+    if [ "${reviewer_waiver_platform:-}" = "$platform_arg" ]; then
+      reviewer_waiver_platform=""
+      reviewer_waiver_json='null'
     fi
     result="refused"
     reason="reviewer-check-absent"
@@ -514,8 +1153,9 @@ comment_only_reviewer_verdict() {
 # codex_normalize_whitespace (~line 725), codex_strip_quoted_spans /
 # codex_strip_not_only_idiom / codex_response_is_blocking (~lines 640-685).
 # DO NOT simplify this into a substring test: the classifier's guarantee is
-# that the ENTIRE body, whitespace-normalized, reproduces the approved
-# template exactly — a clean sentence plus injected blocking text
+# that after complete leading HTML metadata comments (#1980), the ENTIRE
+# remaining whitespace-normalized body reproduces the approved template exactly
+# — a clean sentence plus injected blocking text
 # ("Must fix ...") matches the sentence but never the whole-body template,
 # and blocking markers are checked FIRST so a disguised rejection always
 # loses.
@@ -559,13 +1199,25 @@ codex_response_is_blocking() {
   grep -qiE "$CODEX_BLOCKING_PATTERN" <<< "$normalized_body"
 }
 
+# Must stay byte-identical to codex-github-reviewer.sh's
+# CODEX_APPROVED_TEMPLATES (flavor-slot cap 60 since issue #1878; see that
+# script's comment block for the bound derivation). A parity test in
+# test-pr-review-loop.sh fails if the two copies drift.
 CODEX_APPROVED_TEMPLATES=(
-  '^Codex Review: Didn'"'"'t find any major issues\. [^*`[:cntrl:]]{1,40} \*\*Reviewed commit:\*\* `[0-9a-f]{7,40}` <details> <summary>ℹ️ About Codex in GitHub</summary> <br/> \[Your team has set up Codex to review pull requests in this repo\]\(https://chatgpt\.com/codex/cloud/settings/general\)\. Reviews are triggered when you - Open a pull request for review - Mark a draft as ready - Comment "@codex review"\. If Codex has suggestions, it will comment; otherwise it will react with 👍\. Codex can also answer questions or update the PR\. Try commenting "@codex address that feedback"\. </details>$'
+  '^Codex Review: Didn'"'"'t find any major issues\. [^*`[:cntrl:]]{1,60} \*\*Reviewed commit:\*\* `[0-9a-f]{7,40}` <details> <summary>ℹ️ About Codex in GitHub</summary> <br/> \[Your team has set up Codex to review pull requests in this repo\]\(https://chatgpt\.com/codex/cloud/settings/general\)\. Reviews are triggered when you - Open a pull request for review - Mark a draft as ready - Comment "@codex review"\. If Codex has suggestions, it will comment; otherwise it will react with 👍\. Codex can also answer questions or update the PR\. Try commenting "@codex address that feedback"\. </details>$'
 )
 
 codex_response_is_approved() {
   local body="$1" normalized template
   normalized=$(codex_normalize_whitespace "$body")
+  # #1980: receipts and other HTML metadata may precede the verdict. Consume
+  # only complete leading comments, through their FIRST closing delimiter.
+  # Never drop inner/trailing content or any part of the visible verdict/footer.
+  while [[ "$normalized" == '<!--'* ]]; do
+    [[ "$normalized" == *'-->'* ]] || return 1
+    normalized=${normalized#*-->}
+    normalized=${normalized# }
+  done
   for template in "${CODEX_APPROVED_TEMPLATES[@]}"; do
     if grep -qE "$template" <<< "$normalized"; then
       return 0
@@ -655,6 +1307,7 @@ coderabbit_cli_local_ai_ledger_verdict() {
   _adapter_ledger_clean=0
   _adapter_refusal_reason="reviewer-evidence-unreadable"
   _adapter_ledger_started_at=""
+  _adapter_evidence_diff=""
   local summary_record ledger_body ledger_started_at payload verdict outcome verdict_head
   local invoker_login
   # Round 18 (thread PRRT_kwDORWAxaM6m36Wn): the marker strings are public,
@@ -736,7 +1389,9 @@ coderabbit_cli_local_ai_ledger_verdict() {
           | . as $entry
           | ((.platform_results // [])[]
              | select(.platform == $platform)
-             | {outcome: (.result // "unknown"),
+             | {outcome: (.result // "unknown"), raw_reason: (.raw_reason // ""),
+                evidence_snapshot_sha256: (.evidence_snapshot_sha256 // ""),
+                evidence_manifest: (.evidence_manifest // {}),
                 head_sha: (
                   ($entry.reviewed_heads // [])
                   | map(select(.platform == $platform))
@@ -756,13 +1411,52 @@ coderabbit_cli_local_ai_ledger_verdict() {
   verdict_head="$(printf '%s\n' "$verdict" | jq -r '.head_sha // ""' 2>/dev/null)"
   case "$outcome" in
     clean) ;;
-    not_yet_run|unknown) _adapter_refusal_reason="reviewer-check-absent"; return ;;
+    # #1789: no_verdict_yet (a waiting record or a kept expired-wait skip) is
+    # an absent verdict, never a pass.
+    not_yet_run|unknown|no_verdict_yet) _adapter_refusal_reason="reviewer-check-absent"; return ;;
+    # #2116: a local-ai-reviewer skip recorded as a human override passes only
+    # when the ledger names THIS head and the live override marker is still
+    # valid for it now (author still has write access, marker not removed).
+    # The ledger record alone is not trusted; any other skip still refuses.
+    skipped)
+      if [ "$platform_arg" = local-ai-reviewer ] &&
+          [ "$(printf '%s\n' "$verdict" | jq -r '.raw_reason // ""' 2>/dev/null)" = human_override ] &&
+          [ -n "$verdict_head" ] && [ "$verdict_head" = "$head_sha" ] &&
+          workflow_reviewer_human_override_json "$repo" "$pr_number" "$head_sha" local-ai-reviewer >/dev/null; then
+        _adapter_ledger_started_at="${ledger_started_at:-}"
+        _adapter_ledger_clean=1
+        return
+      fi
+      _adapter_refusal_reason="reviewer-evidence-unreadable"; return ;;
     *) _adapter_refusal_reason="reviewer-evidence-unreadable"; return ;;
   esac
   if [ -z "$verdict_head" ] || [ "$verdict_head" != "$head_sha" ]; then
     # Clean, but on another head (or no head recorded) — stale evidence.
     _adapter_refusal_reason="reviewer-check-absent"
     return
+  fi
+  if [ "$platform_arg" = local-ai-reviewer ]; then
+    local context fingerprint
+    fingerprint="$(printf '%s' "$verdict" | jq -r '.evidence_snapshot_sha256 // ""')"
+    [ -n "$fingerprint" ] || { _adapter_refusal_reason=reviewer-evidence-unreadable; return; }
+    context="$(mktemp)" || return
+    if ! workflow_collect_review_evidence "$repo" "$pr_number" "$head_sha" "$context"; then
+      _adapter_evidence_diff='{"status":"context_unavailable","changes":[]}'
+      rm -f "$context"; _adapter_refusal_reason=reviewer-evidence-unreadable; return
+    fi
+    if [ "$(jq -r .snapshot_sha256 "$context")" != "$fingerprint" ]; then
+      _adapter_evidence_diff='{"status":"diagnostic_unavailable","changes":[]}'
+      local manifest_file
+      manifest_file="$(mktemp)" || { rm -f "$context"; return; }
+      if ! printf '%s' "$verdict" | jq '.evidence_manifest // {}' >"$manifest_file" ||
+          ! _adapter_evidence_diff="$(python3 "$SCRIPT_DIR/review-evidence-context.py" diff \
+            --context "$context" --manifest "$manifest_file" --expected-sha "$fingerprint")"; then
+        _adapter_evidence_diff='{"status":"diagnostic_unavailable","changes":[]}'
+      fi
+      rm -f "$manifest_file"
+      rm -f "$context"; _adapter_refusal_reason=reviewer-evidence-unreadable; return
+    fi
+    rm -f "$context"
   fi
   _adapter_ledger_started_at="${ledger_started_at:-}"
   _adapter_ledger_clean=1
@@ -778,8 +1472,11 @@ coderabbit_cli_local_ai_ledger_verdict() {
 # an occupancy boundary; this mirrors it with the server-ordered timeline: the
 # boundary is the LAST PullRequestCommit for the head oid or
 # HeadRefForcePushedEvent whose afterCommit is the head oid, and only
-# IssueComment nodes after it qualify. No boundary found, or an unreadable
-# timeline, fails closed (empty set / escalate).
+# IssueComment nodes after it qualify. An unreadable or unparseable timeline,
+# or an IssueComment node without a databaseId, escalates. When no boundary is
+# found, the set is empty and _occupancy_boundary_found is 0; the waiver path
+# then falls back to the unbounded notice scan, while
+# the greptile path treats an empty set as no current-occupancy evidence.
 codex_current_occupancy_comment_ids() {
   local _o_owner="${repo%%/*}" _o_name="${repo#*/}" _o_json
   if ! _o_json="$(gh api graphql --paginate --slurp \
@@ -788,8 +1485,16 @@ codex_current_occupancy_comment_ids() {
       || [ -z "$_o_json" ]; then
     escalate codex-occupancy-timeline-fetch-failed
   fi
+  # A GraphQL error, a null pullRequest, or
+  # a page without an array of timeline nodes is an UNREADABLE timeline, never an
+  # empty one. Treating it as empty would hand the waiver path the unbounded
+  # notice scan with no proof of head occupancy. Fail closed by erroring here.
   if ! _occupancy_out="$(printf '%s\n' "$_o_json" | jq -c --arg sha "$head_sha" '
-        [ .[]?.data.repository.pullRequest.timelineItems.nodes[]? ] as $n
+        . as $pages
+        | if ($pages | length) == 0
+             or ([ $pages[]? | select(((.errors // null) != null) or (((.data.repository.pullRequest.timelineItems.nodes) | type) != "array")) ] | length) > 0
+          then error("occupancy timeline unreadable") else . end
+        | [ .[]?.data.repository.pullRequest.timelineItems.nodes[]? ] as $n
         | ([ $n | to_entries[]
              | select(
                  (.value.__typename == "PullRequestCommit" and ((.value.commit.oid // "" | ascii_downcase) == ($sha | ascii_downcase)))
@@ -797,15 +1502,20 @@ codex_current_occupancy_comment_ids() {
                )
              | .key
            ] | last) as $b
-        | if $b == null then {c: [], r: []}
+        | if $b == null then {b: false, c: [], r: []}
           else {
-            c: [ $n[($b + 1):][] | select(.__typename == "IssueComment") | (.databaseId // 0) ],
-            r: [ $n[($b + 1):][] | select(.__typename == "PullRequestReview") | (.databaseId // 0) ]
+            b: true,
+            c: [ $n[($b + 1):][] | select(.__typename == "IssueComment") | (.databaseId // error("occupancy timeline node without databaseId")) ],
+            r: [ $n[($b + 1):][] | select(.__typename == "PullRequestReview") | (.databaseId // error("occupancy timeline node without databaseId")) ]
           }
           end
       ' 2>/dev/null)"; then
     escalate codex-occupancy-timeline-parse-failed
   fi
+  # _occupancy_boundary_found is 1 when GitHub recorded a
+  # head transition for head_sha, 0 when none was found. Callers that need a
+  # bounded set use it to fail closed to the unbounded scan when it is 0.
+  _occupancy_boundary_found="$(printf '%s\n' "$_occupancy_out" | jq -r 'if .b then 1 else 0 end' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
   _occupancy_reviews_out="$(printf '%s\n' "$_occupancy_out" | jq -c '.r' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
   _occupancy_out="$(printf '%s\n' "$_occupancy_out" | jq -c '.c' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
 }
@@ -836,8 +1546,8 @@ codex_current_occupancy_comment_ids() {
 #     bot — the findings leg is the shared review scan the caller runs.
 #   - pr-agent: run_pr_agent_review's completion surface — the latest issue
 #     comment by the bot whose body contains "PR Reviewer Guide" and the
-#     head SHA, classified by the same label rules _pr_agent_classify
-#     applies ("No major issues detected" clean; hard-blocker focus-area
+#     visible head marker, classified by the shared stdin classifier
+#     that _pr_agent_classify applies ("No major issues detected" clean; hard-blocker focus-area
 #     labels needs-fixes; unreadable section needs-fixes).
 #   - coderabbit-cli / local-ai-reviewer: both reviewer scripts are pure-CLI
 #     readers (coderabbit-cli-reviewer.sh and local-ai-reviewer.sh make no
@@ -1005,45 +1715,23 @@ comment_only_completion_evidence() {
             | select(
                 (((.user.login // "") == $bot) or ((.user.login // "") == ($bot | sub("\\[bot\\]$"; ""))) or ((.user.login // "") == ($bot + "[bot]")))
               )
-            | select(((.body // "") | contains($sha)) and (((.body // "") | test("PR Reviewer Guide"; "i"))))
+            | select(((.body // "") | gsub("<!--[\\s\\S]*?-->"; "")) as $visible
+                  | ($visible | test("PR Reviewer Guide"; "i"))
+                    and ($visible | split("\n") | any(test("^(?:#### \\(Review updated until commit https://[^/[:space:]]+/[^/[:space:]]+/[^/[:space:]]+/commit/" + $sha + "\\)|commit: " + $sha + ")[[:space:]]*$"))))
           ]
-          | sort_by(.created_at)
+          | sort_by(.updated_at // .created_at)
           | last // empty
         ' 2>/dev/null)" || escalate issue-comment-parse-failed
       [ -n "$pragent_entry" ] || return 1
       body="$(printf '%s\n' "$pragent_entry" | jq -r '.body // ""')"
       created="$(printf '%s\n' "$pragent_entry" | jq -r '.created_at // ""')"
-      if printf '%s\n' "$body" | grep -q "No major issues detected"; then
-        reviewer_started_at="$created"
-        return 0
-      fi
-      if printf '%s\n' "$body" | grep -q "Recommended focus areas for review"; then
-        # Extract <strong>LABEL</strong> tokens from the focus section and
-        # apply the same hard-blocker label set _pr_agent_classify uses.
-        local focus_labels label label_lower
-        focus_labels="$(printf '%s\n' "$body" \
-          | awk '/Recommended focus areas for review/{found=1; next}
-                 found && /^[[:space:]]*(\*\*|<\/td>|<tr>)|^---$/{found=0}
-                 found{print}' \
-          | grep -oE '<strong>[^<]+</strong>' \
-          | sed 's|<strong>||g;s|</strong>||g;s|^[[:space:]]*||;s|[[:space:]]*$||' \
-          || true)"
-        [ -n "$focus_labels" ] || return 2
-        while IFS= read -r label; do
-          [ -n "$label" ] || continue
-          label_lower="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
-          case "$label_lower" in
-            critical|"must fix"|"breaking change"|"security concern"|"api change"|"backward compatibility")
-              return 2
-              ;;
-          esac
-        done <<< "$focus_labels"
-        reviewer_started_at="$created"
-        return 0
-      fi
-      # No verdict markers at all: not this cycle's terminal comment shape —
-      # fail closed rather than guessing.
-      return 1
+      local pragent_verdict
+      pragent_verdict="$(workflow_pr_agent_evidence_verdict "$repo" "$pr_number" "$head_sha" "$(printf '%s' "$pragent_entry" | jq -r .id)" "$body")" || escalate issue-comment-parse-failed
+      case "$pragent_verdict" in
+        clean) reviewer_started_at="$created"; return 0 ;;
+        needs_fixes) return 2 ;;
+        *) return 1 ;;
+      esac
       ;;
     greptile)
       # Round 18 (thread PRRT_kwDORWAxaM6m36Wu): the trigger must belong to
@@ -1126,7 +1814,7 @@ commented_review_body_blocks() {
       # Devin's findings summary — blocking regardless of severity (Devin
       # uses COMMENTED instead of CHANGES_REQUESTED). Any other COMMENTED
       # body (completion text, "No Issues Found") is informational.
-      if printf '%s\n' "$body_arg" | grep -qi '^\*\*Devin Review\*\*'; then
+      if grep -qi '^\*\*Devin Review\*\*' <<< "$body_arg"; then
         return 0
       fi
       return 1
@@ -1156,7 +1844,7 @@ commented_review_body_blocks() {
       # (the pre-round-15 rule, unchanged for the check-run-bearing
       # platforms); haystack/ronda publish findings inline, counted by the
       # inline loop.
-      if printf '%s\n' "$body_arg" | grep -q "BUGBOT_REVIEW\|BUGBOT_BUG_ID\|LOCATIONS"; then
+      if grep -q "BUGBOT_REVIEW\|BUGBOT_BUG_ID\|LOCATIONS" <<< "$body_arg"; then
         return 0
       fi
       return 1
@@ -1171,20 +1859,50 @@ commented_review_body_blocks() {
 }
 
 emit_verdict() {
-  print_kv RESULT "$result"
-  print_kv REASON "$reason"
-  print_kv PR_NUMBER "$pr_number"
-  print_kv REPO "$repo"
-  print_kv LABEL "$label"
-  print_kv HEAD_SHA "$head_sha"
-  print_kv REVIEWER_REPORT "$reviewer_report"
-  print_kv BLOCKING_FINDING_COUNT "$blocking_count"
-  print_kv PENDING_CHECK_COUNT "$pending_count"
-  print_kv FAILING_CHECK_COUNT "$failing_count"
-  print_kv DRY_RUN "$dry_run"
+  workflow_diagnostic_kvs \
+    RESULT "$result" \
+    REASON "$reason" \
+    PR_NUMBER "$pr_number" \
+    REPO "$repo" \
+    LABEL "$label" \
+    HEAD_SHA "$head_sha" \
+    REVIEWER_REPORT "$reviewer_report" \
+    BLOCKING_FINDING_COUNT "$blocking_count" \
+    PENDING_CHECK_COUNT "$pending_count" \
+    FAILING_CHECK_COUNT "$failing_count" \
+    DRY_RUN "$dry_run"
+  # ${var:-} defaults: emit_verdict is also exercised on its own under set -u.
+  if [ -n "${check_exception_status:-}" ]; then
+    workflow_diagnostic_kvs \
+      CHECK_EXCEPTION_STATUS "$check_exception_status" \
+      EXCEPTED_CHECK_COUNT "${excepted_count:-0}" \
+      EXCEPTED_CHECKS "${excepted_checks:-}" \
+      CHECK_EXCEPTIONS_JSON "${check_exception_json:-[]}"
+  fi
+  if [ -n "${reviewer_waiver_platform:-}" ]; then
+    workflow_diagnostic_kvs \
+      REVIEWER_WAIVER_PLATFORM "$reviewer_waiver_platform" \
+      REVIEWER_WAIVER_JSON "${reviewer_waiver_json:-null}"
+  fi
+  if [ -n "${_adapter_evidence_diff:-}" ]; then
+    local evidence_recovery_command
+    printf -v evidence_recovery_command \
+      'bash scripts/development-workflow/pr-review-loop.sh %q --repo %q --branch %q' \
+      "$pr_number" "$repo" "$head_ref_name"
+    workflow_diagnostic_kvs EVIDENCE_DIFF_JSON "$_adapter_evidence_diff" \
+      EVIDENCE_RECOVERY "Inspect the named comment IDs at https://github.com/$repo/pull/$pr_number#issuecomment-ID (body means PR description). Keep readiness withheld. Restore unintended changes if possible; revision changes remain evidence changes. From the PR branch checkout, run the standard ready review: $evidence_recovery_command . Then retry readiness; do not edit evidence comments after review. Missing or inconsistent manifests cannot reliably identify changed sources and require a fresh standard review to establish a diagnosable baseline."
+  fi
   if [ "$json_output" = "true" ]; then
-    python3 -c 'import json,sys; print(json.dumps(dict(result=sys.argv[1], reason=sys.argv[2], prNumber=sys.argv[3], repo=sys.argv[4], label=sys.argv[5], headSha=sys.argv[6], reviewerReport=sys.argv[7], blockingFindingCount=int(sys.argv[8]), pendingCheckCount=int(sys.argv[9]), failingCheckCount=int(sys.argv[10]), dryRun=(sys.argv[11] == "true"))))' \
-      "$result" "$reason" "$pr_number" "$repo" "$label" "$head_sha" "$reviewer_report" "$blocking_count" "$pending_count" "$failing_count" "$dry_run"
+    python3 -c 'import json,sys
+d = dict(result=sys.argv[1], reason=sys.argv[2], prNumber=sys.argv[3], repo=sys.argv[4], label=sys.argv[5], headSha=sys.argv[6], reviewerReport=sys.argv[7], blockingFindingCount=int(sys.argv[8]), pendingCheckCount=int(sys.argv[9]), failingCheckCount=int(sys.argv[10]), dryRun=(sys.argv[11] == "true"))
+if sys.argv[12]:
+    d.update(checkExceptionStatus=sys.argv[12], exceptedCheckCount=int(sys.argv[13]), checkExceptions=json.loads(sys.argv[14]))
+if sys.argv[15]:
+    d.update(reviewerWaiverPlatform=sys.argv[15], reviewerWaiver=json.loads(sys.argv[16]))
+print(json.dumps(d))' \
+      "$result" "$reason" "$pr_number" "$repo" "$label" "$head_sha" "$reviewer_report" "$blocking_count" "$pending_count" "$failing_count" "$dry_run" \
+      "${check_exception_status:-}" "${excepted_count:-0}" "${check_exception_json:-[]}" \
+      "${reviewer_waiver_platform:-}" "${reviewer_waiver_json:-null}" | workflow_redact_json
   fi
 }
 
@@ -1226,8 +1944,7 @@ annotate_needs_fixes_best_effort() {
     applied_notified=1
     applied_labels="$(printf '%s
 ' "$pr_json" | jq -r '.labels[]?.name' 2>/dev/null)" || applied_labels=""
-    if ! printf '%s
-' "$applied_labels" | grep -qx 'needs-fixes'; then
+    if ! grep -qx 'needs-fixes' <<< "$applied_labels"; then
       gh pr edit "$pr_number" --repo "$repo" --add-label 'needs-fixes' >/dev/null 2>&1 || true  # workflow-shell-guard: allow SH001 - best-effort annotation; a failure here must not mask the blocking verdict about to be emitted.
     fi
   fi
@@ -1255,7 +1972,7 @@ remove_readiness_label_best_effort() {
     return 0
   fi
   if ! gh pr edit "$pr_number" --repo "$repo" --remove-label "$label_to_remove" >/dev/null 2>&1; then
-    printf 'WARN: %s\n' "failed to remove $label_to_remove on PR #$pr_number — remove it manually" >&2
+    workflow_diagnostic_printf 'WARN: %s\n' "failed to remove $label_to_remove on PR #$pr_number — remove it manually" >&2
   fi
 }
 
@@ -1421,7 +2138,7 @@ count_reviewer_blocking_findings() {
     if is_soft_suggestion "$body" || is_bugbot_clean_review "$body" || is_bugbot_explicit_skip_message "$body"; then
       continue
     fi
-    if printf '%s\n' "$body" | grep -q "✅ Addressed"; then
+    if grep -q "✅ Addressed" <<< "$body"; then
       continue
     fi
     if [ "$state" = "COMMENTED" ]; then
@@ -1449,7 +2166,7 @@ count_reviewer_blocking_findings() {
     if is_soft_suggestion "$body" || is_bugbot_clean_review "$body" || is_bugbot_explicit_skip_message "$body"; then
       continue
     fi
-    if printf '%s\n' "$body" | grep -q "✅ Addressed"; then
+    if grep -q "✅ Addressed" <<< "$body"; then
       continue
     fi
     scan_blocking_count=$((scan_blocking_count + 1))
@@ -1541,17 +2258,15 @@ fi
 # Implementation branches are the ones that carry a ready-phase reviewer check
 # run and a required `ready-for-regression` label (Protocol 91's label derivation
 # table). Doc-stage, graduation, and release PRs are not reviewer-gated.
-# `hotfix/*` is exempt from the reviewer leg — same handling as `release/*`
-# (PR #1818 finding 1, round 7): `_check_release_pr_guard` in
-# pr-review-loop.sh skips the reviewer loop for `release/*` AND `hotfix/*`
-# head branches, so no ready-phase reviewer check run can ever exist on a
-# hotfix and requiring one would permanently refuse both readiness labels
-# `reviewer-check-absent`. The CI leg below still applies unchanged — that is
-# the release-branch handling this mirrors.
-case "$head_ref_name" in
-  feature/*|fix/*|refactor/*|backport/hotfix/*) is_implementation_pr="true" ;;
-  *) is_implementation_pr="false" ;;
-esac
+# Hotfixes run the same reviewer gate as other new implementation code.
+# Implementation-ness comes from branch_prefix() via
+# workflow_branch_is_implementation (#2183), so feat/* and backport/* PRs stay
+# reviewer-gated and no second glob list can drift from it.
+if workflow_branch_is_implementation "$head_ref_name"; then
+  is_implementation_pr="true"
+else
+  is_implementation_pr="false"
+fi
 
 # --- 2. Ready-phase reviewer check runs for the current head ----------------
 
@@ -1602,7 +2317,7 @@ if [ "$is_implementation_pr" = "true" ]; then
   # head fetch/parse failure escalates — fail closed — instead of silently
   # gating on this checkout's configuration, which the PR may have changed.
   if [ -n "${AI_DEV_WORKFLOW_CONFIG_FILE:-}" ]; then
-    ready_platforms="$(configured_ready_reviewer_platforms)"
+    ready_platforms="$(configured_ready_reviewer_platforms)" || escalate ready-config-unreadable
   elif ! ready_platforms="$(pr_head_config_ready_platforms "$repo" "$head_sha" 2>/dev/null)"; then
     escalate ready-config-unreadable
   fi
@@ -1629,11 +2344,9 @@ if [ "$is_implementation_pr" = "true" ]; then
   # trusted as resolved; no base policy is fetched there.)
   if [ -z "${AI_DEV_WORKFLOW_CONFIG_FILE:-}" ]; then
     _base_ready_platforms=""
-    # loop_dispatched_base=1: apply the local review override when resolving the
-    # BASE policy, the same effective-policy resolution pr-review-loop.sh uses
-    # when it dispatches ready-phase platforms from the base configuration
-    # (PR #1818 finding 2, round 7).
-    if ! _base_ready_platforms="$(loop_dispatched_base=1 pr_head_config_ready_platforms "$repo" "$base_ref_oid" 2>/dev/null)"; then
+    # Apply the same selected local override to both snapshots, matching the
+    # effective base policy dispatched by pr-review-loop.sh (#2006).
+    if ! _base_ready_platforms="$(pr_head_config_ready_platforms "$repo" "$base_ref_oid" 2>/dev/null)"; then
       escalate base-config-unreadable
     fi
     if [ -z "$(printf '%s\n' "$ready_platforms" | tr -d '[:space:]')" ]; then
@@ -1707,7 +2420,11 @@ while IFS= read -r platform; do
 }${platform}:${reviewer_started_at}"
     first_scan_bot_logins="${first_scan_bot_logins}${first_scan_bot_logins:+
 }${platform}:${bot_login}"
-    reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:review"
+    if [ "$reviewer_waiver_platform" = "$platform" ]; then
+      reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:waived"
+    else
+      reviewer_names_seen="${reviewer_names_seen}${reviewer_names_seen:+,}${platform}:review"
+    fi
     # Set here, not after the loop: the in-loop refusal paths below still emit
     # a verdict, and an empty REVIEWER_REPORT there would read as "no reviewer".
     reviewer_report="$reviewer_names_seen"
@@ -1858,17 +2575,83 @@ if [ "$reviewer_blocking" -gt 0 ] || [ "$verdict_blocking" -gt 0 ]; then
   refuse "blocking-findings"
 fi
 
+# readiness_check_exceptions_cover <baseline_json> — human check exceptions
+# (#197). Reads the failing check names from the CI baseline and the valid
+# readiness-check-exception:v1 markers for head_sha (workflow-lib.sh), and
+# returns 0 only when EVERY failing check is named by one of them. Sets the
+# check_exception_* fields emit_verdict reports: covered, partial (some
+# failing check is not named), none (no valid exception names a failing
+# check) or unreadable (a read failed; fail closed). Only exact .name or
+# .context values are matched; a check with neither can never be covered.
+readiness_check_exceptions_cover() {
+  local baseline_arg="$1" failing_names exceptions cover uncovered_n
+  failing_names="$(printf '%s\n' "$baseline_arg" | jq -c '
+    [ .[] | select(
+        (((.conclusion // "") | ascii_upcase) == "FAILURE")
+        or (((.conclusion // "") | ascii_upcase) == "CANCELLED")
+        or (((.conclusion // "") | ascii_upcase) == "TIMED_OUT")
+        or (((.conclusion // "") | ascii_upcase) == "ACTION_REQUIRED")
+        or (((.conclusion // "") | ascii_upcase) == "STARTUP_FAILURE")
+        or (((.state // "") | ascii_upcase) == "FAILURE")
+        or (((.state // "") | ascii_upcase) == "ERROR")
+      ) | (.name // .context // "") ]
+  ' 2>/dev/null)" || failing_names=""
+  check_exception_json='[]'
+  excepted_checks=""
+  excepted_count=0
+  if [ -z "$failing_names" ] ||
+      ! exceptions="$(workflow_readiness_check_exceptions_json "$repo" "$pr_number" "$head_sha")" ||
+      ! cover="$(workflow_readiness_check_exception_cover "$failing_names" "$exceptions")" ||
+      [ -z "$cover" ]; then
+    check_exception_status="unreadable"
+    return 1
+  fi
+  if ! check_exception_json="$(printf '%s\n' "$cover" | jq -c '.exceptions')" ||
+      ! excepted_checks="$(printf '%s\n' "$cover" | jq -r '.covered | join(",")')" ||
+      ! excepted_count="$(printf '%s\n' "$cover" | jq -r '.covered | length')" ||
+      ! uncovered_n="$(printf '%s\n' "$cover" | jq -r '.uncovered | length')"; then
+    check_exception_status="unreadable"
+    check_exception_json='[]'
+    excepted_checks=""
+    excepted_count=0
+    return 1
+  fi
+  if [ "$uncovered_n" -eq 0 ] && [ "$excepted_count" -gt 0 ]; then
+    check_exception_status="covered"
+    return 0
+  fi
+  if [ "$excepted_count" -gt 0 ]; then
+    check_exception_status="partial"
+  else
+    check_exception_status="none"
+  fi
+  return 1
+}
+
 # --- 3. Non-reviewer checks must not be pending or failing ------------------
 normalized=""
 if ! normalized="$(printf '%s\n' "$pr_json" | normalize_status_check_rollup 2>/dev/null)" || [ -z "$normalized" ]; then
   escalate check-rollup-parse-failed
 fi
 
+# Release policy excludes reviewers configured in either phase. Other heads
+# retain their existing ready-phase name exclusions and reviewer requirements.
+ci_reviewer_names="$(printf '%s\n' "$reviewer_names_seen" | tr ',' '\n' | jq -R . | jq -s '.')"
+ci_release_reviewers=false
+case "$head_ref_name" in
+  release/*)
+    ci_release_reviewers=true
+    if ! ci_reviewer_names="$(configured_reviewer_check_names_json "")"; then
+      escalate ready-config-unreadable
+    fi
+    ;;
+esac
+
 baseline_json=""
-if ! baseline_json="$(printf '%s\n' "$normalized" | jq -c --argjson names "$(printf '%s\n' "$reviewer_names_seen" | tr ',' '\n' | jq -R . | jq -s '.')" '
+if ! baseline_json="$(printf '%s\n' "$normalized" | jq -c --argjson names "$ci_reviewer_names" --argjson release "$ci_release_reviewers" "$CONFIGURED_REVIEWER_CHECK_JQ"'
       [ .[]
         | (.name // .context // .workflowName // "unknown") as $n
-        | select(($names | index($n)) | not)
+        | select((if $release then configured_reviewer_check($names) else ($names | index($n)) != null end) | not)
       ]
     ' 2>/dev/null)"; then
   escalate check-rollup-parse-failed
@@ -1905,9 +2688,14 @@ if [ "$pending_count" -gt 0 ] && [ "$label" != "ready-for-regression" ]; then
   refuse "ci-pending"
 fi
 if [ "$failing_count" -gt 0 ]; then
-  result="refused"
-  reason="ci-failing"
-  refuse "ci-failing"
+  # Human check exceptions (#197): a failing check counts as accepted only
+  # when a valid readiness-check-exception:v1 marker for THIS head names it.
+  # Anything else, including an unreadable exception read, still refuses.
+  if ! readiness_check_exceptions_cover "$baseline_json"; then
+    result="refused"
+    reason="ci-failing"
+    refuse "ci-failing"
+  fi
 fi
 
 # --- 4. Apply ---------------------------------------------------------------
@@ -2034,10 +2822,10 @@ revalidate_ci_state() {
     return 1
   fi
   baseline_arg=""
-  if ! baseline_arg="$(printf '%s\n' "$normalized_arg" | jq -c --argjson names "$(printf '%s\n' "$reviewer_names_seen" | tr ',' '\n' | jq -R . | jq -s '.')" '
+  if ! baseline_arg="$(printf '%s\n' "$normalized_arg" | jq -c --argjson names "$ci_reviewer_names" --argjson release "$ci_release_reviewers" "$CONFIGURED_REVIEWER_CHECK_JQ"'
         [ .[]
           | (.name // .context // .workflowName // "unknown") as $n
-          | select(($names | index($n)) | not)
+          | select((if $release then configured_reviewer_check($names) else ($names | index($n)) != null end) | not)
         ]
       ' 2>/dev/null)"; then
     return 1
@@ -2063,7 +2851,16 @@ revalidate_ci_state() {
       ) ] | length
   ' 2>/dev/null)" || return 1
   if [ "$failing_arg" -gt 0 ]; then
-    return 1
+    # Re-read the exceptions too: a deleted marker, a revoked permission or a
+    # newly failing check that no exception names refuses here (#197).
+    readiness_check_exceptions_cover "$baseline_arg" || return 1
+  elif [ -n "$check_exception_status" ]; then
+    # The excepted checks went green on re-read: the verdict no longer rests
+    # on an exception, so none is reported.
+    check_exception_status=""
+    check_exception_json='[]'
+    excepted_checks=""
+    excepted_count=0
   fi
   if [ "$pending_arg" -gt 0 ] && [ "$label" != "ready-for-regression" ]; then
     return 1
@@ -2127,7 +2924,7 @@ applied_labels="$(printf '%s\n' "$post_apply_json" | jq -r '.labels[].name' 2>/d
   remove_readiness_label_best_effort "$label"
   escalate label-verify-failed
 }
-if ! printf '%s\n' "$applied_labels" | grep -qx "$label"; then
+if ! grep -qx "$label" <<< "$applied_labels"; then
   remove_readiness_label_best_effort "$label"
   escalate label-not-applied
 fi

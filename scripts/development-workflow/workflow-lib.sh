@@ -8,7 +8,7 @@ if declare -p REVIEW_DOCTRINE_MAX_BYTES >/dev/null 2>&1; then
   case "$(declare -p REVIEW_DOCTRINE_MAX_BYTES 2>/dev/null || true)" in
     *"-r"*)
       if [ "${REVIEW_DOCTRINE_MAX_BYTES}" != "12000" ]; then
-        echo "ERROR: REVIEW_DOCTRINE_MAX_BYTES is readonly at ${REVIEW_DOCTRINE_MAX_BYTES}; AC-12 requires 12000." >&2
+        echo "ERROR: REVIEW_DOCTRINE_MAX_BYTES has an invalid readonly value; AC-12 requires 12000." >&2
         return 1
       fi
       ;;
@@ -67,7 +67,99 @@ workflow_audit_redact_text() {
     -e 's#/tmp/[^[:space:]|)]+#[REDACTED_LOCAL_PATH]#g'
 }
 
+# Complete, file-based evidence transport. An unavailable snapshot is explicit
+# and must never serve as verification; ordinary code review may still report it.
+workflow_collect_review_evidence() {
+  local evidence_repo="$1" evidence_pr="$2" evidence_head="$3" evidence_output="$4"
+  local evidence_tmp evidence_helper evidence_available=true
+  evidence_helper="$(workflow_script_dir)/review-evidence-context.py"
+  evidence_tmp="$(mktemp -d)" || return 2
+  if ! gh pr view "$evidence_pr" --repo "$evidence_repo" --json headRefOid,body \
+      >"$evidence_tmp/pr.json" 2>/dev/null; then
+    evidence_available=false
+  fi
+  if ! gh api --paginate --slurp "repos/$evidence_repo/issues/$evidence_pr/comments?per_page=100" \
+      >"$evidence_tmp/pages.json" 2>/dev/null; then
+    evidence_available=false
+  fi
+  if ! jq -e --arg head "$evidence_head" \
+      '.headRefOid == $head and (.body | type == "string")' "$evidence_tmp/pr.json" >/dev/null 2>&1 \
+      || ! jq -e 'type == "array" and all(.[]; type == "array")' "$evidence_tmp/pages.json" >/dev/null 2>&1; then
+    evidence_available=false
+  fi
+  if [ "$evidence_available" = true ]; then
+    if ! jq -n --arg repo "$evidence_repo" --argjson pr "$evidence_pr" --arg head "$evidence_head" \
+        --slurpfile pr_data "$evidence_tmp/pr.json" --slurpfile pages "$evidence_tmp/pages.json" \
+        '{repository:$repo,pr_number:$pr,head_sha:$head,body:$pr_data[0].body,
+          comments:[$pages[0][][]],available:true}' >"$evidence_tmp/raw.json" \
+        || ! python3 "$evidence_helper" snapshot --input "$evidence_tmp/raw.json" >"$evidence_output"; then
+      evidence_available=false
+    fi
+  fi
+  if [ "$evidence_available" != true ]; then
+    jq -n --arg repo "$evidence_repo" --argjson pr "$evidence_pr" --arg head "$evidence_head" \
+      '{repository:$repo,pr_number:$pr,head_sha:$head,available:false}' >"$evidence_tmp/raw.json" || {
+        rm -rf "$evidence_tmp"; return 2;
+      }
+    if ! python3 "$evidence_helper" snapshot --input "$evidence_tmp/raw.json" >"$evidence_output"; then
+      rm -rf "$evidence_tmp"
+      return 2
+    fi
+    printf '%s\n' 'review evidence: complete PR/comment context unavailable' >&2
+  fi
+  rm -rf "$evidence_tmp"
+  [ "$evidence_available" = true ]
+}
+
+# Anchor an explicit relative source at invocation CWD before any entry changes
+# directory or hands it to a child. This is path metadata only: no private read.
+workflow_anchor_local_override_root() {
+  case "${WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT:-}" in
+    ''|/*) return 0 ;;
+  esac
+  local entry_cwd
+  entry_cwd="$(pwd -P)" || return 2
+  WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT="$entry_cwd/$WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT"
+  export WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT
+}
+workflow_anchor_local_override_root
+
+# Bash arrays cannot be inherited through the environment. Discard a same-name
+# inherited scalar, while preserving an entry's binding if this library is sourced
+# again in the same process. This is state, not another configuration override.
+case "$(declare -p _WORKFLOW_LOCAL_CONFIG_ROOT 2>/dev/null || true)" in
+  'declare -a '*) ;;
+  *) unset _WORKFLOW_LOCAL_CONFIG_ROOT; declare -a _WORKFLOW_LOCAL_CONFIG_ROOT=() ;;
+esac
+
+workflow_local_config_root() {
+  if [ -n "${_WORKFLOW_LOCAL_CONFIG_ROOT[0]:-}" ]; then
+    printf '%s\n' "${_WORKFLOW_LOCAL_CONFIG_ROOT[0]}"
+  else
+    workflow_repo_root
+  fi
+}
+
+workflow_bind_local_config_root() {
+  local root="${1:-}" selected_file
+  [ -n "$root" ] || return 2
+  if ! root="$( { CDPATH='' cd -- "$root" && pwd -P; } 2>/dev/null)"; then
+    printf 'ERROR: local-source unreadable directory\n' >&2
+    return 2
+  fi
+  selected_file="$(workflow_local_config_file "$root")" || return 2
+  if [ -n "${WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT:-}" ]; then
+    WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT="$(dirname -- "$selected_file")" || return 2
+    export WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT
+  fi
+  _WORKFLOW_LOCAL_CONFIG_ROOT=("$root")
+}
+
 workflow_config_file() {
+  if [ -n "${WORKFLOW_MERGE_BUDGET_SESSION:-}" ] && [ -n "${WORKFLOW_MERGE_BUDGET_OWNER_ROOT:-}" ]; then
+    printf '%s/.ai-dev-workflow.yaml\n' "$WORKFLOW_MERGE_BUDGET_OWNER_ROOT"
+    return 0
+  fi
   local repo_root=""
   if ! repo_root="$(workflow_repo_root)"; then
     return 1
@@ -92,112 +184,22 @@ workflow_effective_config_file() {
   return 1
 }
 
-# workflow_linked_worktree_main_root [repo_root]
-#
-# Prints the main clone root when repo_root is a linked git worktree. Prints
-# nothing and returns 1 for the main clone itself, a plain checkout, a bare
-# repository, a submodule, or a directory outside any git repository.
-# Git-free on purpose: callers such as run-epic-policy-recommender.sh must
-# never invoke git or gh, and a linked worktree is recognisable from the
-# filesystem alone — its .git is a FILE whose first line is
-# `gitdir: <main>/.git/worktrees/<name>`. Mirrors linked_worktree_main_root()
-# in workflow-config-resolver.py (#1560).
-workflow_linked_worktree_main_root() {
-  local repo_root="${1:-$(workflow_repo_root)}"
-  local dot_git="" first="" gitdir="" main_root="" resolved_root=""
-
-  dot_git="$repo_root/.git"
-  [ -f "$dot_git" ] || return 1
-  IFS= read -r first < "$dot_git" || [ -n "$first" ] || return 1
-  case "$first" in gitdir:*) ;; *) return 1 ;; esac
-  gitdir="${first#gitdir:}"
-  gitdir="${gitdir#"${gitdir%%[![:space:]]*}"}"
-  # Trim trailing whitespace too, including a stray CR that `read` (unlike
-  # Python's splitlines()) does not strip from a CRLF-terminated line — the
-  # trimmed value must resolve with `cd` below, same as workflow-config-
-  # resolver.py's linked_worktree_main_root().
-  gitdir="${gitdir%"${gitdir##*[![:space:]]}"}"
-  case "$gitdir" in /*) ;; *) gitdir="$repo_root/$gitdir" ;; esac
-  gitdir="$(CDPATH='' cd -- "$gitdir" 2>/dev/null && pwd -P)" || return 1
-  case "$gitdir" in */.git/worktrees/*) ;; *) return 1 ;; esac
-  main_root="${gitdir%/.git/worktrees/*}"
-  resolved_root="$(CDPATH='' cd -- "$repo_root" 2>/dev/null && pwd -P)" || return 1
-  [ "$main_root" != "$resolved_root" ] || return 1
-  [ -d "$main_root/.git" ] || return 1
-  printf '%s\n' "$main_root"
-}
-
-# workflow_local_review_override_root
-#
-# Prints the directory whose .ai-dev-workflow.local.yaml applies to this
-# checkout. Precedence: WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT (the initiating
-# checkout of a reviewer-loop handoff, #1033), then the checkout's own file,
-# then — when the checkout is a linked worktree with no file of its own — the
-# main clone (#1560: `git worktree add` never carries gitignored files, so
-# without this every externally created worktree silently lost the override).
-workflow_local_review_override_root() {
-  local override_root="${WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT:-}"
-  local repo_root="" main_root=""
-
-  if [ -n "$override_root" ]; then
-    if [ ! -d "$override_root" ]; then
-      echo "ERROR: configured local reviewer override source is unavailable." >&2
-      return 1
-    fi
-    printf '%s\n' "$override_root"
-    return 0
-  fi
-
-  repo_root="$(workflow_repo_root)"
-  # A checkout-local file without a `review:` section (set-local-path writes
-  # one holding only product_repos into a worktree) must not mask the main
-  # clone's reviewer override — that is the #1560 failure all over again.
-  # An UNREADABLE file is neither present nor absent: falling through to the
-  # main clone would apply a different policy than the resolver, which fails
-  # on the same file. Probe status 2 is a structured error; stop.
-  local checkout_status=0 main_status=0
-  _workflow_local_file_has_review_section "$repo_root/.ai-dev-workflow.local.yaml" || checkout_status=$?
-  [ "$checkout_status" -ne 2 ] || return 1
-  if [ "$checkout_status" -eq 1 ] && main_root="$(workflow_linked_worktree_main_root "$repo_root")"; then
-    _workflow_local_file_has_review_section "$main_root/.ai-dev-workflow.local.yaml" || main_status=$?
-    [ "$main_status" -ne 2 ] || return 1
-    if [ "$main_status" -eq 0 ]; then
-      printf '%s\n' "$main_root"
-      return 0
-    fi
-  fi
-  printf '%s\n' "$repo_root"
-}
-
-# _workflow_local_file_has_review_section <file>
-# True when the file exists and declares a top-level `review:` key, whatever
-# its value — empty, `{}`, `null`, `~`, or a nested mapping. Matches on the
-# key alone (mirrors workflow-config-resolver.py's `"review" not in local`
-# key-presence check) so an explicit-but-empty `review: {}` is still treated
-# as present and does not fall through to the main clone's file.
-_workflow_local_file_has_review_section() {
-  local file="$1"
-  [ -f "$file" ] || return 1
-  # Key presence only, matching parse_yaml_subset(), which strips whitespace
-  # around keys: `review : {}` is a review section there and must be one here.
-  # Status 2 (with an error on stderr) means the file exists but cannot be
-  # read — callers must not treat that as "no review section".
-  local status=0
-  grep -Eq '^review[[:blank:]]*:' "$file" || status=$?
-  if [ "$status" -gt 1 ]; then
-    echo "ERROR: local reviewer override exists but could not be read (grep status $status): $file" >&2
-    return 2
-  fi
-  return "$status"
-}
-
+# Source resolution never discovers another checkout. Status 2 means failure.
 workflow_local_config_file() {
-  local override_root
-
-  if ! override_root="$(workflow_local_review_override_root)"; then
-    return 1
+  local root
+  if [ "$#" -gt 0 ]; then
+    [ -n "$1" ] || return 2
+    root="$1"
+  else
+    root="$(workflow_local_config_root 2>/dev/null)" || return 2
   fi
-  printf '%s/.ai-dev-workflow.local.yaml\n' "$override_root"
+  workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" local-source --repo-root "$root"
+}
+
+workflow_local_review_override_root() {
+  local file
+  file="$(workflow_local_config_file)" || return 2
+  dirname -- "$file"
 }
 
 workflow_is_default_config_file() {
@@ -207,6 +209,104 @@ workflow_is_default_config_file() {
 
 workflow_config_resolver_script() {
   printf '%s/workflow-config-resolver.py\n' "$(workflow_script_dir)"
+}
+
+# Diagnostic-only stdin boundary. Never send functional config/auth payloads here.
+_workflow_redact_stdin() {
+  local sanitized
+  sanitized="$( { python3 "$(workflow_config_resolver_script)" redact-text "$@"; } 2>/dev/null)" || {
+    printf 'ERROR: diagnostic sanitization failed\n' >&2
+    return 2
+  }
+  printf '%s\n' "$sanitized"
+}
+
+workflow_redact_text() { _workflow_redact_stdin; }
+workflow_redact_json() { _workflow_redact_stdin --json; }
+
+# Group the input open so Bash cannot print a source path before sanitization.
+# Preserve a failed open (1) separately from a failed sanitizer (2).
+workflow_redact_file() {
+  local diagnostic_file="$1" diagnostic_status=0
+  shift
+  { _workflow_redact_stdin "$@" <"$diagnostic_file"; } 2>/dev/null || diagnostic_status=$?
+  if [ "$diagnostic_status" -ne 0 ]; then
+    printf 'ERROR: diagnostic sanitization failed\n' >&2
+  fi
+  return "$diagnostic_status"
+}
+
+# Keep cleanup's original status/errexit context, without replaying rm's stderr.
+workflow_remove_diagnostic_file() {
+  local diagnostic_status=0
+  rm -f "$1" 2>/dev/null || diagnostic_status=$?
+  if [ "$diagnostic_status" -ne 0 ]; then
+    printf 'ERROR: diagnostic cleanup failed\n' >&2
+  fi
+  return "$diagnostic_status"
+}
+
+# Fixed report keys and whole values, framed before any redaction/serialization.
+# One resolver process per report; this never reads or caches configuration.
+workflow_diagnostic_kvs() {
+  if [ "$#" -eq 0 ] || [ "$(( $# % 2 ))" -ne 0 ]; then
+    printf 'ERROR: diagnostic sanitization failed\n' >&2
+    return 2
+  fi
+  printf '%s\0' "$@" | _workflow_redact_stdin --kv
+}
+
+
+# Sanitize complete values before escaping for the line-oriented report contract.
+workflow_diagnostic_kv_escaped() {
+  printf '%s\0' "$1" "$2" | _workflow_redact_stdin --kv-escaped
+}
+
+# External-command boundary: keep stdout functional, sanitize stderr after the
+# command exits, and preserve its status. No background filters or lost waits.
+workflow_command_with_safe_stderr() {
+  local diagnostic_file command_status=0 capture_opened=0
+  diagnostic_file="$(mktemp 2>/dev/null)" || { printf 'ERROR: diagnostic capture failed\n' >&2; return 2; }
+  { { capture_opened=1; "$@"; } 2>"$diagnostic_file"; } 2>/dev/null || command_status=$?
+  if [ "$capture_opened" -eq 0 ]; then
+    printf 'ERROR: diagnostic capture failed\n' >&2
+  elif [ -s "$diagnostic_file" ]; then
+    workflow_redact_file "$diagnostic_file" >&2 || { workflow_remove_diagnostic_file "$diagnostic_file"; return 2; }
+  fi
+  workflow_remove_diagnostic_file "$diagnostic_file"
+  return "$command_status"
+}
+
+workflow_diagnostic_printf() {
+  # Caller-supplied formats are fixed code; values remain separate arguments.
+  # shellcheck disable=SC2059
+  printf "$@" | workflow_redact_text
+}
+
+workflow_diagnostic() {
+  printf '%s\n' "$*" | workflow_redact_text
+}
+
+# Report values are diagnostics regardless of their key suffix. Keep functional
+# print_kv separate: configuration/auth/control payloads are not diagnostic logs.
+workflow_diagnostic_kv() {
+  case "$1" in
+    COMMENT_COUNT|BLOCKING_COUNT|SUGGESTION_COUNT|PR_NUMBER|TOTAL_CHECK_COUNT|FAILING_CHECK_COUNT|PENDING_CHECK_COUNT|REVIEWER_CHECK_COUNT)
+      case "$2" in
+        ''|*[!0-9]*) ;;
+        *) printf '%s=%s\n' "$1" "$2"; return 0 ;;
+      esac ;;
+    RESULT)
+      case "$2" in
+        clean|needs_fixes|escalate|skipped|waiting_on_reviewer|green|red|timeout)
+          printf '%s=%s\n' "$1" "$2"; return 0 ;;
+      esac ;;
+    HEAD_SHA|REVIEWED_HEAD)
+      if [[ "$2" =~ ^[0-9a-fA-F]{40}$ ]]; then
+        printf '%s=%s\n' "$1" "$2"; return 0
+      fi ;;
+  esac
+  printf '%s\0' "$1" "$2" | _workflow_redact_stdin --kv-pair
 }
 
 workflow_config_exists() {
@@ -362,71 +462,43 @@ workflow_github_repo_from_context() {
 }
 
 workflow_product_repo_name_for_github_slug() {
-  local root="$1"
+  local root="${1:-}"
   local slug="$2"
-  local name context github
+  local name context github names mode_json mode
 
   if [ -z "$root" ] || [ -z "$slug" ]; then
     return 1
   fi
+  workflow_local_config_file "$root" >/dev/null || return 2
+  mode_json="$(workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" mode --repo-root "$root" --json)" || return 2
+  mode="$(printf '%s\n' "$mode_json" | jq -r '.WORKFLOW_MODE // ""')" || return 2
+  [ "$mode" = workflow_hub ] || return 1
 
+  names="$(workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" list-product-repos --repo-root "$root")" || return 2
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if ! context="$(workflow_repository_context "$name" "$root" 2>/dev/null)"; then
-      continue
-    fi
+    context="$(workflow_command_with_safe_stderr workflow_repository_context "$name" "$root")" || return 2
     github="$(workflow_github_repo_from_context "$context")"
     if [ "$github" = "$slug" ]; then
       printf '%s\n' "$name"
       return 0
     fi
-  done < <(python3 "$(workflow_config_resolver_script)" list-product-repos --repo-root "$root" 2>/dev/null)
+  done <<< "$names"
 
   return 1
 }
 
+# Compatibility API: a hub is usable only when it is already the selected root.
+# A hub locator or a neighboring public manifest never authorizes private reads.
 workflow_hub_root_for_ci_policy() {
-  local root="$1"
-  local github_slug="${2:-}"
-  local mode context candidate parent repo_name
-
-  if [ -z "$root" ]; then
-    return 1
-  fi
-
-  if [ -n "${WORKFLOW_HUB_REPO_ROOT:-}" ] && [ -f "${WORKFLOW_HUB_REPO_ROOT}/.ai-dev-workflow.yaml" ]; then
-    mode="$(python3 "$(workflow_config_resolver_script)" mode --repo-root "$WORKFLOW_HUB_REPO_ROOT" --json 2>/dev/null | jq -r '.WORKFLOW_MODE // ""')"
-    if [ "$mode" = "workflow_hub" ]; then
-      printf '%s\n' "$WORKFLOW_HUB_REPO_ROOT"
-      return 0
-    fi
-  fi
-
-  mode="$(python3 "$(workflow_config_resolver_script)" mode --repo-root "$root" --json 2>/dev/null | jq -r '.WORKFLOW_MODE // ""')"
-  if [ "$mode" != "product_repo" ]; then
-    return 1
-  fi
-
-  if [ -z "$github_slug" ]; then
-    context="$(workflow_repository_context "" "$root" 2>/dev/null)" || return 1
-    github_slug="$(workflow_github_repo_from_context "$context")"
-  fi
-  [ -n "$github_slug" ] || return 1
-
-  parent="$(dirname "$root")"
-  for candidate in "$parent"/*; do
-    [ -e "$candidate/.ai-dev-workflow.yaml" ] || continue
-    mode="$(python3 "$(workflow_config_resolver_script)" mode --repo-root "$candidate" --json 2>/dev/null | jq -r '.WORKFLOW_MODE // ""')"
-    if [ "$mode" = "workflow_hub" ]; then
-      repo_name="$(workflow_product_repo_name_for_github_slug "$candidate" "$github_slug" 2>/dev/null || true)"
-      if [ -n "$repo_name" ]; then
-        printf '%s\n' "$candidate"
-        return 0
-      fi
-    fi
-  done
-
-  return 1
+  local root="${1:-}"
+  local mode_json mode
+  [ -n "$root" ] || return 1
+  workflow_local_config_file "$root" >/dev/null || return 2
+  mode_json="$(workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" mode --repo-root "$root" --json)" || return 2
+  mode="$(printf '%s\n' "$mode_json" | jq -r '.WORKFLOW_MODE // ""')" || return 2
+  [ "$mode" = workflow_hub ] || return 1
+  printf '%s\n' "$root"
 }
 
 workflow_merge_ci_policy_into_json() {
@@ -439,6 +511,7 @@ workflow_merge_ci_policy_into_json() {
     printf '%s\n' "$json"
     return 0
   fi
+  workflow_local_config_file "$root" >/dev/null || return 2
 
   if [ -n "$(printf '%s\n' "$json" | jq -r '.ciPolicy // .ci_policy // ""' 2>/dev/null)" ]; then
     printf '%s\n' "$json"
@@ -460,32 +533,26 @@ workflow_merge_ci_policy_into_json() {
     fi
   fi
 
-  local github_slug resolve_root="$root" context ci_policy mode
+  local github_slug context ci_policy mode_json mode
   github_slug="$(printf '%s\n' "$json" | jq -r '.github_repo // ""' 2>/dev/null)"
 
-  mode="$(python3 "$(workflow_config_resolver_script)" mode --repo-root "$root" --json 2>/dev/null | jq -r '.WORKFLOW_MODE // ""')"
-  if [ "$mode" = "product_repo" ]; then
-    local hub_root
-    hub_root="$(workflow_hub_root_for_ci_policy "$root" "$github_slug" 2>/dev/null || true)"
-    if [ -n "$hub_root" ]; then
-      resolve_root="$hub_root"
-      if [ -z "$repo_name" ] && [ -n "$github_slug" ]; then
-        repo_name="$(workflow_product_repo_name_for_github_slug "$hub_root" "$github_slug" 2>/dev/null || true)"
-      fi
-    fi
-  elif [ -z "$repo_name" ] && [ -n "$github_slug" ]; then
-    repo_name="$(workflow_product_repo_name_for_github_slug "$resolve_root" "$github_slug" 2>/dev/null || true)"
+  # CI policy belongs to the selected checkout. Do not discover a hub via
+  # siblings or inherited locators, then re-root later context/private reads.
+  mode_json="$(workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" mode --repo-root "$root" --json)" || return 2
+  mode="$(printf '%s\n' "$mode_json" | jq -r '.WORKFLOW_MODE // ""')" || return 2
+  if [ "$mode" = workflow_hub ] && [ -z "$repo_name" ] && [ -n "$github_slug" ]; then
+    repo_name="$(workflow_product_repo_name_for_github_slug "$root" "$github_slug")" || {
+      local lookup_status=$?
+      [ "$lookup_status" -eq 1 ] || return 2
+    }
   fi
 
-  if [ -n "$github_slug" ] && [ -z "$repo_name" ]; then
+  if [ "$mode" = workflow_hub ] && [ -n "$github_slug" ] && [ -z "$repo_name" ]; then
     printf '%s\n' "$json"
     return 0
   fi
 
-  if ! context="$(workflow_repository_context "$repo_name" "$resolve_root" 2>/dev/null)"; then
-    printf '%s\n' "$json"
-    return 0
-  fi
+  context="$(workflow_command_with_safe_stderr workflow_repository_context "$repo_name" "$root")" || return 2
 
   local resolved_github
   resolved_github="$(workflow_github_repo_from_context "$context")"
@@ -515,11 +582,17 @@ branch_prefix() {
   case "$1" in
     spec/*) printf 'spec\n' ;;
     implementation-plan/*) printf 'implementation-plan\n' ;;
-    feature/*) printf 'feature\n' ;;
+    # feat/* is an alias of feature/* (#1401): one token keeps every consumer
+    # `case` (cleanup, reviewer, next-action) correct without per-site edits.
+    feature/*|feat/*) printf 'feature\n' ;;
     refactor/*) printf 'refactor\n' ;;
     fix/*) printf 'fix\n' ;;
     hotfix/*) printf 'hotfix\n' ;;
     release/*) printf 'release\n' ;;
+    # backport/* is its own class with implementation-branch behavior (#2158,
+    # Option A): consumers list `backport` beside feature|refactor|fix|hotfix.
+    # A bare `backport/` (empty remainder) stays unknown.
+    backport/?*) printf 'backport\n' ;;
     *) printf 'unknown\n' ;;
   esac
 }
@@ -528,8 +601,33 @@ reviewer_for_branch() {
   case "$(branch_prefix "$1")" in
     spec) printf 'spec-reviewer\n' ;;
     implementation-plan) printf 'implementation-plan-reviewer\n' ;;
-    feature|refactor|fix|hotfix) printf 'code-reviewer\n' ;;
+    feature|refactor|fix|hotfix|backport) printf 'code-reviewer\n' ;;
     *) printf 'none\n' ;;
+  esac
+}
+
+# workflow_branch_is_implementation <branch>
+#
+# Returns 0 when <branch> belongs to an implementation branch class according
+# to branch_prefix(): feature (including the feat/ alias, #1401), fix,
+# refactor, hotfix, and backport (including backport/hotfix/*, #2158). A bare
+# `backport/` is `unknown` and returns 1, as do spec, plan, release and any
+# other branch. This is the single source of truth for reviewer-gated
+# implementation-ness (#2183): readiness labels, the Step 7b regression-label
+# checks and the local reviewer's checklist tier read it instead of keeping
+# their own glob lists.
+#
+# Deliberately not routed through this helper (#2183 review):
+#   - workflow_tracker_stage_for_branch: backport/* never owns an item's
+#     tracker Status (a backport carries already-merged work), so only the
+#     feat/ alias is added there.
+#   - run-item-scope-resolver.sh / run-work-router.sh target-token parsing and
+#     run-nested-artifact-guard.sh issue matching: they resolve which work item
+#     a branch belongs to, not whether it is reviewer-gated.
+workflow_branch_is_implementation() {
+  case "$(branch_prefix "${1:-}")" in
+    feature|fix|refactor|hotfix|backport) return 0 ;;
+    *) return 1 ;;
   esac
 }
 
@@ -541,9 +639,10 @@ print_kv() {
 #
 # Returns a JSON array of GitHub check-run names owned by configured review
 # platforms (haystack → Haystack / Review, bugbot → Cursor Bugbot, ronda →
-# Ronda review). Shared by
+# Ronda review, pr-agent → PR-Agent review). Shared by
 # pr-ci-loop.sh (to exclude reviewer checks from the baseline CI set) and
-# pr-review-loop.sh (expensive-reviewer gate baseline-check classification).
+# pr-review-loop.sh (expensive-reviewer gate baseline-check classification),
+# and apply-readiness-labels.sh (release-only CI exclusions).
 # Relocated from pr-ci-loop.sh (#1649) with no behavior change.
 configured_reviewer_check_names_json() {
   local config_file="${1:-}"
@@ -554,7 +653,12 @@ configured_reviewer_check_names_json() {
     config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
   fi
 
-  if [ -f "$config_file" ]; then
+  local platforms
+  if [ "$config_file" = "$(workflow_config_file)" ]; then
+    platforms="$(WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_platforms "$config_file")" || return 2
+  else
+    platforms="$(workflow_config_review_platforms "$config_file")" || return 2
+  fi
     while IFS= read -r platform; do
       platform="$(printf '%s' "$platform" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
       [ -z "$platform" ] && continue
@@ -565,18 +669,14 @@ configured_reviewer_check_names_json() {
         bugbot)
           names+=("${BUGBOT_CHECK_NAME:-Cursor Bugbot}")
           ;;
+        pr-agent)
+          names+=("PR-Agent review")
+          ;;
         ronda)
           names+=("${RONDA_CHECK_NAME:-Ronda review}")
           ;;
       esac
-    done < <(
-      if [ "$config_file" = "$(workflow_config_file)" ]; then
-        WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_platforms "$config_file"
-      else
-        workflow_config_review_platforms "$config_file"
-      fi
-    )
-  fi
+    done <<< "$platforms"
 
   if [ "${#names[@]}" -eq 0 ]; then
     printf '[]\n'
@@ -585,6 +685,29 @@ configured_reviewer_check_names_json() {
 
   printf '%s\n' "${names[@]}" | jq -R . | jq -s .
 }
+
+# Safe reviewer exclusion policy. Unknown or contradictory evidence remains CI;
+# this does not change the ordinary CI verdict policy of any caller.
+# shellcheck disable=SC2034,SC2016 # Shared jq definitions consumed by callers.
+CONFIGURED_REVIEWER_CHECK_JQ='
+def configured_reviewer_check($names):
+  . as $check
+  | (.__typename == "CheckRun")
+    and ((.name | type) == "string")
+    and ((.status | type) == "string")
+    and (.state == null or .state == "")
+    and (($names | index($check.name)) != null)
+    and (
+      ((["QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING", "EXPECTED"]
+        | index($check.status)) != null
+        and ($check.conclusion == null or $check.conclusion == ""))
+      or ($check.status == "COMPLETED"
+        and (($check.conclusion | type) == "string")
+        and ((["SUCCESS", "FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED",
+                "STARTUP_FAILURE", "NEUTRAL", "SKIPPED"]
+          | index($check.conclusion)) != null))
+    );
+'
 
 # STATUS_CHECK_ROLLUP_DEDUPE_JQ — the single statusCheckRollup deduplication
 #
@@ -756,9 +879,10 @@ bot_login_for_platform() {
   esac
 }
 
-print_kv_escaped() {
-  local value="$2" control escaped code octal
-  local LC_ALL=C
+# Escape one bounded chunk into _WORKFLOW_KV_ESCAPED_CHUNK. Callers set
+# LC_ALL=C (dynamic scope) so every expansion below is byte-oriented.
+_workflow_kv_escape_chunk() {
+  local value="$1" control escaped code octal
   value="${value//\\/\\\\}"
   value="${value//$'\r'/\\r}"
   value="${value//$'\n'/\\n}"
@@ -783,7 +907,40 @@ print_kv_escaped() {
       value="${value//$control/$escaped}"
     done
   fi
-  printf '%s=%s\n' "$1" "$value"
+  _WORKFLOW_KV_ESCAPED_CHUNK="$value"
+}
+
+# Bash 3.2's ${var//pattern/replacement} is quadratic in the string length
+# (issue #1539: 58 KB took 18 s). A value longer than one chunk is therefore
+# streamed: read 512 bytes at a time, escape each chunk and print it at once.
+# Slicing or accumulating the whole string would copy it once per chunk and
+# stay quadratic. Every escape maps one byte, or one UTF-8 C1 pair (\302
+# followed by \200-\237), to a fixed spelling, so escaping chunks
+# independently is byte-identical to escaping the whole value as long as no
+# chunk splits such a pair: a chunk-final \302 is carried into the next chunk.
+print_kv_escaped() {
+  local value="$2" chunk="" carry="" status=0
+  local LC_ALL=C
+  if [ "${#value}" -le 512 ]; then
+    _workflow_kv_escape_chunk "$value"
+    printf '%s=%s\n' "$1" "$_WORKFLOW_KV_ESCAPED_CHUNK"
+    return
+  fi
+  printf '%s=' "$1" || status=$?
+  while IFS= read -r -d '' -n 512 chunk || [ -n "$chunk" ]; do
+    chunk="$carry$chunk"
+    carry=""
+    if [ "${chunk: -1}" = $'\302' ]; then
+      carry=$'\302'
+      chunk="${chunk%?}"
+    fi
+    _workflow_kv_escape_chunk "$chunk"
+    printf '%s' "$_WORKFLOW_KV_ESCAPED_CHUNK" || status=$?
+    chunk=""
+  done < <(printf '%s' "$value")
+  # A lone trailing \302 is not a C1 pair and is printed unchanged.
+  printf '%s\n' "$carry" || status=$?
+  return "$status"
 }
 
 soft_suggestion_prefixes() {
@@ -967,7 +1124,7 @@ is_bugbot_explicit_skip_message() {
 is_bugbot_usage_limit_message() {
   local body="$1"
 
-  printf '%s\n' "$body" | grep -Eiq 'usage or spend limit|usage[/-]spend[ -]?limit|usage[ -]?limit|spend[ -]?limit'
+  grep -Eiq 'usage or spend limit|usage[/-]spend[ -]?limit|usage[ -]?limit|spend[ -]?limit' <<< "$body"
 }
 
 open_pr_number_for_branch() {
@@ -1178,87 +1335,47 @@ workflow_config_review_nested_list_declared() {
   ' "$config_file"
 }
 
+# 0 = declaration (including []), 1 = absent, 2 = source/schema failure.
 workflow_config_review_local_list_if_declared() {
-  local config_file="$1"
-  local phase="$2"
-  local key="$3"
-  local local_file
-
+  local config_file="$1" phase="$2" key="$3" status=0 review_root
   workflow_is_default_config_file "$config_file" || return 1
-  local_file="$(workflow_local_config_file)"
-  workflow_config_review_nested_list_declared "$local_file" "$phase" "$key" || return 1
-  workflow_config_review_nested_list "$local_file" "$phase" "$key"
+  review_root="$(workflow_local_config_root 2>/dev/null)" || return 2
+  workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" review-local-list \
+    --repo-root "$review_root" --phase "$phase" --key "$key" || status=$?
+  return "$status"
+}
+
+# Decode/validate selected names before newline transport. One invocation retains
+# local declared-empty precedence and shared legacy fallback without AWK splitting.
+workflow_config_review_list() {
+  local config_file="$1" phase="$2" key="$3" review_root
+  review_root="$(workflow_local_config_root 2>/dev/null)" || return 2
+  local args=(review-list --repo-root "$review_root" --shared-file "$config_file" --phase "$phase" --key "$key")
+  if workflow_is_default_config_file "$config_file" 2>/dev/null; then
+    args+=(--apply-local)
+  fi
+  workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" ${args[@]+"${args[@]}"}
 }
 
 workflow_config_review_on_draft_runner() {
-  local config_file="${1:-$(workflow_config_file)}"
-
-  [ -f "$config_file" ] || return 0
-
-  if workflow_config_review_local_list_if_declared "$config_file" on_draft runner; then
-    return 0
-  fi
-
-  if workflow_config_review_nested_list "$config_file" on_draft runner | grep -q .; then
-    workflow_config_review_nested_list "$config_file" on_draft runner
-  else
-    workflow_config_review_legacy_list "$config_file" internal_reviewers
-  fi
+  workflow_config_review_list "${1:-$(workflow_config_file)}" on_draft runner
 }
 
 workflow_config_review_on_draft_github() {
-  local config_file="${1:-$(workflow_config_file)}"
-
-  [ -f "$config_file" ] || return 0
-
-  if workflow_config_review_local_list_if_declared "$config_file" on_draft github; then
-    return 0
-  fi
-
-  if workflow_config_review_nested_list "$config_file" on_draft github | grep -q .; then
-    workflow_config_review_nested_list "$config_file" on_draft github
-    return 0
-  fi
-
-  if workflow_config_review_legacy_list "$config_file" phase_after_clean | grep -q .; then
-    awk '
-      NR == FNR {
-        exclude[$0] = 1
-        next
-      }
-
-      !($0 in exclude)
-    ' \
-      <(workflow_config_review_legacy_list "$config_file" phase_after_clean) \
-      <(workflow_config_review_legacy_list "$config_file" platforms)
-  fi
+  workflow_config_review_list "${1:-$(workflow_config_file)}" on_draft github
 }
 
 workflow_config_review_on_ready_github() {
-  local config_file="${1:-$(workflow_config_file)}"
-
-  [ -f "$config_file" ] || return 0
-
-  if workflow_config_review_local_list_if_declared "$config_file" on_ready github; then
-    return 0
-  fi
-
-  if workflow_config_review_nested_list "$config_file" on_ready github | grep -q .; then
-    workflow_config_review_nested_list "$config_file" on_ready github
-  elif workflow_config_review_legacy_list "$config_file" phase_after_clean | grep -q .; then
-    workflow_config_review_legacy_list "$config_file" phase_after_clean
-  else
-    workflow_config_review_legacy_list "$config_file" platforms
-  fi
+  workflow_config_review_list "${1:-$(workflow_config_file)}" on_ready github
 }
 
 workflow_config_review_platforms() {
-  local config_file="${1:-$(workflow_config_file)}"
-
-  [ -f "$config_file" ] || return 0
-
-  workflow_config_review_on_draft_github "$config_file"
-  workflow_config_review_on_ready_github "$config_file"
+  local config_file="${1:-$(workflow_config_file)}" draft ready
+  draft="$(workflow_config_review_on_draft_github "$config_file")" || return 2
+  ready="$(workflow_config_review_on_ready_github "$config_file")" || return 2
+  [ -z "$draft" ] || printf '%s\n' "$draft"
+  [ -z "$ready" ] || printf '%s\n' "$ready"
+  return 0
 }
 
 # workflow_config_review_github_reviewer_configured <platform> [config_file]
@@ -1277,13 +1394,12 @@ workflow_config_review_github_reviewer_configured() {
   local platforms
 
   [ -n "$platform" ] || return 1
-  [ -f "$config_file" ] || return 1
 
   # No pipe into `grep -q`: this library runs under `set -euo pipefail`, where
   # grep closing the pipe early kills the producer with SIGPIPE and aborts the
   # caller with 141. Capture first, match against a here-string.
   if ! platforms="$(workflow_config_review_platforms "$config_file")"; then
-    return 1
+    return 2
   fi
 
   grep -Fxq -- "$platform" <<<"$platforms"
@@ -1392,23 +1508,172 @@ workflow_config_review_max_total_cycles() {
   _workflow_config_review_scalar "$config_file" max_total_cycles
 }
 
-workflow_config_review_phase_after_clean_platforms() {
-  local config_file="${1:-$(workflow_config_file)}"
+# Internal helper shared by workflow_config_review_wait_budget and
+# workflow_config_review_wait_budget_keys (#1789). Scans the block mapping
+# review.wait_budgets in .ai-dev-workflow.yaml:
+#
+#   review:
+#     wait_budgets:
+#       bugbot: 2700
+#       local-ai-reviewer: 1500
+#
+# Scope rules:
+#   - only the top-level `review:` section is read; any other top-level key
+#     ends it;
+#   - `wait_budgets:` must sit at the indentation of review's direct children
+#     (the first non-comment line under `review:` fixes that indentation), so
+#     a `wait_budgets:` nested under review.on_ready or a top-level one is
+#     ignored;
+#   - the keys are the lines one level deeper than `wait_budgets:` (the first
+#     non-comment child fixes that indentation); the scope ends at the first
+#     non-comment line indented at or above `wait_budgets:`;
+#   - blank and comment-only lines are skipped everywhere, so `# bugbot: 1800`
+#     never matches;
+#   - the first `wait_budgets:` block and the first occurrence of a key win.
+#
+# mode=value prints the trimmed raw value of key <platform> (surrounding
+# quotes and a trailing `# comment` removed) and exits, or prints nothing.
+# mode=keys prints every key once, in file order.
+# In both modes a `wait_budgets:` line that itself carries a non-comment value
+# (for example a flow mapping `{bugbot: 1800}`) prints the literal `__flow__`
+# and nothing else. Values are never validated here; callers do that.
+_workflow_config_review_wait_budgets_scan() {
+  local config_file="$1"
+  local mode="$2"
+  local want="${3:-}"
 
   [ -f "$config_file" ] || return 0
+
+  awk -v mode="$mode" -v want="$want" '
+    function indent_of(s) {
+      match(s, /^ */)
+      return RLENGTH
+    }
+    function clean(v) {
+      sub(/^[[:space:]]+/, "", v)
+      if (v ~ /^#/) return ""
+      sub(/[[:space:]]+#.*$/, "", v)
+      sub(/[[:space:]]+$/, "", v)
+      if (length(v) >= 2 && (v ~ /^".*"$/ || v ~ /^'"'"'.*'"'"'$/)) {
+        v = substr(v, 2, length(v) - 2)
+      }
+      return v
+    }
+
+    { sub(/\r$/, "") }
+    /^[[:space:]]*$/ { next }
+    /^[[:space:]]*#/ { next }
+
+    /^review:[[:space:]]*(#.*)?$/ {
+      in_review = 1
+      child_ind = -1
+      next
+    }
+    /^[^ ]/ {
+      in_review = 0
+      in_wb = 0
+      next
+    }
+    !in_review { next }
+
+    {
+      ind = indent_of($0)
+      if (in_wb) {
+        if (ind <= wb_ind) {
+          in_wb = 0
+          wb_done = 1
+        } else {
+          if (key_ind < 0) key_ind = ind
+          if (ind == key_ind && $0 ~ /^ +[A-Za-z0-9_.-]+:([[:space:]]|$)/) {
+            line = $0
+            sub(/^ +/, "", line)
+            key = line
+            sub(/:.*$/, "", key)
+            rest = line
+            sub(/^[^:]*:/, "", rest)
+            if (mode == "keys") {
+              if (!(key in seen)) {
+                seen[key] = 1
+                print key
+              }
+            } else if (key == want) {
+              print clean(rest)
+              exit
+            }
+          }
+          next
+        }
+      }
+      if (child_ind < 0) child_ind = ind
+      if (!wb_done && ind == child_ind && $0 ~ /^ +wait_budgets:([[:space:]]|$)/) {
+        rest = $0
+        sub(/^ +wait_budgets:/, "", rest)
+        if (clean(rest) != "") {
+          print "__flow__"
+          exit
+        }
+        in_wb = 1
+        wb_ind = ind
+        key_ind = -1
+      }
+    }
+  ' "$config_file"
+}
+
+# workflow_config_review_wait_budget <platform> [config_file]
+#
+# Reads review.wait_budgets.<platform> (#1789, plan D6) and prints the raw
+# value (trimmed, quotes and trailing comment removed), `__flow__` when
+# `wait_budgets:` is not a block mapping, or nothing when the file, section,
+# block, or key is absent. Callers validate the value
+# (pr-review-loop.sh reviewer_wait_budget_configured).
+workflow_config_review_wait_budget() {
+  local platform="${1:-}"
+  local config_file="${2:-$(workflow_config_file)}"
+
+  [ -n "$platform" ] || return 0
+  _workflow_config_review_wait_budgets_scan "$config_file" value "$platform"
+}
+
+# workflow_config_review_wait_budget_keys [config_file]
+#
+# Prints every key under review.wait_budgets, one per line in file order (or
+# `__flow__` when `wait_budgets:` is not a block mapping). Used for the
+# unsupported-key warning (#1789, plan D6) and to tell a key that is present
+# with an empty value from a missing key.
+workflow_config_review_wait_budget_keys() {
+  local config_file="${1:-$(workflow_config_file)}"
+
+  _workflow_config_review_wait_budgets_scan "$config_file" keys
+}
+
+workflow_config_review_phase_after_clean_platforms() {
+  local config_file="${1:-$(workflow_config_file)}"
 
   workflow_config_review_on_ready_github "$config_file"
 }
 
 workflow_repository_mode() {
-  local repo_root="${1:-$(workflow_repo_root)}"
+  local repo_root
+  if [ "$#" -gt 0 ]; then
+    [ -n "$1" ] || return 2
+    repo_root="$1"
+  else
+    repo_root="$(workflow_local_config_root 2>/dev/null)" || return 2
+  fi
 
   python3 "$(workflow_config_resolver_script)" mode --repo-root "$repo_root"
 }
 
 workflow_repository_context() {
   local target_repo="${1:-}"
-  local repo_root="${2:-$(workflow_repo_root)}"
+  local repo_root
+  if [ "$#" -ge 2 ]; then
+    [ -n "$2" ] || return 2
+    repo_root="$2"
+  else
+    repo_root="$(workflow_local_config_root 2>/dev/null)" || return 2
+  fi
   local args=(resolve --repo-root "$repo_root")
 
   if [ -n "$target_repo" ]; then
@@ -1420,7 +1685,13 @@ workflow_repository_context() {
 
 workflow_validate_repository_context() {
   local target_repo="${1:-}"
-  local repo_root="${2:-$(workflow_repo_root)}"
+  local repo_root
+  if [ "$#" -ge 2 ]; then
+    [ -n "$2" ] || return 2
+    repo_root="$2"
+  else
+    repo_root="$(workflow_local_config_root 2>/dev/null)" || return 2
+  fi
   local require_local="${3:-}"
   local args=(validate --repo-root "$repo_root")
 
@@ -1435,7 +1706,13 @@ workflow_validate_repository_context() {
 }
 
 workflow_review_override_context() {
-  local repo_root="${1:-$(workflow_repo_root)}"
+  local repo_root
+  if [ "$#" -gt 0 ]; then
+    [ -n "$1" ] || return 2
+    repo_root="$1"
+  else
+    repo_root="$(workflow_local_config_root 2>/dev/null)" || return 2
+  fi
 
   python3 "$(workflow_config_resolver_script)" review-overrides --repo-root "$repo_root"
 }
@@ -1940,13 +2217,17 @@ workflow_canonical_tracker_statuses() {
 # workflow_tracker_stage_for_branch <branch>
 #
 # Prints the workflow stage (spec | plan | implementation) that owns a workflow
-# branch. Returns 1 with no output for any other branch (release/*,
-# backport/*, develop-<slug>, ...), which never drives an item's Status here.
+# branch. feat/* is the feature/* alias (#1401) and owns the implementation
+# stage like feature/* (#2183). Returns 1 with no output for any other branch
+# (release/*, backport/*, develop-<slug>, ...), which never drives an item's
+# Status here: a backport carries work whose item Status was already driven by
+# its original implementation branch, so it stays out even though
+# workflow_branch_is_implementation() counts it as reviewer-gated.
 workflow_tracker_stage_for_branch() {
   case "$1" in
     spec/?*) printf 'spec\n' ;;
     implementation-plan/?*) printf 'plan\n' ;;
-    feature/?*|fix/?*|refactor/?*|hotfix/?*) printf 'implementation\n' ;;
+    feature/?*|feat/?*|fix/?*|refactor/?*|hotfix/?*) printf 'implementation\n' ;;
     *) return 1 ;;
   esac
 }
@@ -2071,7 +2352,7 @@ workflow_run_gh_capture_stderr() {
 
 workflow_print_captured_gh_stderr() {
   if [ -n "$__workflow_last_gh_stderr" ]; then
-    printf '%s\n' "$__workflow_last_gh_stderr" | sed 's/^/  gh: /' >&2
+    printf '%s\n' "$__workflow_last_gh_stderr" | workflow_redact_text | sed 's/^/  gh: /' >&2
   fi
 }
 
@@ -2169,14 +2450,25 @@ print(project.get('id') or '', end='')
 # resolves the same literal names). Used by add-backlog-item.sh's
 # post-creation field verification (issue #1778) as well as status/type reads.
 #
-# This intentionally uses repository.issue(...).projectItems instead of
-# `gh project item-list` so single-item status reads/updates do not paginate the
-# entire board and drain the GraphQL budget.
+# The primary lookup is repository.issue(...).projectItems, not
+# `gh project item-list`, so single-item status reads/updates do not paginate
+# the entire board and drain the GraphQL budget (issue #824).
+#
+# That connection can be empty although the card exists: an organization
+# project whose cards were added with `gh project item-add` for issues in a
+# personal repository (which cannot be linked to the org project) is not
+# reported through issue.projectItems. When the GraphQL read succeeds but finds
+# no item for the configured project, this falls back once to the board's
+# filtered candidate result, shared per target through a short-lived file
+# cache (see workflow_github_project_item_from_item_list, issue #1801). Set
+# WORKFLOW_GH_ITEM_LIST_FALLBACK=0 to disable the fallback.
 workflow_github_project_item_for_issue() {
   local issue_number="$1"
   local project_number="$2"
   local project_owner project_id repo_owner repo_name response
   local cursor page_state item_json has_next end_cursor page_count line missing_fields type_field_name
+  local seen_cursors="|"
+  local graphql_exhausted="false"
   local -a graphql_args
 
   case "$issue_number" in
@@ -2223,7 +2515,7 @@ workflow_github_project_item_for_issue() {
         query($owner: String!, $repo: String!, $issueNumber: Int!, $typeFieldName: String!, $after: String) {
           repository(owner: $owner, name: $repo) {
             issue(number: $issueNumber) {
-              projectItems(first: 100, after: $after) {
+              projectItems(first: 100, after: $after, includeArchived: true) {
                 nodes {
                   id
                   project { id number }
@@ -2276,12 +2568,27 @@ try:
     data = json.loads(sys.stdin.read(), strict=False)
 except Exception:
     sys.exit(2)
+if data.get('errors'):
+    sys.exit(2)
 issue = (((data.get('data') or {}).get('repository') or {}).get('issue') or {})
 project_items = issue.get('projectItems') or {}
+if not isinstance(project_items, dict) or not isinstance(project_items.get('nodes'), list):
+    sys.exit(2)
+if not isinstance(project_items.get('pageInfo'), dict) or type(project_items['pageInfo'].get('hasNextPage')) is not bool:
+    sys.exit(2)
+if any(not isinstance(item, dict) for item in project_items['nodes']):
+    sys.exit(2)
+if project_items['pageInfo']['hasNextPage'] and not project_items['pageInfo'].get('endCursor'):
+    sys.exit(2)
+project_matches = [item for item in project_items['nodes'] if isinstance(item.get('project'), dict) and item['project'].get('id') == project_id]
+if len(project_matches) > 1 and any(item != project_matches[0] for item in project_matches[1:]):
+    sys.exit(2)
 match = ''
 missing_fields = ''
 for item in project_items.get('nodes') or []:
     project = item.get('project') or {}
+    if not isinstance(project, dict):
+        sys.exit(2)
     if project.get('id') == project_id:
         status_value = item.get('status') or item.get('fieldValueByName') or {}
         content = item.get('content') or {}
@@ -2368,6 +2675,7 @@ EOF
       return 0
     fi
     if [ "$has_next" != "true" ] || [ -z "$end_cursor" ]; then
+      graphql_exhausted="true"
       break
     fi
     page_count=$((page_count + 1))
@@ -2375,10 +2683,119 @@ EOF
       echo "Warning: project item lookup exceeded pagination limit for issue #${issue_number}; tracker status not read." >&2
       break
     fi
+    case "$seen_cursors" in
+      *"|${end_cursor}|"*)
+        echo "Warning: repeated project membership cursor for issue #${issue_number}; tracker status not read." >&2
+        break
+        ;;
+    esac
+    seen_cursors="${seen_cursors}${end_cursor}|"
     cursor="$end_cursor"
   done
 
+  # issue #1801: the GraphQL read completed without an item for the configured
+  # project. That is not proof the card is absent (org project + unlinked
+  # personal repository), so consult the board itself before reporting "not
+  # on board".
+  if [ "$graphql_exhausted" = "true" ] && [ "${WORKFLOW_GH_ITEM_LIST_FALLBACK:-1}" != "0" ]; then
+    workflow_github_project_item_from_item_list \
+      "$issue_number" "$project_number" "$project_owner" "$project_id" \
+      "${repo_owner}/${repo_name}" "$type_field_name"
+    return 0
+  fi
+
   printf ''
+}
+
+# workflow_github_project_item_list_cache_file <project_owner> <project_number>
+#
+# Prints the per-process cache file path for one board's
+# `gh project item-list` result, creating the private cache directory when
+# needed. Prints nothing (caching disabled, never an error) when the
+# directory cannot be created or is not a real directory owned by this user.
+#
+# The file name carries $$, which bash keeps equal to the top-level script's
+# PID inside command substitutions, so `status="$(get_tracker_status_for_issue
+# N)"` callers — whose in-memory globals are discarded with the subshell —
+# still share one board scan per process. Directory override:
+# WORKFLOW_GH_ITEM_LIST_CACHE_DIR (default ${TMPDIR:-/tmp}/workflow-gh-item-list-<uid>).
+workflow_github_project_item_list_cache_file() {
+  local project_owner="$1"
+  local project_number="$2"
+  local cache_dir safe_owner
+
+  cache_dir="$(_workflow_github_project_item_list_cache_dir)"
+  if [ -z "$cache_dir" ]; then
+    return 0
+  fi
+  safe_owner="$(printf '%s' "$project_owner" | tr -c 'A-Za-z0-9-' '_')"
+  printf '%s/%s-%s-%s.json' "$cache_dir" "$$" "$safe_owner" "$project_number"
+}
+
+# _workflow_github_project_item_list_cache_dir
+#
+# Prints the private item-list cache directory, creating it when needed, or
+# nothing when it cannot be created or is not a real directory owned by this
+# user (caching is then disabled).
+_workflow_github_project_item_list_cache_dir() {
+  local cache_dir
+  cache_dir="${WORKFLOW_GH_ITEM_LIST_CACHE_DIR:-${TMPDIR:-/tmp}/workflow-gh-item-list-$(id -u 2>/dev/null || echo user)}"
+  cache_dir="${cache_dir%/}"
+  if [ ! -d "$cache_dir" ]; then
+    (umask 077 && mkdir -p "$cache_dir") 2>/dev/null || return 0
+  fi
+  if [ -L "$cache_dir" ] || [ ! -d "$cache_dir" ] || [ ! -O "$cache_dir" ]; then
+    return 0
+  fi
+  printf '%s' "$cache_dir"
+}
+
+# workflow_github_project_item_list_cache_invalidate
+#
+# Drops every target/project candidate result cached by this process. Called after a successful
+# `gh project item-add` (so the next lookup sees the new card) and after every
+# successful project field mutation (Status, Type, Priority, Size), so a
+# fallback read never reports a value this process has just overwritten.
+workflow_github_project_item_list_cache_invalidate() {
+  local cache_dir
+  cache_dir="$(_workflow_github_project_item_list_cache_dir)"
+  if [ -n "$cache_dir" ]; then
+    rm -f "$cache_dir/$$-"*.json 2>/dev/null || true
+  fi
+  return 0
+}
+
+# workflow_github_project_item_from_item_list <issue_number> <project_number> <project_owner> <project_id> <owner/repo> <type_field_name>
+#
+# Fallback for workflow_github_project_item_for_issue (issue #1801). Reads the
+# project with one filtered GraphQL page per target/project/selector, cached
+# within WORKFLOW_GH_ITEM_LIST_CACHE_TTL_MINUTES (default 5), and prints the
+# same compact JSON shape for the card whose content is <owner/repo>#<issue>.
+# The join is by (repository, number), never by number alone, using
+# WORKFLOW_PROJECT_ITEM_REPO_JQ_DEFS (#1804): an org board can hold another
+# repository's issue with the same number. Proven absence returns compact JSON
+# with membership=absent; unreadable/capped reads print nothing.
+#
+# Cache files older than an hour are swept on every write, so files left by
+# exited processes do not accumulate; no EXIT trap is needed.
+workflow_github_project_item_from_item_list() {
+  local issue_number="$1"
+  local project_number="$2"
+  local project_owner="$3"
+  local project_id="$4"
+  local repo_slug="$5"
+  local type_field_name="$6"
+  local cache_dir ttl
+  cache_dir="$(_workflow_github_project_item_list_cache_dir)"
+  ttl="${WORKFLOW_GH_ITEM_LIST_CACHE_TTL_MINUTES:-5}"
+  case "$ttl" in ''|*[!0-9]*) ttl=5 ;; esac
+  # A failed bounded lookup is unknown; preserve existing empty-read warnings.
+  if ! python3 "$(workflow_script_dir)/workflow-project-reader.py" --fallback \
+    --number "$issue_number" --project-id "$project_id" --repo "$repo_slug" \
+    --type-field "$type_field_name" --cache-dir "$cache_dir" --cache-pid "$$" --ttl "$ttl"; then
+    printf ''
+  fi
+  return 0
 }
 
 workflow_github_project_status_field_json() {
@@ -2767,12 +3184,17 @@ ensure_on_project_board() {
     return 0
   fi
   item_json="$(workflow_github_project_item_for_issue "$issue_number" "$project_number")"
-  if [ -n "$item_json" ]; then
+  if [ -n "$item_json" ] && [ "$(printf '%s' "$item_json" | jq -r '.item_id // empty')" != "" ]; then
     echo "Board membership check: issue #${issue_number} already on project board."
     return 0
   fi
 
-  # Issue is not on the board — add it.
+  if [ -z "$item_json" ] || [ "$(printf '%s' "$item_json" | jq -r '.membership // empty')" != "absent" ]; then
+    echo "Warning: issue #${issue_number} board membership is unknown; skipping board-add."
+    return 0
+  fi
+
+  # Proven absent on the configured board — use the existing add path.
   repo_owner="$(workflow_resolve_github_repo_owner)"
   repo_name="$(workflow_resolve_github_repo_name)"
   if [ -z "$repo_owner" ] || [ -z "$repo_name" ]; then
@@ -2792,6 +3214,10 @@ ensure_on_project_board() {
   fi
 
   echo "Board membership check: issue #${issue_number} added to project board."
+
+  # The membership read above may have cached a target read that predates this
+  # card (issue #1801); drop it so the status update below can find the item.
+  workflow_github_project_item_list_cache_invalidate
 
   # Set initial status for the newly added item.
   update_tracker_status_best_effort "$issue_number" "$initial_status"
@@ -2821,11 +3247,14 @@ ensure_on_project_board() {
 #   tracker-status-for.sh) rather than typing it; see
 #   docs/workflow/development-workflow/tracker-status-mapping.md.
 # - Respects status progression ordering and never rolls status backward
-#   (GitHub Projects path only; ordering is not enforced for Linear).
+#   unless the caller passes allow-backward (GitHub Projects path only;
+#   ordering is not enforced for Linear). For the stale "In Development"
+#   correction use workflow_correct_stale_in_development_status instead of
+#   passing allow-backward by hand (issue #1811).
 # - Owner is resolved via workflow_resolve_github_project_owner (see that function
 #   for the tiered fallback chain: env var → gh repo view → git remote URL).
 # - project_number falls back to issue_tracker.project_number in .ai-dev-workflow.yaml.
-update_tracker_status_best_effort() {
+_workflow_update_tracker_status_best_effort_impl() {
   local issue_number="$1"
   local status_label="$2"
   local required_current_status="${3:-}"
@@ -2964,6 +3393,7 @@ print(item.get('status') or '', end='')
         }
       }
     '; then
+    workflow_github_project_item_list_cache_invalidate
     printf '%s' "$__workflow_last_gh_stdout"
     printf '\nTRACKER_STATUS_APPLIED issue=%s status=%s\n' "$issue_number" "'${status_label}'"
   else
@@ -2971,6 +3401,89 @@ print(item.get('status') or '', end='')
     workflow_print_captured_gh_stderr
     echo "TRACKER_STATUS_UPDATE_FAILED issue=${issue_number} requested='${status_label}' reason=mutation_failed"
   fi
+}
+
+# Session hooks preserve the legacy best-effort adapter exit contract. The
+# durable journal, inspected by the composed caller, owns completion evidence.
+workflow_merge_budget_helper() {
+  local helper_dir
+  helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  python3 "$helper_dir/workflow-merge-budget.py" "$@"
+}
+
+workflow_merge_budget_before() {
+  local phase="$1" step="$2" evidence token
+  shift 2
+  evidence="$(workflow_merge_budget_helper before-step --session "$WORKFLOW_MERGE_BUDGET_SESSION" \
+    --repo "$WORKFLOW_MERGE_BUDGET_REPO" --pr "$WORKFLOW_MERGE_BUDGET_PR" \
+    --phase "$phase" --step "$step" --executor-pid "$$" "$@")" || return 1
+  token="$(printf '%s' "$evidence" | jq -er '.token')" || return 1
+  export WORKFLOW_MERGE_BUDGET_TOKEN="$token"
+}
+
+workflow_merge_budget_after() {
+  local phase="$1" step="$2" exit_code="$3"
+  shift 3
+  local retain=()
+  case "$phase" in local_merge|base_push) retain+=(--retain-executor) ;; esac
+  workflow_merge_budget_helper after-step ${retain[@]+"${retain[@]}"} --session "$WORKFLOW_MERGE_BUDGET_SESSION" \
+    --repo "$WORKFLOW_MERGE_BUDGET_REPO" --pr "$WORKFLOW_MERGE_BUDGET_PR" \
+    --phase "$phase" --step "$step" --exit-code "$exit_code" "$@"
+}
+
+update_tracker_status_best_effort() {
+  if [ -z "${WORKFLOW_MERGE_BUDGET_SESSION:-}" ]; then
+    _workflow_update_tracker_status_best_effort_impl "$@"
+    return $?
+  fi
+  local binding step provider
+  provider="$(workflow_normalize_issue_tracker_provider "$(workflow_issue_tracker_provider_raw)")"
+  case "$provider" in github_projects|linear) ;; *) return 0 ;; esac
+  binding="$(workflow_merge_budget_helper check --session "$WORKFLOW_MERGE_BUDGET_SESSION" \
+    --repo "${WORKFLOW_MERGE_BUDGET_REPO:-}" --pr "${WORKFLOW_MERGE_BUDGET_PR:-0}" \
+    --phase tracker --issue "$1" --executor-pid "$$")" || return 0
+  step="$(printf '%s' "$binding" | jq -er '.stepId')" || return 0
+  if [ "$(printf '%s' "$binding" | jq -r '.nestedExecutionAuthorized')" = true ]; then
+    _workflow_update_tracker_status_best_effort_impl "$@"
+    return $?
+  fi
+  local helper_dir
+  helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  workflow_merge_budget_helper run-step --session "$WORKFLOW_MERGE_BUDGET_SESSION" \
+    --repo "$WORKFLOW_MERGE_BUDGET_REPO" --pr "$WORKFLOW_MERGE_BUDGET_PR" \
+    --phase tracker --step "$step" --issue "$1" --status "$2" -- \
+    bash -c 'source "$1/workflow-lib.sh"; shift; _workflow_update_tracker_status_best_effort_impl "$@"' \
+      budget-tracker "$helper_dir" "$@" || return 0
+  return 0
+}
+
+# workflow_correct_stale_in_development_status <issue_number>
+#
+# The stale-tracker-status correction of Protocol 90 ("Stale `In Development`
+# correction") and Protocol 91 (its BATCH_CONTEXT equivalent), issue #1811.
+#
+# update_tracker_status_best_effort refuses every backward move unless the
+# caller passes allow-backward, so a plain "Plan Ready" call against an item at
+# "In Development" is always skipped as a rollback. This helper is the one
+# sanctioned backward move for that step, and it is bounded on both ends:
+# - the target is fixed to "Plan Ready"; callers cannot choose another status;
+# - the source must be exactly "In Development" (required_current_status), so
+#   an item at any other Status, including one further along such as
+#   "Development in Review", "Merged" or "Released", is skipped with no write.
+# Only that one pair receives allow-backward; every other caller keeps the
+# default rollback guard.
+#
+# The caller still owns the stale evidence (no implementation branch and no
+# open PR for the item) and must establish it before calling. Output and exit
+# status are those of update_tracker_status_best_effort: the reset happened
+# only when the output carries a TRACKER_STATUS_APPLIED line.
+workflow_correct_stale_in_development_status() {
+  local issue_number="${1:-}"
+  if [ -z "$issue_number" ]; then
+    echo "Warning: no issue number given; skipping stale 'In Development' correction."
+    return 0
+  fi
+  update_tracker_status_best_effort "$issue_number" "Plan Ready" "In Development" "allow-backward"
 }
 
 # workflow_github_milestone_number <version>
@@ -3308,6 +3821,7 @@ print((data.get('options') or {}).get(sys.argv[1]) or '', end='')
         }
       }
     '; then
+    workflow_github_project_item_list_cache_invalidate
     printf '%s' "$__workflow_last_gh_stdout"
   else
     if [ "$required" = "required" ]; then
@@ -3733,6 +4247,7 @@ print((data.get('options') or {}).get(sys.argv[1]) or '', end='')
         }
       }
     '; then
+    workflow_github_project_item_list_cache_invalidate
     printf '%s' "$__workflow_last_gh_stdout"
   else
     if [ "$required" = "required" ]; then
@@ -3777,6 +4292,191 @@ update_tracker_size_best_effort() {
   local issue_number="$1"
   local size_value="$2"
   update_tracker_named_field_best_effort "$issue_number" "Size" "$size_value" "required"
+}
+
+# --- Exhaustive open-issue / project-item reads (#1804) ---------------------
+#
+# `gh issue list --limit N` and `gh project item-list --limit N` are fetch
+# caps, not exhaustive queries: gh paginates internally only up to N records
+# and silently drops the rest. The two helpers below re-issue the read with a
+# larger cap until the result is provably complete, up to a deliberately
+# chosen hard bound (WORKFLOW_GH_LIST_MAX_RECORDS). Past that bound they
+# refuse to return a partial list (exit 3) rather than silently truncating.
+#
+# The first request always uses the historical 1000-record cap, so a
+# repository or board below that size still costs exactly one request.
+WORKFLOW_GH_LIST_INITIAL_RECORDS=1000
+WORKFLOW_GH_LIST_MAX_RECORDS=64000
+
+# _workflow_gh_list_next_limit <current-limit> [<reported-total>]
+#
+# Prints the next fetch cap: double the current cap, or the reported total
+# when that is known and larger — always clamped to
+# WORKFLOW_GH_LIST_MAX_RECORDS.
+_workflow_gh_list_next_limit() {
+  local current="$1" total="${2:-}" next
+  next=$((current * 2))
+  case "$total" in
+    ''|*[!0-9]*) ;;
+    *) [ "$total" -gt "$next" ] && next="$total" ;;
+  esac
+  [ "$next" -gt "$WORKFLOW_GH_LIST_MAX_RECORDS" ] && next="$WORKFLOW_GH_LIST_MAX_RECORDS"
+  printf '%s\n' "$next"
+}
+
+# workflow_gh_list_open_issues_exhaustive <owner/repo>
+#
+# Prints every open issue of <owner/repo> as the JSON array produced by
+# `gh issue list --json number,title,labels,createdAt,url`.
+#
+# Completeness rule: a response shorter than the requested cap is complete
+# (gh stopped because the repository ran out of open issues). A response
+# exactly as long as the cap may be truncated, so the read is repeated with a
+# doubled cap.
+#
+# Exit codes:
+#   0 — complete; stdout is gh's response (may be blank — callers that must
+#       distinguish blank from "no open issues" validate it themselves)
+#   1 — gh failed
+#   2 — the response is not blank and not a JSON array
+#   3 — still possibly truncated at WORKFLOW_GH_LIST_MAX_RECORDS; nothing printed
+workflow_gh_list_open_issues_exhaustive() {
+  local repo_slug="$1"
+  local limit="$WORKFLOW_GH_LIST_INITIAL_RECORDS" out count
+
+  while :; do
+    if ! out="$(gh issue list --repo "$repo_slug" --state open --limit "$limit" --json number,title,labels,createdAt,url 2>/dev/null)"; then
+      return 1
+    fi
+    if [ -z "$out" ]; then
+      return 0
+    fi
+    if ! count="$(printf '%s' "$out" | jq -er 'if type == "array" then length else error("not an array") end' 2>/dev/null)"; then
+      return 2
+    fi
+    if [ "$count" -lt "$limit" ]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    if [ "$limit" -ge "$WORKFLOW_GH_LIST_MAX_RECORDS" ]; then
+      return 3
+    fi
+    limit="$(_workflow_gh_list_next_limit "$limit")"
+  done
+}
+
+# workflow_gh_project_items_exhaustive <project-number> <owner> [<query>]
+#
+# Prints every item of a GitHub Project as the JSON object produced by
+# `gh project item-list --format json` (optionally filtered by <query>).
+#
+# Completeness rule: gh reports the (query-filtered) board size as the
+# top-level `totalCount` — verified against a live
+# `gh project item-list --format json` call for #1804 (a full fetch returned
+# exactly totalCount items, filtered and unfiltered). When totalCount is
+# present it alone decides completeness: the response is complete once it
+# holds totalCount items, and a response shorter than both the cap and
+# totalCount is incomplete (exit 3), never accepted. Only when totalCount is
+# absent does the issue read's shorter-than-cap rule apply.
+#
+# Exit codes:
+#   0 — complete; stdout is gh's response
+#   1 — gh failed
+#   2 — the response is not a JSON object with an `items` array
+#   3 — incomplete: still truncated at WORKFLOW_GH_LIST_MAX_RECORDS, or gh
+#       returned fewer items than its own totalCount; nothing printed
+workflow_gh_project_items_exhaustive() {
+  local project_number="$1" owner="$2" query="${3:-}"
+  local limit="$WORKFLOW_GH_LIST_INITIAL_RECORDS" out counts count total
+  local -a query_args=()
+
+  if [ -n "$query" ]; then
+    query_args=(--query "$query")
+  fi
+
+  while :; do
+    if ! out="$(gh project item-list "$project_number" --owner "$owner" --limit "$limit" --format json ${query_args[@]+"${query_args[@]}"} 2>/dev/null)"; then
+      return 1
+    fi
+    if ! counts="$(printf '%s' "$out" | jq -er 'if type == "object" and (.items | type) == "array" then "\(.items | length) \(.totalCount // "")" else error("not an item list") end' 2>/dev/null)"; then
+      return 2
+    fi
+    count="${counts%% *}"
+    total="${counts#* }"
+    case "$total" in
+      ''|*[!0-9]*) total="" ;;
+    esac
+    if [ -n "$total" ]; then
+      # gh reported the board size: that alone decides completeness.
+      if [ "$count" -ge "$total" ]; then
+        printf '%s\n' "$out"
+        return 0
+      fi
+      # gh stopped short of its own reported total although the cap
+      # allowed more — a larger cap cannot help; refuse the partial list.
+      if [ "$count" -lt "$limit" ]; then
+        return 3
+      fi
+    elif [ "$count" -lt "$limit" ]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    if [ "$limit" -ge "$WORKFLOW_GH_LIST_MAX_RECORDS" ]; then
+      return 3
+    fi
+    limit="$(_workflow_gh_list_next_limit "$limit" "$total")"
+  done
+}
+
+# jq definitions shared by every project-item -> open-issue join (#1804).
+#
+# Issue numbers are unique only within one repository; an organization-owned
+# project can span several repositories, so a join by .content.number alone
+# can attach a foreign repository's board item to this repository's open
+# issue of the same number. item_repo_slug($item) resolves the item's own
+# repository from the live `gh project item-list --format json` content
+# schema — `content.repository` is "owner/repo" (verified live for #1804) —
+# falling back to the owner/repo segment of `content.url`, and lowercases it
+# (GitHub owner/repo names are case-insensitive). A legacy URL-form
+# `content.repository` is also accepted. It yields "" when neither field
+# identifies a repository (for example a draft issue); callers must treat ""
+# as NOT this repository — the join fails closed.
+# shellcheck disable=SC2016  # jq program text, not shell expansion
+WORKFLOW_PROJECT_ITEM_REPO_JQ_DEFS='
+  def item_repo_slug($item):
+    ( ($item.content.repository // "") | if type == "string" then . else "" end
+      | sub("^https?://[^/]+/"; "") | sub("/+$"; "") ) as $repo
+    | ( ($item.content.url // "") | if type == "string" then . else "" end ) as $url
+    | ( if $repo != "" then $repo
+        else (( $url | capture("^https?://[^/]+/(?<slug>[^/]+/[^/]+)/") | .slug ) // "")
+        end )
+    | ascii_downcase;
+
+  def same_repo_item($item; $repoSlug):
+    item_repo_slug($item) as $slug
+    | $slug != "" and $slug == ($repoSlug | ascii_downcase);
+
+  # Open issues keyed by number, so the join is one lookup per board item
+  # rather than a scan of every open issue.
+  def issue_index:
+    map(select(.number != null) | {key: (.number | tostring), value: .})
+    | from_entries;
+'
+
+# workflow_json_to_tmpfile <json> — writes <json> to a new temp file and
+# prints its path. Large JSON (tens of thousands of open issues) must reach
+# jq through a file (--slurpfile), never as a single --argjson argument:
+# one argument that large exceeds the OS argument-size limit and jq fails
+# with "Argument list too long" (#1804). printf is a shell builtin, so it
+# is not subject to that limit. The caller removes the file.
+workflow_json_to_tmpfile() {
+  local json="$1" tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/workflow-json.XXXXXX")" || return 1
+  if ! printf '%s' "$json" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  printf '%s\n' "$tmp"
 }
 
 # list_open_workflow_type_issues
@@ -3845,26 +4545,62 @@ list_open_workflow_type_issues() {
   fi
   repo_slug="${repo_owner}/${repo_name}"
 
-  if ! open_issues="$(gh issue list --repo "$repo_slug" --state open --limit 1000 --json number,title,labels,createdAt,url 2>/dev/null)"; then
-    echo "Warning: failed to list open GitHub issues; cannot discover Workflow Type issues." >&2
-    printf '[]\n'
-    return 0
-  fi
+  local _lowti_read_rc=0
+  open_issues="$(workflow_gh_list_open_issues_exhaustive "$repo_slug")" || _lowti_read_rc=$?
+  case "$_lowti_read_rc" in
+    0) ;;
+    3)
+      echo "Warning: more than ${WORKFLOW_GH_LIST_MAX_RECORDS} open GitHub issues; refusing a truncated list, cannot discover Workflow Type issues." >&2
+      printf '[]\n'
+      return 0
+      ;;
+    *)
+      echo "Warning: failed to list open GitHub issues; cannot discover Workflow Type issues." >&2
+      printf '[]\n'
+      return 0
+      ;;
+  esac
   if [ -z "$open_issues" ]; then
     printf '[]\n'
     return 0
   fi
 
-  if ! project_items="$(gh project item-list "$project_number" --owner "$owner" --limit 1000 --format json 2>/dev/null)"; then
-    echo "Warning: failed to list GitHub Project items; cannot discover Workflow Type issues." >&2
-    printf '[]\n'
-    return 0
-  fi
+  _lowti_read_rc=0
+  project_items="$(workflow_gh_project_items_exhaustive "$project_number" "$owner")" || _lowti_read_rc=$?
+  case "$_lowti_read_rc" in
+    0) ;;
+    2)
+      echo "Warning: failed to parse GitHub Project items while discovering Workflow Type issues." >&2
+      printf '[]\n'
+      return 0
+      ;;
+    3)
+      echo "Warning: GitHub Project ${project_number} item list is incomplete (more than ${WORKFLOW_GH_LIST_MAX_RECORDS} items, or fewer items than its reported totalCount); refusing a truncated list, cannot discover Workflow Type issues." >&2
+      printf '[]\n'
+      return 0
+      ;;
+    *)
+      echo "Warning: failed to list GitHub Project items; cannot discover Workflow Type issues." >&2
+      printf '[]\n'
+      return 0
+      ;;
+  esac
 
   _lowti_preferred_field="$(workflow_issue_tracker_custom_field type_field "$(workflow_effective_config_file || true)")"
   _lowti_candidate_keys_json="$(_workflow_lowti_candidate_keys_json "$_lowti_preferred_field")"
 
-  if ! _lowti_result_json="$(printf '%s' "$project_items" | jq --argjson open "$open_issues" --argjson candidate_keys "$_lowti_candidate_keys_json" '
+  # Open issues reach jq through a file, never one --argjson argument, which
+  # would exceed the OS argument-size limit for large repositories (#1804).
+  local _lowti_open_file _lowti_join_rc=0
+  if ! _lowti_open_file="$(workflow_json_to_tmpfile "$open_issues")"; then
+    echo "Warning: could not stage open GitHub issues for the project join; cannot discover Workflow Type issues." >&2
+    printf '[]\n'
+    return 0
+  fi
+
+  # Join by (repository, number), never by number alone — see
+  # WORKFLOW_PROJECT_ITEM_REPO_JQ_DEFS (#1804).
+  _lowti_result_json="$(printf '%s' "$project_items" | jq --slurpfile openDocs "$_lowti_open_file" --argjson candidate_keys "$_lowti_candidate_keys_json" --arg repoSlug "$repo_slug" "$WORKFLOW_PROJECT_ITEM_REPO_JQ_DEFS"'
     def terminal($status):
       ($status // "") as $s
       | ($s == "Done" or $s == "Merged" or $s == "Released" or $s == "Cancelled");
@@ -3872,7 +4608,8 @@ list_open_workflow_type_issues() {
     def item_type($item):
       ( [ $candidate_keys[] as $k | ($item[$k] // "") ] | map(select(. != "")) | first ) // "";
 
-    ( [ .items[] | keys[] ] | unique ) as $item_keys
+    ($openDocs[0] | issue_index) as $openByNumber
+    | ( [ .items[] | keys[] ] | unique ) as $item_keys
     | ( [ $candidate_keys[] | select(. as $k | $item_keys | index($k) != null) ] ) as $matched_keys
     | {
         matched_keys: $matched_keys,
@@ -3881,7 +4618,8 @@ list_open_workflow_type_issues() {
         results: [ .items[]
           | select(item_type(.) == "Workflow")
           | . as $item
-          | ($open[] | select(.number == $item.content.number)) as $issue
+          | select(same_repo_item($item; $repoSlug))
+          | ($openByNumber[($item.content.number | tostring)] // empty) as $issue
           | select(terminal($item.status) | not)
           | {
               number: $issue.number,
@@ -3894,7 +4632,9 @@ list_open_workflow_type_issues() {
             }
         ]
       }
-  ' 2>/dev/null)"; then
+  ' 2>/dev/null)" || _lowti_join_rc=$?
+  rm -f "$_lowti_open_file"
+  if [ "$_lowti_join_rc" -ne 0 ]; then
     echo "Warning: failed to parse GitHub Project items while discovering Workflow Type issues." >&2
     printf '[]\n'
     return 0
@@ -3964,29 +4704,33 @@ _workflow_lowti_candidate_keys_json() {
 # reuse the same mapping without a second convention.
 extract_github_issue_number() {
   local dev_path="$1"
-  local doc_files=() issue_number="" line
+  local doc_files=() issue_number="" line f slug
+  local issue_pattern='^\*\*Issue\*\*:[[:space:]]*\[?#([0-9]+)'
 
   while IFS= read -r f; do
     doc_files+=("$f")
   done < <(find "$dev_path" -maxdepth 1 -name '*.md' | sort)
 
-  # Scan markdown files for "**Issue**: #NNN" or "**Issue**: [#NNN](...)"
-  for f in "${doc_files[@]}"; do
+  # Keep sorted-document/first-complete-line precedence. Bash's ERE matcher
+  # avoids launching grep (and a pipeline) for every line of every document.
+  # ${arr[@]+"${arr[@]}"}: an empty array under `set -u` is an unbound-variable
+  # error in bash 3.2 (macOS /bin/bash); bash 4.4+ treats it as empty.
+  for f in ${doc_files[@]+"${doc_files[@]}"}; do
     while IFS= read -r line; do
-      # Match: **Issue**: #123  or  **Issue**: [#123](url)
-      if printf '%s\n' "$line" | grep -qE '^\*\*Issue\*\*:[[:space:]]*\[?#[0-9]+'; then
-        issue_number="$(printf '%s\n' "$line" | grep -oE '#[0-9]+' | head -1 | tr -d '#')"
+      if [[ "$line" =~ $issue_pattern ]]; then
+        issue_number="${BASH_REMATCH[1]}"
         break 2
       fi
     done < "$f"
   done
 
-  # Fallback: extract leading issue number from folder slug (e.g. "291-some-slug").
   if [ -z "$issue_number" ]; then
-    local slug
-    slug="$(basename "$dev_path" | sed 's/^[0-9]\{14\}_//')"
-    if printf '%s\n' "$slug" | grep -qE '^[0-9]+-'; then
-      issue_number="$(printf '%s\n' "$slug" | grep -oE '^[0-9]+')"
+    slug="$(basename "$dev_path")"
+    if [[ "$slug" =~ ^[0-9]{14}_(.*)$ ]]; then
+      slug="${BASH_REMATCH[1]}"
+    fi
+    if [[ "$slug" =~ ^([0-9]+)- ]]; then
+      issue_number="${BASH_REMATCH[1]}"
     fi
   fi
 
@@ -4040,7 +4784,7 @@ workflow_branch_ref_evidence() {
   for prefix in spec implementation-plan feature fix refactor hotfix; do
     while IFS= read -r ref; do
       [ -z "$ref" ] && continue
-      if printf '%s\n' "$ref" | grep -qE "^([A-Za-z][A-Za-z0-9]{0,7}-)?${issue_number}(-|\$)"; then
+      if grep -qE "^([A-Za-z][A-Za-z0-9]{0,7}-)?${issue_number}(-|\$)" <<< "$ref"; then
         printf 'present\n'
         return 0
       fi
@@ -4164,15 +4908,20 @@ workflow_branch_pr_evidence() {
   fi
 }
 
-# workflow_branch_pr_evidence_single_item <issue_number> <tracker_read_deferred> <pull_requests_json>
+# workflow_branch_pr_evidence_single_item <issue_number> <tracker_read_deferred> <pull_requests_json> [pr_evidence_unavailable]
 #
 # Single-item-path combiner: live branch (both ref namespaces, local `git
 # show-ref`, no API call) + the PR evidence already carried in the resolved
 # scope JSON. Costs no extra tracker/API call, per #1583's tracker-read-cost
 # accounting. A deferred (Linear placeholder) scope is always `unavailable`.
+# <pr_evidence_unavailable> is the scope item's `prEvidenceUnavailable` value
+# (#1805): when `true`, the resolver's PR lookup could not complete, so an
+# empty PR list reads as `unavailable` rather than `none`. A matching PR still
+# reads as `present`. Omitted or any other value keeps the prior behavior.
 # Prints one of: present | none | unavailable.
 workflow_branch_pr_evidence_single_item() {
   local issue_number="$1" tracker_read_deferred="$2" prs_json="$3"
+  local pr_evidence_unavailable="${4:-false}"
   local ref_evidence json_evidence
 
   if [ "$tracker_read_deferred" = "true" ]; then
@@ -4190,6 +4939,9 @@ workflow_branch_pr_evidence_single_item() {
   if [ "$json_evidence" = "present" ]; then
     printf 'present\n'
     return 0
+  fi
+  if [ "$pr_evidence_unavailable" = "true" ]; then
+    json_evidence="unavailable"
   fi
 
   if [ "$ref_evidence" = "unavailable" ] || [ "$json_evidence" = "unavailable" ]; then
@@ -4246,22 +4998,301 @@ reviewer_loop_history_extract_latest_json() {
 }
 
 reviewer_loop_history_select_latest_summary_record() {
-  jq -rs '
-    (add // []) as $all
-    | [
-        $all[]
-        | select(
-            (.body // "" | contains("### Automated Reviewer Loop Summary")) and
-            (.body // "" | contains("*Posted automatically by `pr-review-loop.sh`.*"))
-          )
-      ]
-    | sort_by(.created_at)
-    | last
-    | {
-        id: (.id // ""),
-        body: (.body // "")
-      }
-  '
+  python3 "$(workflow_script_dir)/reviewer-loop-history.py"
+}
+
+# Append exactly once. An uncertain POST or failed independent readback is
+# unavailable, never a reason to retry a write or edit previous evidence.
+# Arguments: repository, PR, file containing the complete new comment body.
+reviewer_loop_history_publish() {
+  local repo="$1" pr="$2" body_file="$3" tmp id result=1
+  tmp="$(mktemp -d)" || return 1
+  if jq -n --rawfile body "$body_file" '{body:$body}' >"$tmp/payload" &&
+      gh api --method POST "repos/$repo/issues/$pr/comments" --input "$tmp/payload" >"$tmp/response" 2>/dev/null &&
+      id="$(jq -er '.id | select(type == "number" and . > 0 and . == floor)' "$tmp/response" 2>/dev/null)" &&
+      gh api "repos/$repo/issues/comments/$id" >"$tmp/readback" 2>/dev/null &&
+      jq -e --argjson id "$id" --rawfile expected "$body_file" \
+        '.id == $id and .body == $expected' "$tmp/readback" >/dev/null 2>&1; then
+    result=0
+  fi
+  rm -rf "$tmp"
+  return "$result"
+}
+
+# Current proof uses the existing summary trust domain: this token login or
+# a live admin/maintain/write collaborator. Markers alone grant no authority.
+workflow_review_evidence_ledger_proof() {
+  local repo="$1" pr="$2" head="$3" request="$4" context="$5"
+  local invoker candidates candidate login permission summary="" body payload tmp
+  invoker="$(gh api user --jq '.login // ""' 2>/dev/null)" || invoker=""
+  candidates="$(set -o pipefail; gh api "repos/$repo/issues/$pr/comments" --paginate --slurp 2>/dev/null |
+    jq -c '[.[]?[] | select((.body // "" | startswith("### Automated Reviewer Loop Summary")) and
+      (.body // "" | contains("*Posted automatically by `pr-review-loop.sh`.*")))] |
+      sort_by(.created_at) | reverse | .[]')" || return 1
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    login="$(printf '%s' "$candidate" | jq -r '.user.login // ""')" || continue
+    [ -n "$login" ] || continue
+    if [ "$login" = "$invoker" ]; then summary="$candidate"; break; fi
+    permission="$(gh api "repos/$repo/collaborators/$login/permission" --jq '.permission // ""' 2>/dev/null)" || continue
+    case "$permission" in admin|maintain|write) summary="$candidate"; break ;; esac
+  done <<<"$candidates"
+  [ -n "$summary" ] || return 1
+  body="$(printf '%s' "$summary" | jq -r '.body')" || return 1
+  payload="$(printf '%s' "$body" | reviewer_loop_history_extract_latest_json)" || return 1
+  tmp="$(mktemp)" || return 1
+  # Reconciled historical objects are accounting evidence, not new review
+  # authority. Only this trusted snapshot's newly appended entry can prove
+  # verification; copying an older/foreign claim must never promote its trust.
+  if ! printf '%s' "$payload" | jq -ce --arg head "$head" '
+    select(.schema == "reviewer_loop_history.v1" and (.history_status // "available") == "available") |
+    [.entries[-1] | . as $entry | .platform_results[]? | select(.platform == "pr-agent") |
+      {result:.result, evidence_verifier:.evidence_verifier, evidence_verification:.evidence_verification,
+       reviewed_head:([$entry.reviewed_heads[]? | select(.platform == "pr-agent") | .reviewed_head] | last)}] |
+    last | select(.result == "clean" and .evidence_verifier == "local-ai-reviewer" and .reviewed_head == $head)' >"$tmp"; then
+    rm -f "$tmp"; return 1
+  fi
+  local verified
+  verified="$(python3 "$(workflow_script_dir)/review-evidence-context.py" verify \
+    --context "$context" --result "$tmp" --request-id "$request" 2>/dev/null)" || verified='{}'
+  rm -f "$tmp"
+  printf '%s' "$verified" | jq -e '.verified == true' >/dev/null 2>&1 || return 1
+  printf '%s' "$verified"
+}
+
+# Human override of a local-ai-reviewer verdict (#2116). A human records the
+# decision as a PR conversation comment whose FIRST line is exactly:
+#
+#   <!-- reviewer-loop-human-override:v1 {"platform":"local-ai-reviewer","head":"<40-hex sha>","reason":"<why>"} -->
+#
+# The override is valid only when all of these hold at read time:
+#   - platform is local-ai-reviewer (the only platform this override covers);
+#   - head equals the CURRENT PR head passed by the caller (a push re-arms
+#     the reviewer, because the old marker names another head);
+#   - reason is a non-empty string, and an optional "by" equals the author;
+#   - the author is a GitHub User (not a Bot/App) whose live repository
+#     permission is admin, maintain or write.
+# The marker must open the comment, so a summary or doc quoting it does not
+# count. Agents never post this marker; it is a human decision. The reason is
+# flattened to one line, "<" / ">" become "‹" / "›" and backticks become
+# quotes, so it cannot open an HTML comment, a ledger marker or a code fence
+# where it is echoed.
+# Prints one JSON object {platform, head, by, reason, comment_id, comment_url,
+# created_at} for the newest valid override and returns 0; returns 1 when
+# there is none or anything cannot be read (fail closed).
+workflow_reviewer_human_override_json() {
+  local repo="${1:-}" pr="${2:-}" head="${3:-}" platform="${4:-}"
+  local candidates candidate login permission
+  [ -n "$repo" ] && [[ "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$platform" = local-ai-reviewer ] || return 1
+  candidates="$(set -o pipefail; gh api "repos/$repo/issues/$pr/comments" --paginate --slurp 2>/dev/null |
+    jq -c --arg head "$head" --arg platform "$platform" '
+      def trim: gsub("^\\s+|\\s+$"; "");
+      [.[]? | if type == "array" then .[] else . end | select(type == "object")
+        | . as $c
+        | (($c.body // "") | capture("\\A[ \\t\\r\\n]*<!-- reviewer-loop-human-override:v1 (?<json>\\{[^\\n]*\\}) -->[ \\t]*(?:\\r?\\n|\\z)")?) as $m
+        | select($m != null)
+        | ($m.json | try fromjson catch null) as $o
+        | select(($o | type) == "object")
+        | select(($o.platform // "") == $platform and ($o.head // "") == $head)
+        | select((($o.reason // null) | type) == "string" and ($o.reason | trim | length) > 0)
+        | select(($c.user.type // "") == "User" and (($c.user.login // "") | length) > 0)
+        | select((($o.by // $c.user.login) | tostring) == $c.user.login)
+        | {platform: $platform, head: $head, by: $c.user.login,
+           reason: ($o.reason | trim | gsub("[\\r\\n\\t]+"; " ") | gsub("<"; "‹") | gsub(">"; "›") | gsub("`"; "\u0027") | .[0:500]),
+           comment_id: ($c.id // null), comment_url: ($c.html_url // ""),
+           created_at: ($c.created_at // "")}]
+      | sort_by(.created_at) | reverse | .[]')" || return 1
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    login="$(printf '%s' "$candidate" | jq -r '.by // ""')" || continue
+    [ -n "$login" ] || continue
+    permission="$(gh api "repos/$repo/collaborators/$login/permission" --jq '.permission // ""' 2>/dev/null)" || continue
+    case "$permission" in
+      admin|maintain|write) printf '%s\n' "$candidate"; return 0 ;;
+    esac
+  done <<<"$candidates"
+  return 1
+}
+
+# Human waiver of a ready-phase reviewer that never ran (#193). A machine-local
+# `.ai-dev-workflow.local.yaml` can narrow the reviewers that run on a machine
+# (for example `review.on_draft.runner: [claude]`), while the reviewer-loop
+# completion guard in CI reads the BASE policy and still expects codex-github.
+# A human records the waiver for ONE head with a PR conversation comment whose
+# FIRST line is exactly:
+#
+#   <!-- reviewer-waiver:v1 {"platform":"codex-github","head":"<40-hex sha>","reason":"<why>"} -->
+#
+# The waiver is valid only when all of these hold at read time:
+#   - platform is codex-github (the only platform this waiver covers);
+#   - head equals the CURRENT PR head passed by the caller (a push voids it,
+#     because the old marker names another head);
+#   - reason is a non-empty string, and an optional "by" equals the author;
+#   - the author is a GitHub User (not a Bot/App) whose live repository
+#     permission is admin, maintain or write. A 404 permission read (not a
+#     collaborator) only drops that author; any other failed read returns 1.
+# The marker must be on the comment's first line (only spaces or tabs before
+# it, no leading blank lines). Agents never post this marker; it is a human
+# decision. The reason is flattened like the exception reason below.
+# Prints one JSON object {platform, head, by, reason, comment_id, comment_url,
+# created_at} for the newest valid waiver and returns 0; returns 1 when there
+# is none or anything cannot be read (fail closed).
+workflow_reviewer_waiver_json() {
+  local repo="${1:-}" pr="${2:-}" head="${3:-}" platform="${4:-}"
+  local candidates candidate login permission perm_err
+  [ -n "$repo" ] && [[ "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [ "$platform" = codex-github ] || return 1
+  candidates="$(set -o pipefail; gh api "repos/$repo/issues/$pr/comments" --paginate --slurp 2>/dev/null |
+    jq -c --arg head "$head" --arg platform "$platform" '
+      def trim: gsub("^\\s+|\\s+$"; "");
+      [.[]? | if type == "array" then .[] else . end | select(type == "object")
+        | . as $c
+        | (($c.body // "") | capture("\\A[ \\t]*<!-- reviewer-waiver:v1 (?<json>\\{[^\\n]*\\}) -->[ \\t]*(?:\\r?\\n|\\z)")?) as $m
+        | select($m != null)
+        | ($m.json | try fromjson catch null) as $o
+        | select(($o | type) == "object")
+        | select(($o.platform // "") == $platform and ($o.head // "") == $head)
+        | select((($o.reason // null) | type) == "string" and ($o.reason | trim | length) > 0)
+        | select(($c.user.type // "") == "User" and (($c.user.login // "") | length) > 0)
+        | select((($o.by // $c.user.login) | tostring) == $c.user.login)
+        | {platform: $platform, head: $head, by: $c.user.login,
+           reason: ($o.reason | trim | gsub("[\\r\\n\\t]+"; " ") | gsub("<"; "‹") | gsub(">"; "›") | gsub("`"; "\u0027") | .[0:500]),
+           comment_id: ($c.id // null), comment_url: ($c.html_url // ""),
+           created_at: ($c.created_at // "")}]
+      | sort_by(.created_at) | reverse | .[]')" || return 1
+  perm_err="$(mktemp)" || return 1
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    login="$(printf '%s' "$candidate" | jq -r '.by // ""')" || { rm -f "$perm_err"; return 1; }
+    [ -n "$login" ] || continue
+    if ! permission="$(gh api "repos/$repo/collaborators/$login/permission" --jq '.permission // ""' 2>"$perm_err")"; then
+      # Only an explicit HTTP 404 (not a collaborator) drops this author; any
+      # other failed read fails the whole call closed.
+      grep -q 'HTTP 404' "$perm_err" 2>/dev/null || { rm -f "$perm_err"; return 1; }
+      permission="none"
+    fi
+    case "$permission" in
+      admin|maintain|write) rm -f "$perm_err"; printf '%s\n' "$candidate"; return 0 ;;
+    esac
+  done <<<"$candidates"
+  rm -f "$perm_err"
+  return 1
+}
+
+# Human exception for failing readiness checks (#197). A human accepts named
+# red checks for ONE head with a PR conversation comment whose FIRST line is
+# exactly:
+#
+#   <!-- readiness-check-exception:v1 {"head":"<40-hex sha>","checks":["<exact check name>",...],"reason":"<why>"} -->
+#
+# An exception is valid only when all of these hold at read time:
+#   - head equals the CURRENT PR head passed by the caller (a push voids it,
+#     because the old marker names another head);
+#   - checks is an array of non-empty strings, each an exact check name after
+#     trimming (no patterns; an empty list covers nothing, and a check without
+#     a name can never be covered);
+#   - reason is a non-empty string, and an optional "by" equals the author;
+#   - the author is a GitHub User (not a Bot/App) whose live repository
+#     permission is admin, maintain or write. A 404 permission read (not a
+#     collaborator) only drops that author; any other failed read returns 1.
+# The marker must be on the comment's first line (only spaces or tabs before
+# it, no leading blank lines), so a summary or doc quoting it does not count.
+# Agents never post this marker; it is a human decision. The reason is
+# flattened the same way as the reviewer-loop override above.
+# Prints one JSON array (newest first, possibly empty) of {head, checks, by,
+# reason, comment_id, comment_url, created_at} and returns 0; returns 1 when
+# anything cannot be read (fail closed: the caller then covers nothing).
+# The comment and permission reads use only gh api, so this function ports
+# unchanged to any consumer of the shared workflow-lib.sh.
+workflow_readiness_check_exceptions_json() {
+  local repo="${1:-}" pr="${2:-}" head="${3:-}"
+  local candidates candidate login permission valid='[]' perm_cache="" perm_err
+  [ -n "$repo" ] && [[ "$pr" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  candidates="$(set -o pipefail; gh api "repos/$repo/issues/$pr/comments" --paginate --slurp 2>/dev/null |
+    jq -c --arg head "$head" '
+      def trim: gsub("^\\s+|\\s+$"; "");
+      [.[]? | if type == "array" then .[] else . end | select(type == "object")
+        | . as $c
+        | (($c.body // "") | capture("\\A[ \\t]*<!-- readiness-check-exception:v1 (?<json>\\{[^\\n]*\\}) -->[ \\t]*(?:\\r?\\n|\\z)")?) as $m
+        | select($m != null)
+        | ($m.json | try fromjson catch null) as $o
+        | select(($o | type) == "object")
+        | select(($o.head // "") == $head)
+        | select((($o.checks // null) | type) == "array")
+        | select(all($o.checks[]; type == "string" and (trim | length) > 0))
+        | select((($o.reason // null) | type) == "string" and ($o.reason | trim | length) > 0)
+        | select(($c.user.type // "") == "User" and (($c.user.login // "") | length) > 0)
+        | select((($o.by // $c.user.login) | tostring) == $c.user.login)
+        | {head: $head, checks: ($o.checks | map(trim) | unique), by: $c.user.login,
+           reason: ($o.reason | trim | gsub("[\\r\\n\\t]+"; " ") | gsub("<"; "‹") | gsub(">"; "›") | gsub("`"; "\u0027") | .[0:500]),
+           comment_id: ($c.id // null), comment_url: ($c.html_url // ""),
+           created_at: ($c.created_at // "")}]
+      | sort_by(.created_at) | reverse | .[]')" || return 1
+  perm_err="$(mktemp)" || return 1
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    login="$(printf '%s' "$candidate" | jq -r '.by // ""')" || { rm -f "$perm_err"; return 1; }
+    [ -n "$login" ] || continue
+    # One live permission read per author. Only an explicit HTTP 404 (the
+    # author is not a collaborator) means "no permission" and leaves that
+    # author's exceptions out; any other failed read fails the whole call
+    # closed, so a transient API error can never change which exceptions
+    # count. stderr is captured only on failure, to find the 404.
+    permission="$(printf '%s\n' "$perm_cache" | sed -n "s/^${login}=//p" | head -1)"
+    if [ -z "$permission" ]; then
+      if ! permission="$(gh api "repos/$repo/collaborators/$login/permission" --jq '.permission // ""' 2>"$perm_err")"; then
+        grep -q 'HTTP 404' "$perm_err" 2>/dev/null || { rm -f "$perm_err"; return 1; }
+        permission="none"
+      fi
+      perm_cache="${perm_cache}${login}=${permission:-none}"$'\n'
+    fi
+    case "$permission" in
+      admin|maintain|write)
+        valid="$(printf '%s' "$valid" | jq -c --argjson e "$candidate" '. + [$e]')" || { rm -f "$perm_err"; return 1; }
+        ;;
+    esac
+  done <<<"$candidates"
+  rm -f "$perm_err"
+  printf '%s\n' "$valid"
+}
+
+# workflow_readiness_check_exception_cover <failing_names_json> <exceptions_json>
+# Prints {covered:[names], uncovered:[names], exceptions:[used exceptions]}.
+# A failing check is covered only when its exact, non-empty name appears in a
+# valid exception's checks list; an empty name is always uncovered.
+workflow_readiness_check_exception_cover() {
+  jq -cn --argjson failing "${1:-[]}" --argjson ex "${2:-[]}" '
+    ($failing | map(tostring) | unique) as $f
+    | ([$ex[]?.checks[]?] | unique) as $named
+    | [$f[] | . as $n | select($n != "" and any($named[]; . == $n))] as $covered
+    | {covered: $covered, uncovered: ($f - $covered)}
+    | . as $r
+    | $r + {exceptions: [$ex[]? | select(any(.checks[]?; . as $n | any($r.covered[]; . == $n)))]}'
+}
+
+# Shared loop/readiness decision. The caller authenticates the request and
+# binds it to this head using the existing PR-Agent selector before calling.
+workflow_pr_agent_evidence_verdict() {
+  local repo="$1" pr="$2" head="$3" request="$4" body="$5"
+  local inspection verdict tmp
+  inspection="$(printf '%s' "$body" | bash "$(workflow_script_dir)/apply-readiness-labels.sh" --inspect-pr-agent)" || {
+    printf 'escalate'; return;
+  }
+  verdict="$(printf '%s' "$inspection" | jq -r .verdict)"
+  if [ "$(printf '%s' "$inspection" | jq -r .verification_only)" != true ]; then
+    printf '%s' "$verdict"; return
+  fi
+  tmp="$(mktemp)" || { printf escalate; return; }
+  if workflow_collect_review_evidence "$repo" "$pr" "$head" "$tmp" &&
+      workflow_review_evidence_ledger_proof "$repo" "$pr" "$head" "$request" "$tmp" >/dev/null; then
+    verdict=clean
+  else verdict=verification_pending; fi
+  rm -f "$tmp"
+  printf '%s' "$verdict"
 }
 
 # ---------------------------------------------------------------------------

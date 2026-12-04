@@ -63,15 +63,22 @@ echo ""
 echo "=== Consolidated PR policy workflow static checks ==="
 
 run_test "workflow_exists" "yes" "$([ -f "$WORKFLOW" ] && echo yes || echo no)"
-run_test "old_apply_workflow_removed" "yes" "$([ ! -f "$REPO_ROOT/.github/workflows/apply-regression-label.yml" ] && echo yes || echo no)"
-run_test "old_remove_workflow_removed" "yes" "$([ ! -f "$REPO_ROOT/.github/workflows/remove-regression-label-on-push.yml" ] && echo yes || echo no)"
-run_test "old_guard_workflow_removed" "yes" "$([ ! -f "$REPO_ROOT/.github/workflows/reviewer-loop-guard.yml" ] && echo yes || echo no)"
+if [ "$(workflow_template_is_template "$REPO_ROOT/.ai-dev-workflow.yaml")" = "true" ]; then
+  run_test "old_apply_workflow_removed" "yes" "$([ ! -f "$REPO_ROOT/.github/workflows/apply-regression-label.yml" ] && echo yes || echo no)"
+  run_test "old_remove_workflow_removed" "yes" "$([ ! -f "$REPO_ROOT/.github/workflows/remove-regression-label-on-push.yml" ] && echo yes || echo no)"
+  run_test "old_guard_workflow_removed" "yes" "$([ ! -f "$REPO_ROOT/.github/workflows/reviewer-loop-guard.yml" ] && echo yes || echo no)"
+else
+  echo "SKIP: template legacy policy workflow removal - consumer-owned adoption"
+fi
 run_test "pull_request_target_trigger_present" "yes" "$(contains "pull_request_target:")"
-run_test "issue_comment_trigger_present" "yes" "$(contains "issue_comment:")"
-run_test "issue_comment_created_edited" "yes" "$(contains "types: [created, edited]")"
+run_test "issue_comment_trigger_absent" "yes" "$(not_contains "issue_comment:")"
+run_test "workflow_dispatch_trigger_present" "yes" "$(contains "workflow_dispatch:")"
+run_test "workflow_dispatch_pr_number_input_present" "yes" "$(contains "pr_number:")"
+run_test "workflow_dispatch_pr_number_required" "yes" "$(contains "required: true")"
+run_test "pr_number_positive_integer_validated" "yes" "$(contains 'pr_number must be a positive integer')"
 run_test "pr_event_types_preserved" "yes" "$(contains "types: [opened, reopened, ready_for_review, synchronize]")"
-run_test "summary_comments_get_separate_concurrency" "yes" "$(contains "'summary-comment' ||")"
-run_test "non_summary_comments_get_separate_concurrency" "yes" "$(contains "'non-summary' ||")"
+run_test "summary_dispatch_gets_separate_concurrency" "yes" "$(contains "'summary-dispatch' ||")"
+run_test "dispatch_concurrency_uses_pr_number_input" "yes" "$(contains "github.event.inputs.pr_number")"
 run_test "synchronize_events_get_separate_concurrency" "yes" "$(contains "'pr-synchronize' ||")"
 run_test "pr_lifecycle_events_get_separate_concurrency" "yes" "$(contains "'pr-label-and-guard' ||")"
 run_test "pr_events_get_separate_concurrency" "yes" "$(contains "'pr-event'")"
@@ -102,8 +109,11 @@ run_test "non_early_missing_summary_still_fails" "yes" "$(contains 'echo "Guard 
 run_test "summary_marker_one_checked" "yes" "$(contains "MARKER1=\"### Automated Reviewer Loop Summary\"")"
 run_test "summary_marker_two_checked" "yes" "$(contains "MARKER2='*Posted automatically by \`pr-review-loop.sh\`.*'")"
 run_test "summary_marker_two_required_in_comment_scan" "yes" "$(contains '(.body // "" | contains($m2))')"
-run_test "non_summary_comment_skips" "yes" "$(contains "Issue comment does not contain the canonical reviewer-loop summary markers; skipping.")"
-run_test "summary_comment_payload_is_counted" "yes" "$(contains "Fresh comment listing did not include triggering summary comment; counting event payload.")"
+run_test "no_comment_body_payload_branch" "yes" "$(not_contains "COMMENT_BODY")"
+run_test "no_non_summary_comment_skip_branch" "yes" "$(not_contains "Issue comment does not contain the canonical reviewer-loop summary markers; skipping.")"
+run_test "no_summary_comment_payload_fallback" "yes" "$(not_contains "Fresh comment listing did not include triggering summary comment; counting event payload.")"
+run_test "dispatch_path_applies_regression_policy" "yes" "$(contains 'EVENT_NAME" = "workflow_dispatch"')"
+run_test "dispatch_path_calls_regression_helper" "yes" "$(contains "apply_regression_policy_after_clean_summary")"
 run_test "comment_path_fetches_current_pr" "yes" "$(contains 'gh api "repos/$REPO/pulls/$PR_NUMBER"')"
 run_test "comment_path_fetches_current_comments" "yes" "$(contains 'gh api "repos/$REPO/issues/$PR_NUMBER/comments"')"
 run_test "metadata_fetch_failure_posts_status" "yes" "$(contains "Could not fetch PR metadata. Re-run the workflow to retry.")"
@@ -174,7 +184,7 @@ run_test "permissions_include_contents_read" "yes" "$(contains "contents: read")
 # Thread PRRT_kwDORWAxaM6nBzBW: the readiness helper reads
 # commits/<sha>/check-runs for check-run reviewers (bugbot, ronda, haystack);
 # without checks: read that read 403s and escalates check-run-fetch-failed,
-# so the issue_comment path could never apply ready-for-regression.
+# so the workflow_dispatch summary path could never apply ready-for-regression.
 run_test "permissions_include_checks_read" "yes" "$(contains "checks: read")"
 
 echo ""
@@ -195,7 +205,7 @@ GUARD_FUNCTIONS="$(
   extract_workflow_function reviewer_loop_guard_verdict
 )"
 run_test "guard_functions_extractable" "yes" \
-  "$(printf '%s\n' "$GUARD_FUNCTIONS" | grep -c '() {' | grep -qx 2 && echo yes || echo no)"
+  "$(printf '%s\n' "$GUARD_FUNCTIONS" | grep -c '() {' | grep -x 2 > /dev/null && echo yes || echo no)"
 eval "$GUARD_FUNCTIONS"
 
 LIVE_HEAD="1111111111111111111111111111111111111111"
@@ -204,7 +214,18 @@ STALE_HEAD="2222222222222222222222222222222222222222"
 summary_fixture() {
   local result="$1"
   local head="$2"
+  local padding_bytes="${3:-0}"
   printf '### Automated Reviewer Loop Summary\n\n**Result:** %s\n' "$result"
+  # Synthetic prose after the early marker exceeds the pipe buffer. Keep the
+  # history at the end, as in reviewer-loop summaries; never use real PR data.
+  awk -v bytes="$padding_bytes" 'BEGIN {
+    line="synthetic padding with spaces * [ ] ? / and no result marker here"
+    while (bytes > 0) {
+      n = bytes < length(line) ? bytes : length(line)
+      print substr(line, 1, n)
+      bytes -= n
+    }
+  }'
   if [ -n "$head" ]; then
     printf '\n<details>\n```json\n{"entries":[{"head_sha":"%s"}]}\n```\n</details>\n' "$head"
   fi
@@ -214,9 +235,17 @@ summary_fixture() {
 guard_state_for() {
   local found="$1"
   local body="$2"
+  # Optional third argument: the event name the verdict runs under. Omitted,
+  # it stays unset, which is the strict non-pull_request_target posture.
+  local event_name="${3:-}"
   # shellcheck disable=SC2034 # read by the eval'd workflow functions
   (
     FOUND="$found"
+    if [ -n "$event_name" ]; then
+      EVENT_NAME="$event_name"
+    else
+      unset EVENT_NAME
+    fi
     HEAD_SHA="$LIVE_HEAD"
     LATEST_SUMMARY_BODY="$body"
     summarize_reviewer_loop_result
@@ -237,10 +266,340 @@ run_test "guard_skipped_without_head_history_succeeds" "success" \
   "$(guard_state_for 1 "$(summary_fixture 'skipped — release/hotfix PR reviewer loop intentionally skipped' "")")"
 run_test "guard_skipped_with_stale_history_succeeds" "success" \
   "$(guard_state_for 1 "$(summary_fixture 'skipped — not_configured' "$STALE_HEAD")")"
+# Synthetic branch-scoped violation: skipped release evidence must fail on a
+# hotfix, while a clean current-head review restores success. Subshells isolate
+# all state, so concurrent runs cannot share a fixture or mutate GitHub.
+export BRANCH=hotfix/2077-synthetic
+run_test "hotfix_skipped_release_summary_fails" "failure" \
+  "$(guard_state_for 1 "$(summary_fixture 'skipped — release_pr' "$LIVE_HEAD")")"
+run_test "hotfix_clean_current_head_succeeds" "success" \
+  "$(guard_state_for 1 "$(summary_fixture clean "$LIVE_HEAD")")"
+export BRANCH=release/v1.0.0
+run_test "release_skipped_summary_succeeds" "success" \
+  "$(guard_state_for 1 "$(summary_fixture 'skipped — release_pr' "")")"
+export BRANCH=backport/hotfix/2077-synthetic
+run_test "backport_skipped_summary_unchanged" "success" \
+  "$(guard_state_for 1 "$(summary_fixture 'skipped — release_pr' "")")"
+unset BRANCH
+
 run_test "guard_missing_summary_fails" "failure" \
   "$(guard_state_for 0 "")"
 run_test "guard_no_longer_passes_on_presence_alone" "yes" \
   "$(not_contains 'DESCRIPTION="Reviewer-loop summary present."')"
+
+echo ""
+echo "=== Pending window before the loop's summary (#1838) ==="
+
+# Synthetic fixtures only: subshells isolate all state and nothing calls
+# GitHub. On pull_request_target the two "loop has not run for this head yet"
+# windows report pending; every genuine failure keeps failing, and the
+# workflow_dispatch path that resolves the status stays strict.
+PRT=pull_request_target
+run_test "prt_missing_summary_is_pending" "pending" \
+  "$(guard_state_for 0 "" "$PRT")"
+run_test "prt_clean_stale_head_is_pending" "pending" \
+  "$(guard_state_for 1 "$(summary_fixture clean "$STALE_HEAD")" "$PRT")"
+run_test "prt_clean_current_head_succeeds" "success" \
+  "$(guard_state_for 1 "$(summary_fixture clean "$LIVE_HEAD")" "$PRT")"
+run_test "prt_escalated_current_head_fails" "failure" \
+  "$(guard_state_for 1 "$(summary_fixture 'escalate — max_total_cycles_exceeded' "$LIVE_HEAD")" "$PRT")"
+run_test "prt_escalated_stale_head_fails" "failure" \
+  "$(guard_state_for 1 "$(summary_fixture 'escalate — max_total_cycles_exceeded' "$STALE_HEAD")" "$PRT")"
+run_test "prt_needs_fixes_stale_head_fails" "failure" \
+  "$(guard_state_for 1 "$(summary_fixture needs_fixes "$STALE_HEAD")" "$PRT")"
+run_test "prt_clean_without_head_history_fails" "failure" \
+  "$(guard_state_for 1 "$(summary_fixture clean "")" "$PRT")"
+export BRANCH=hotfix/1838-synthetic
+run_test "prt_hotfix_skipped_summary_fails" "failure" \
+  "$(guard_state_for 1 "$(summary_fixture 'skipped — release_pr' "$LIVE_HEAD")" "$PRT")"
+unset BRANCH
+run_test "dispatch_missing_summary_fails" "failure" \
+  "$(guard_state_for 0 "" workflow_dispatch)"
+run_test "dispatch_clean_stale_head_fails" "failure" \
+  "$(guard_state_for 1 "$(summary_fixture clean "$STALE_HEAD")" workflow_dispatch)"
+run_test "dispatch_clean_current_head_succeeds" "success" \
+  "$(guard_state_for 1 "$(summary_fixture clean "$LIVE_HEAD")" workflow_dispatch)"
+
+# Job exit: failure exits 1 and pending exits 0, after the status is posted.
+run_test "pending_exits_zero_after_status" "yes" \
+  "$(contains 'echo "Guard PENDING: ${DESCRIPTION} Awaiting the reviewer-loop summary dispatch."')"
+run_test "failure_still_exits_nonzero" "yes" "$(contains 'echo "Guard FAILED: ${DESCRIPTION}"')"
+run_test "comment_fetch_failure_still_fails" "yes" \
+  "$(contains 'Could not fetch PR comments. Re-run the workflow to retry.')"
+# The exit decision follows the posted status: the job stays red only for a
+# real failure. Exercise the block the workflow runs after posting the status.
+extract_guard_exit_block() {
+  awk '
+    $0 == "          if [ \"$STATE\" = \"failure\" ]; then" { found=1 }
+    found { print }
+    found && /^          echo "Guard PASSED/ { exit }
+  ' "$WORKFLOW" | sed 's/^          //'
+}
+GUARD_EXIT_BLOCK="$(extract_guard_exit_block)"
+guard_exit_for() {
+  # shellcheck disable=SC2034 # read by the eval'd exit block
+  (
+    STATE="$1"
+    DESCRIPTION="synthetic"
+    eval "$GUARD_EXIT_BLOCK"
+  ) > /dev/null 2>&1 && echo 0 || echo 1
+}
+run_test "guard_exit_block_extractable" "yes" \
+  "$(grep -Fq 'Guard PENDING' <<<"$GUARD_EXIT_BLOCK" && echo yes || echo no)"
+run_test "guard_exit_pending_is_zero" "0" "$(guard_exit_for pending)"
+# Pending exits through its own branch, never through "Guard PASSED" (Ronda,
+# #194): the job is green, but the log must not report a pass.
+guard_exit_output_for() {
+  # shellcheck disable=SC2034 # read by the eval'd exit block
+  (
+    STATE="$1"
+    DESCRIPTION="synthetic"
+    eval "$GUARD_EXIT_BLOCK"
+  ) 2>&1 | grep -E '^Guard (PENDING|PASSED|FAILED)' | head -1 | cut -d: -f1
+}
+run_test "guard_exit_pending_reports_pending" "Guard PENDING" "$(guard_exit_output_for pending)"
+run_test "guard_exit_failure_is_one" "1" "$(guard_exit_for failure)"
+run_test "guard_exit_success_is_zero" "0" "$(guard_exit_for success)"
+
+echo ""
+echo "=== Stale pull_request_target read vs newer success (#196) ==="
+
+# Ordering: the slower pull_request_target run read the comments before the
+# loop posted its summary, and the summary-dispatch run already posted
+# `success` for the same head. The slow run's post must not replace it.
+# Synthetic fixtures only: `gh` is a shell function backed by files in a
+# per-test temporary directory, so nothing calls GitHub and parallel runs of
+# this suite share no state.
+POST_FUNCTIONS="$(
+  extract_workflow_function fetch_reviewer_loop_summary_count
+  extract_workflow_function reconcile_guard_verdict_before_post
+  extract_workflow_function post_reviewer_loop_guard_status
+)"
+run_test "post_functions_extractable" "yes" \
+  "$(printf '%s\n' "$POST_FUNCTIONS" | grep -c '() {' | grep -x 3 > /dev/null && echo yes || echo no)"
+run_test "guard_status_posted_through_reconciliation" "yes" \
+  "$(grep -qx '          post_reviewer_loop_guard_status' "$WORKFLOW" && echo yes || echo no)"
+run_test "single_guard_verdict_post_site" "1" \
+  "$(grep -c -- '-f state="$STATE"' "$WORKFLOW" | tr -d ' ')"
+# Concurrency is deliberately unchanged: one group for every writer would let
+# a queued pull_request_target run cancel the pending dispatch run, which is
+# the only run that applies the regression policy.
+run_test "dispatch_concurrency_still_separate" "yes" "$(contains "'summary-dispatch' ||")"
+# The combined status lists 30 contexts per page by default; ask for 100 so the
+# guard context is not missed on a busy head.
+run_test "guard_status_read_requests_full_page" "yes" \
+  "$(contains 'commits/$HEAD_SHA/status?per_page=100')"
+
+ORDER_TMP="$(mktemp -d)"
+trap 'rm -rf "$ORDER_TMP"' EXIT
+
+# comments_fixture <summary body or empty>: the PR comments the re-read sees.
+comments_fixture() {
+  if [ -z "$1" ]; then
+    printf '[]\n'
+  else
+    jq -n --arg body "$1" '[{body: $body, created_at: "2026-01-01T00:00:00Z"}]'
+  fi
+}
+
+# guard_post_sequence <case> <event> <first found> <first body> \
+#   <comments at post time> <status already posted or "none"> \
+#   [comments-fail] [status-fail]
+# Prints "<last posted state or none>|<posts made>|<comment reads>".
+guard_post_sequence() {
+  local case_dir="$ORDER_TMP/$1"
+  mkdir -p "$case_dir"
+  comments_fixture "$5" > "$case_dir/comments.json"
+  : > "$case_dir/posts"
+  : > "$case_dir/reads"
+  if [ "$6" != "none" ]; then
+    printf '%s\n' "$6" > "$case_dir/store"
+  else
+    : > "$case_dir/store"
+  fi
+  # shellcheck disable=SC2034 # read by the eval'd workflow functions
+  (
+    set -euo pipefail
+    CASE_DIR="$case_dir"
+    COMMENTS_FAIL="${7:-}"
+    STATUS_FAIL="${8:-}"
+    gh() {
+      local arg state=""
+      [ "$1" = "api" ] || return 1
+      shift
+      if [ "$1" = "--method" ]; then
+        for arg in "$@"; do
+          case "$arg" in state=*) state="${arg#state=}" ;; esac
+        done
+        printf '%s\n' "$state" >> "$CASE_DIR/posts"
+        printf '%s\n' "$state" > "$CASE_DIR/store"
+        return 0
+      fi
+      case "$1" in
+        */issues/*/comments)
+          printf 'read\n' >> "$CASE_DIR/reads"
+          [ "$COMMENTS_FAIL" = "comments-fail" ] && return 1
+          cat "$CASE_DIR/comments.json"
+          ;;
+        */commits/*/status|*/commits/*/status\?*)
+          [ "$STATUS_FAIL" = "status-fail" ] && return 1
+          jq -n --arg ctx "$GUARD_CONTEXT" --arg s "$(cat "$CASE_DIR/store")" \
+            '{statuses: (if $s == "" then [] else [{context: $ctx, state: $s}] end)}'
+          ;;
+        *) return 1 ;;
+      esac
+    }
+    eval "$GUARD_FUNCTIONS"
+    eval "$POST_FUNCTIONS"
+    REPO="synthetic/repo"
+    PR_NUMBER=1
+    GUARD_CONTEXT="Reviewer-loop completion guard (#1)"
+    MARKER1="### Automated Reviewer Loop Summary"
+    # shellcheck disable=SC2016
+    MARKER2='*Posted automatically by `pr-review-loop.sh`.*'
+    COMMENTS_FETCH_FAILED=false
+    EVENT_NAME="$2"
+    HEAD_SHA="$LIVE_HEAD"
+    FOUND="$3"
+    LATEST_SUMMARY_BODY="$4"
+    summarize_reviewer_loop_result
+    reviewer_loop_guard_verdict
+    post_reviewer_loop_guard_status > /dev/null 2>&1
+  )
+  printf '%s|%s|%s' \
+    "$(tail -n 1 "$case_dir/store" | grep . || echo none)" \
+    "$(wc -l < "$case_dir/posts" | tr -d ' ')" \
+    "$(wc -l < "$case_dir/reads" | tr -d ' ')"
+}
+
+CLEAN_LIVE="$(summary_fixture clean "$LIVE_HEAD")"
+CLEAN_STALE="$(summary_fixture clean "$STALE_HEAD")"
+ESCALATED_LIVE="$(summary_fixture 'escalate — max_total_cycles_exceeded' "$LIVE_HEAD")"
+ESCALATED_STALE="$(summary_fixture 'escalate — max_total_cycles_exceeded' "$STALE_HEAD")"
+
+# The race from #196: the slow run's first read saw no summary (or the clean
+# summary for the previous head); by the time it posts, the loop's summary
+# exists and the dispatch run has posted success. The re-read wins.
+run_test "slow_prt_missing_read_after_newer_success_keeps_success" "success|1|1" \
+  "$(guard_post_sequence a "$PRT" 0 "" "$CLEAN_LIVE" success)"
+run_test "slow_prt_stale_head_read_after_newer_success_keeps_success" "success|1|1" \
+  "$(guard_post_sequence b "$PRT" 1 "$CLEAN_STALE" "$CLEAN_LIVE" success)"
+# Re-read fails or still sees the old comments, but success is already on the
+# head: the pending post is skipped and success stays.
+run_test "slow_prt_reread_failure_does_not_replace_success" "success|0|1" \
+  "$(guard_post_sequence c "$PRT" 0 "" "$CLEAN_LIVE" success comments-fail)"
+run_test "slow_prt_unchanged_comments_do_not_replace_success" "success|0|1" \
+  "$(guard_post_sequence d "$PRT" 1 "$CLEAN_STALE" "$CLEAN_STALE" success)"
+# An older escalated summary read first, a clean current-head summary at
+# post time: the re-read posts success instead of a stale failure.
+run_test "slow_prt_stale_failure_read_reconciles_to_success" "success|1|1" \
+  "$(guard_post_sequence e "$PRT" 1 "$ESCALATED_STALE" "$CLEAN_LIVE" success)"
+# A failed re-read keeps the first verdict: a real failure read first still
+# posts failure, never a pending that the success check could then skip.
+run_test "slow_prt_reread_failure_keeps_first_failure" "failure|1|1" \
+  "$(guard_post_sequence n "$PRT" 1 "$ESCALATED_LIVE" "" success comments-fail)"
+run_test "slow_prt_reread_failure_keeps_first_pending" "pending|1|1" \
+  "$(guard_post_sequence o "$PRT" 1 "$CLEAN_STALE" "" none comments-fail)"
+# The reverse order still converges: pending first, success later.
+run_test "fast_prt_pending_before_loop_posts_pending" "pending|1|1" \
+  "$(guard_post_sequence f "$PRT" 0 "" "" none)"
+run_test "dispatch_after_pending_posts_success" "success|1|0" \
+  "$(guard_post_sequence g workflow_dispatch 1 "$CLEAN_LIVE" "$CLEAN_LIVE" pending)"
+# The fix never approves anything: without a success on the head, pending
+# still posts, and a genuine current-head failure still replaces success.
+run_test "prt_pending_without_prior_success_still_posts" "pending|1|1" \
+  "$(guard_post_sequence h "$PRT" 0 "" "" failure)"
+run_test "prt_pending_when_status_read_fails_still_posts" "pending|1|1" \
+  "$(guard_post_sequence i "$PRT" 0 "" "" success "" status-fail)"
+run_test "prt_current_head_escalation_replaces_success" "failure|1|1" \
+  "$(guard_post_sequence j "$PRT" 1 "$ESCALATED_LIVE" "$ESCALATED_LIVE" success)"
+run_test "prt_reread_escalation_replaces_success" "failure|1|1" \
+  "$(guard_post_sequence k "$PRT" 0 "" "$ESCALATED_LIVE" success)"
+# A pull_request_target success needs no re-read, and the dispatch run keeps
+# its strict single read.
+run_test "prt_success_posts_without_reread" "success|1|0" \
+  "$(guard_post_sequence l "$PRT" 1 "$CLEAN_LIVE" "$CLEAN_LIVE" none)"
+run_test "dispatch_stale_head_failure_posts_without_reread" "failure|1|0" \
+  "$(guard_post_sequence m workflow_dispatch 1 "$CLEAN_STALE" "$CLEAN_LIVE" success)"
+
+echo ""
+echo "=== Summary parsing under pipefail, synthetic bodies (#2019) ==="
+
+summary_observation() {
+  # Isolated subshells make concurrent test invocations safe: no shared writes
+  # or GitHub calls. Explicit pipefail also applies inside command substitution.
+  # shellcheck disable=SC2034 # read by the eval'd workflow functions
+  (
+    set -euo pipefail
+    HEAD_SHA="$LIVE_HEAD"
+    FOUND=1
+    LATEST_SUMMARY_BODY="$1"
+    if [ "$2" = unset ]; then
+      unset LATEST_SUMMARY_BODY
+    fi
+    summarize_reviewer_loop_result
+    reviewer_loop_guard_verdict
+    printf '%s|%s|%s|%s' "$LATEST_SUMMARY_RESULT" \
+      "$LATEST_SUMMARY_HEAD_SHA" "$LATEST_SUMMARY_HEAD_MATCHES" "$STATE"
+  )
+}
+
+for padding_bytes in 0 54013 1048576; do
+  for result in clean skipped needs_fixes escalate pending_timeout unclean clean_extra skipped_extra; do
+    expected_result=non_clean
+    expected_state=failure
+    case "$result" in
+      clean|skipped) expected_result="$result"; expected_state=success ;;
+    esac
+    run_test "summary_${result}_padding_${padding_bytes}" \
+      "${expected_result}|${LIVE_HEAD}|true|${expected_state}" \
+      "$(summary_observation "$(summary_fixture "$result" "$LIVE_HEAD" "$padding_bytes")" set)"
+  done
+done
+
+# A clean result grants success only for the exact full current head. Exercise
+# stale, abbreviated, extended and absent history, including a large body.
+for history_head in "$STALE_HEAD" "${LIVE_HEAD%1}" "${LIVE_HEAD}1" ""; do
+  run_test "summary_clean_rejects_head_${history_head:-absent}" \
+    "clean|${history_head}|false|failure" \
+    "$(summary_observation "$(summary_fixture clean "$history_head" 1048576)" set)"
+done
+run_test "summary_empty" "missing||false|failure" "$(summary_observation "" set)"
+run_test "summary_unset" "missing||false|failure" "$(summary_observation "" unset)"
+run_test "summary_whitespace_only" "non_clean||false|failure" \
+  "$(summary_observation $' \t\n ' set)"
+run_test "summary_case_insensitive_clean" "clean|${LIVE_HEAD}|true|success" \
+  "$(summary_observation "$(summary_fixture CLEAN "$LIVE_HEAD" 1048576)" set)"
+
+echo ""
+echo "=== Early JSON fence under pipefail, synthetic bodies (#2022) ==="
+
+# Put the history before a large suffix: awk exits at the first closing fence
+# while a piped printf still has more than a pipe buffer left to write.
+for result in clean skipped needs_fixes; do
+  expected_result="$result"
+  expected_state=success
+  if [ "$result" = needs_fixes ]; then
+    expected_result=non_clean
+    expected_state=failure
+  fi
+  for padding_bytes in 54013 1048576; do
+    body="$(
+      summary_fixture "$result" "$LIVE_HEAD"
+      awk -v bytes="$padding_bytes" 'BEGIN {
+        while (bytes-- > 0) printf "x"
+        print ""
+      }'
+      # A later JSON block must not replace the first history block.
+      printf '\n```json\n{"entries":[{"head_sha":"%s"}]}\n```\n' "$STALE_HEAD"
+    )"
+    # Ignoring PIPE exposes EPIPE diagnostics even when the existing || true
+    # masks the failed producer's status. Include stderr in the assertion.
+    run_test "summary_${result}_early_fence_suffix_${padding_bytes}" \
+      "${expected_result}|${LIVE_HEAD}|true|${expected_state}" \
+      "$(trap '' PIPE; summary_observation "$body" set 2>&1)"
+  done
+done
 
 echo ""
 echo "Results: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"

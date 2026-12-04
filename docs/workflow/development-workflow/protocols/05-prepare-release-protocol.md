@@ -434,7 +434,7 @@ configured real regression checks, or an explicitly enabled placeholder, can run
   --pr <pr_number> --label ready-for-regression
 ```
 
-This mirrors Step 7b in `91` for implementation PRs, but scoped here to the release PR targeting `main`. The helper classifies `release/*` (and `hotfix/*`) heads as non-implementation, so it skips the reviewer leg entirely — no reviewer check run is required — while still enforcing the CI leg; `ready-for-regression` permits pending non-reviewer checks (the label triggers the regression workflow), so a freshly opened release PR is not deadlocked. Treat `RESULT=refused` as a stop: fix or wait per the printed `REASON`, then re-run. The release PR's content was already reviewer-gated on each constituent implementation PR.
+This mirrors Step 7b in `91` for implementation PRs, but scoped here to the release PR targeting `main`. The helper classifies `release/*` heads as non-implementation, so it skips the reviewer leg entirely — no reviewer check run is required — while still enforcing the CI leg; `ready-for-regression` permits pending non-reviewer checks (the label triggers the regression workflow), so a freshly opened release PR is not deadlocked. Treat `RESULT=refused` as a stop: fix or wait per the printed `REASON`, then re-run. The release PR's content was already reviewer-gated on each constituent implementation PR.
 
 ### 7.4 CI loop
 
@@ -477,6 +477,90 @@ Otherwise, when the production PR is ready (or clearly escalated):
 
 If Step 7 escalated or CI timed out, report status and blockers before merge.
 
+### 8.1 Admit the complete two-PR release session
+
+After both PRs pass current-head review, CI, readiness, risk and authority gates,
+and before any merge-owned audit or mutation, follow
+[Protocol 94 section 3.6](94-batch-merge-protocol.md#36-merge-session-admission-and-recovery).
+The manifest declares `releasePair` with `version`, `productionPr` and
+`backportPr`, and selects exactly those PRs in production/backport order. They
+bind the same repository, checkout, reviewed head and release branch; production
+targets `main`, backport targets the approved distinct `RELEASE_BASE`. Component
+releases also declare `productRepo` and absolute persisted `evidenceFile`.
+The single-PR route keeps its existing session contract.
+
+`begin` inspects the reviewed release commit without mutation. It freezes the
+finalized changelog section plus omitted shipped items proved by exhaustive
+owning-project pagination and closing/cross-referenced PR ancestry in the selected
+release repository. Recovery verifies tracker duties against the frozen Project ID.
+No current tag, Release date
+or previous-tag date is needed. Unknown, ambiguous or truncated membership
+defers the whole operation. Issue stamps, tracker transitions, GitHub milestone
+finalization, branch cleanup/retention and declared audits all contribute to
+admission; by default, an unaffordable pair admits no prefix. Existing gates and deletion
+permissions still apply.
+
+For a release whose complete work cannot fit one quota window, add top-level
+`"releaseAdmission": {"mode": "staged", "trackerBatchSize": 1}` to this same
+complete manifest. Follow Protocol 94 §3.6's staged exception: retain both PRs,
+all issues and every owned duty in one journal, and admit only the complete
+current frozen stage. The order is production merge/verification, publication
+verification, backport merge/verification, branch cleanup/retention, issue
+batches, marker finalization and cleanup/audit completion. Backport still
+requires a verified regular production merge and matching published tag/Release;
+tracker mutation still requires both regular merges and verified branch policy.
+
+Batch size is a positive integer up to 100, defaulting to one issue. Every batch
+contains that issue scope's release stamps and tracker transitions with separate
+independent read-backs. A batch must fit with reserve and estimation margin;
+the helper never splits a batch after freezing. Version 2 reports only the
+current stage's projected future work, avoiding repeated charges for completed
+tracker writes and local Git/REST branch proofs. This remains a conservative
+heuristic, not reserved quota or a guaranteed upper bound.
+
+Continue using the same `run-step` and `prepare-release-post-merge-cleanup.sh
+--merge-session` entrypoints. The staged cleanup driver executes the frozen
+issue batches directly and verifies each duty before the next stage. Its final
+barriers require the retained independent proofs for every duty; they do not
+rerun all tracker mutations or accept best-effort success as completion.
+If a new stage lacks quota, stop with `Deferred`, report historical merges and
+pending work, and explicitly resume the same session after reset. Waiting or
+Interrupted still requires verified recovery without resubmitting a merge or
+replaying an uncertain provider mutation. Recovery's provider read-backs are
+also budgeted by the frozen batches, including completed duties in their cost.
+When recovery spans quota windows, the same recovery generation retains its
+verified prefix; `stagedRecoveryPending`, `recoveryEstimate` and `recoverySample`
+identify the outstanding read work. Repeat explicit `resume` after reset until
+recovery and current-stage admission succeed. The cleanup driver then reuses
+those durable proofs instead of reading every completed batch again. It also
+reuses independently verified provider proofs during uninterrupted or repeated
+cleanup; uncertain duties still require live reconciliation. PR, publication
+and branch-policy checks remain live. Staging grants no additional review,
+risk, admin or deletion authority. Ordinary/legacy sessions remain whole-set.
+
+Use `run-step` for the authorized regular production merge with explicit
+`--repo` and `--match-head-commit`, preserving its argv. Execute `merge_verify`,
+then the derived `publication` step with a read-only child such as `true`.
+Publication requires the two-parent production merge containing the reviewed
+head, a version tag dereferencing to that merge, and a published non-draft
+GitHub Release. The backport edge rechecks that proof immediately before its
+regular merge. Only production's shared cleanup barrier and audits explicitly
+marked `deferUntilPairCleanup: true` may remain pending at this edge. Final
+deferred audits run after shared cleanup verifies.
+
+<!-- workflow-shell-contract: bash-zsh -->
+```bash
+python3 scripts/development-workflow/workflow-merge-budget.py run-step \
+  --session "$MERGE_SESSION" --repo "$RELEASE_REPO" --pr "$MAIN_PR" \
+  --phase publication --step publication -- true
+```
+
+Queue/auto-merge submission stops the sequence in Waiting. Interrupted execution
+preserves merged, uncertain and pending facts. Explicit `resume --session` reads
+PR, publication, stamp, tracker, marker and audit state before admitting known
+outstanding work. Never resubmit an uncertain merge or replay an uncertain stamp
+from helper stdout.
+
 ---
 
 ## Step 9: Post-Merge Cleanup (Branch + Tracker)
@@ -512,6 +596,111 @@ commit being an ancestor of the release tag; anything else is reported
 than assuming the changelog-derived scope was the only thing stamped, and pass
 `--issue` / `--issues` for anything the report names that genuinely shipped.
 
+For the **Linear** provider, `--from-changelog` does **not** treat CHANGELOG
+regex matches as Released scope on their own (#1982; sibling of the GitHub
+milestone false-positive class in #1328). The CHANGELOG is only a complement: a
+missing file or version section prints
+`CHANGELOG_SECTION_UNAVAILABLE version=vX.Y.Z (Linear scope derived from merged
+PRs only)` and does not block scope derivation. Scope is Linear IDs from
+**merged PRs** in the previous-tag..verified-release-ref commit range (release
+tag as `refs/tags/...` or `--release-head`; never checkout `HEAD` or
+unqualified names that could resolve a same-named branch): each commit is
+resolved to its PR(s) only via GitHub `commits/<sha>/pulls` against the
+checkout/component repository (not an inherited `GH_REPO` override; subject
+`#N` / `Merge pull request #N` is never sufficient evidence). A well-formed
+empty JSON array `[]` means the commit has no associated PR (for example a
+direct push or a locally created merge commit): it contributes no IDs, emits
+`RELEASE_SCOPE_COMMIT_WITHOUT_PR sha=<short>` once per SHA, and does **not**
+make the scope incomplete. Empty response body, non-array JSON, `[null]`,
+`[{}]`, or any element missing an integer `number` or a `merged_at` /
+`merged` / `mergedAt` field is malformed evidence and produces
+`RELEASE_SCOPE_INCOMPLETE` with that SHA listed. A PR is accepted when merged
+and its merge/head commit is in the range, regardless of base branch.
+Documentation-stage (`spec/*`, `implementation-plan/*`) and release/backport
+branches are skipped (`documentation_stage_pr_only` /
+`release_or_backport_branch_pr`); all other merged prefixes (including
+`chore/`, `ci/`, `feature/`, `fix/`, …) count as Released shipping evidence.
+IDs are taken from each PR's `headRefName` / REST `head.ref` and `title` —
+not from commit text or PR body. Changelog-only mentions (including expanded
+ranges such as `LEA-298–LEA-301`) are omitted as
+`RELEASE_SCOPE_SKIPPED issue=<ID> reason=changelog_mention_without_merged_pr`.
+Previous-tag selection first resolves a **canonical SemVer tag namespace**
+(`resolve_release_tag_identity` in
+`prepare-release-post-merge-cleanup.sh`) from local ∪ remote evidence for the
+bare/`v` spellings of the requested version (Linear-only requested tag
+spelling from the raw CLI; component prefixes such as `mobile-v…` have a
+single spelling and no bare/`v` counterpart). That resolution is **identical
+with and without `--release-head`** (`current_ref` does not change spelling —
+never adopt a co-pointing component tag). Rules: (1) exactly one existing
+spelling among local/remote tags → adopt that spelling (e.g. request
+`v1.1.0` with only `1.1.0` present → namespace `1.1.0`); (2) both bare and
+`v` exist and every local/remote SHA agrees on one commit → keep the
+**requested** spelling; (3) local↔remote disagreement for one name, or
+bare vs `v` pointing at different SHAs →
+`RELEASE_SCOPE_INCOMPLETE reason=ambiguous_release_tag_namespace` (stderr also
+prints `ambiguous_release_tag_namespace version=<requested> (bare/v spellings
+or local/remote tag SHAs disagree)`); (4) neither spelling exists → keep the
+requested spelling (never invent a `v-` prefix). Only after that identity is
+fixed does previous-tag selection use **that namespace's PREFIX** and SemVer
+2.0.0 precedence (prerelease < release; build metadata ignored); invalid
+prerelease identifiers are ignored (`SEMVER_TAG_IGNORED`); `first_release`
+only when no same-prefix remote tag is strictly lower. Shallow clones, remote
+tag-list failures, or a preceding remote tag whose peeled commit is missing
+locally or disagrees with a local tag of the same name emit
+`RELEASE_SCOPE_INCOMPLETE reason=previous_release_boundary_unavailable` (scope
+resolution never `git fetch`es — fetch tags and rerun). A fully resolved range
+with zero Linear IDs is an empty scope (not `RELEASE_SCOPE_INCOMPLETE`). If the
+release ref is unavailable or PR resolution fails for any commit in range
+(including malformed `commits/<sha>/pulls` evidence), the helper emits
+`RELEASE_SCOPE_INCOMPLETE` (`reason=release_ref_unavailable` or
+`unresolved_shas=...`) and fails closed. Explicit `--issue` / `--issues` are
+unioned with the derived scope and never filtered. GitHub Projects / GitHub
+Issues `--from-changelog` behavior is unchanged by #1982 (missing CHANGELOG
+file/section still fails closed).
+
+For **GitHub Projects / GitHub Issues**, a release section can cite an older
+issue as context, for example "follow-up to v1.20.0 (#1552)" (#1328). When a
+reference in the release section is also cited in an earlier release section,
+the helper reads that issue from GitHub. If the issue is closed and its
+milestone is a release older than the one being cleaned up, the reference is
+left out of the changelog-derived scope and reported as
+`RELEASE_SCOPE_SKIPPED issue=<N> reason=shipped_in_earlier_release
+milestone=<earlier> version=<current> changelog_section=<section>`. A
+prerelease milestone of the same version does not count as earlier. Any other
+answer keeps the issue in scope, as before: an open issue, no milestone, a
+milestone that is not a release version, or a different version prefix. A
+failed read also keeps it and prints `RELEASE_SCOPE_HISTORY_UNVERIFIED
+issue=<N> reason=<issue_read_failed|repository_unavailable>`, so check that
+issue by hand. References cited only in the current section are never read.
+A historical reference to an issue that no earlier section lists is still
+treated as shipped; pass the intended scope with `--issues` in that case.
+Explicit `--issue` / `--issues` are never filtered.
+
+#### Linear release scope decision gate (consistency matrix)
+
+Mirror surfaces: this subsection, [`integrations/linear.md`](../integrations/linear.md)
+(Release Stamping / `--from-changelog`), and
+`prepare-release-post-merge-cleanup.sh` filter helper stdout/stderr. Examples
+live in `scripts/development-workflow/tests/test-prepare-release-tracker-cleanup.sh`
+(Linear `#1982` block).
+
+| Gate input / condition | Allowed outcome | Required next action | Operator signal |
+| --- | --- | --- | --- |
+| `--from-changelog` with missing CHANGELOG file or version section (Linear only) | Scope derivation continues from merged PRs; changelog IDs treated as complement | Run merged-PR filter; do not treat changelog regex as authoritative | `CHANGELOG_SECTION_UNAVAILABLE version=vX.Y.Z (Linear scope derived from merged PRs only)` on stderr |
+| Canonical tag namespace: exactly one bare/`v` spelling exists in local ∪ remote tags for the requested version (e.g. request `v1.1.0`, only `1.1.0` present) | Adopt that sole existing spelling as the release namespace; then select previous same-prefix SemVer tag. **Same with and without `--release-head`.** | None when evidence is intentional; ensure the adopted spelling is the repo's real namespace | Boundary proceeds under the adopted spelling (no `ambiguous_release_tag_namespace`) |
+| Canonical tag namespace: both bare and `v` spellings exist and all local/remote evidence agrees on one SHA | Keep the **requested** spelling (as-given wins). **Same with and without `--release-head`.** | None when tags are intentionally dual-aliased to one commit | Boundary proceeds under the requested spelling |
+| Canonical tag namespace: conflicting evidence (local vs remote SHA for one spelling, or bare vs `v` pointing at different SHAs) | Incomplete scope (fail closed). **Same with and without `--release-head`.** | Align or delete conflicting tags so bare/`v` and local/remote agree on one SHA, then rerun; or pass explicit `--issue` / `--issues` and do not stamp inferred IDs | `RELEASE_SCOPE_INCOMPLETE reason=ambiguous_release_tag_namespace`; stderr `ambiguous_release_tag_namespace version=<requested> (bare/v spellings or local/remote tag SHAs disagree)`; exit non-zero unless `--best-effort` |
+| Previous semver tag boundary unavailable (shallow clone, remote tag-list failure, preceding commit missing locally or local tag disagrees with remote peeled SHA; never fetch during resolution) | Incomplete scope; no Released transitions on inferred IDs | `git fetch --tags origin` (or fix depth/remotes) and rerun, or pass explicit `--issue` / `--issues`; do not stamp | `RELEASE_SCOPE_INCOMPLETE reason=previous_release_boundary_unavailable` (+ fetch-tags instruction); exit non-zero unless `--best-effort` |
+| Release tip ref unavailable (`--release-head` absent and `refs/tags/...` cannot be verified; unqualified names are not accepted) | Incomplete scope | Supply verified `--release-head` or fix tags; or pass explicit issues | `RELEASE_SCOPE_INCOMPLETE reason=release_ref_unavailable`; exit non-zero unless `--best-effort` |
+| Any commit in range: `commits/<sha>/pulls` returns well-formed `[]` | Scope stays complete; commit contributes no IDs (direct push / local merge) | None required; other commits' PR IDs still proposed | `RELEASE_SCOPE_COMMIT_WITHOUT_PR sha=<short>` once per SHA |
+| Any commit in range: `commits/<sha>/pulls` fails, empty body, non-array JSON, `[null]`, `[{}]`, or any element missing an integer `number` or a `merged_at`/`merged`/`mergedAt` field | Incomplete scope (fail closed) | Investigate GitHub/API evidence; pass explicit `--issue` / `--issues` for known shippers | `RELEASE_SCOPE_INCOMPLETE unresolved_shas=<sha[,…]>`; exit non-zero unless `--best-effort` |
+| Merged PR in range with only `spec/*` or `implementation-plan/*` head branch | ID omitted from Released scope | None if documentation-only; use explicit `--issue` if it truly shipped | `RELEASE_SCOPE_SKIPPED issue=<ID> reason=documentation_stage_pr_only` |
+| Changelog or range-expanded mention without merged implementation PR evidence | ID omitted | Confirm item did not ship; add `--issue` only when human confirms shipment | `RELEASE_SCOPE_SKIPPED issue=<ID> reason=changelog_mention_without_merged_pr` |
+| Merged implementation-stage PR in verified range (`feature/*`, `fix/*`, `refactor/*`, `hotfix/*`) with Linear token in head ref/title | ID kept in proposed scope | Proceed with tracker transitions when rest of cleanup gates pass | `TRACKER_ISSUES=<ID[,…]>` / filter `KEEP` lines |
+| Fully resolved range with zero Linear IDs | Empty scope success (not incomplete) | Pass `--issue` / `--issues` or accept no tracker transitions | Filter ends with `OK`; may surface `TRACKER_INCOMPLETE=1 REASON=no_issue_scope` when no explicit issues |
+| Explicit `--issue` / `--issues` on CLI | Always unioned; never SKIP-filtered | Treat as human-confirmed scope regardless of changelog/PR filter | Listed IDs remain in `ISSUE_NUMBERS` even when filter skips changelog-only IDs |
+| `--best-effort` accepted | Incomplete/empty scope may exit 0 without blocking cleanup | Operator must read `RELEASE_SCOPE_*` / `TRACKER_INCOMPLETE` logs; do not assume full scope stamped | Non-zero paths above may downgrade to logged incomplete + exit 0 |
+
 ### 9.2 Preferred command (single entry point)
 
 Use the helper script:
@@ -520,6 +709,41 @@ Use the helper script:
 ```bash
 ./scripts/development-workflow/prepare-release-post-merge-cleanup.sh "$RELEASE_BRANCH" --backport-base "$RELEASE_BASE" --from-changelog
 ```
+
+For the admitted two-PR session, pass its same authoritative journal:
+
+<!-- workflow-shell-contract: bash-zsh -->
+```bash
+bash scripts/development-workflow/prepare-release-post-merge-cleanup.sh \
+  "$RELEASE_BRANCH" --backport-base "$RELEASE_BASE" --merge-session "$MERGE_SESSION" --json
+```
+
+The session route consumes frozen scope and verifies both regular merges and
+publication before follow-up. Version identity accepts the existing optional
+`v` prefix, while frozen scope and cleanup preserve the validated release
+branch's spelling and component publication retains its opaque evidence tag.
+Before merge execution, the session validates effective option values and
+refuses conflicting booleans, alternative-method/deletion assignments or
+aliases, and unknown CLI surfaces; accepted argv remains unchanged.
+The existing cross-repository remote-cleanup veto remains frozen: pairing
+cannot add deletion of a same-named origin branch for a fork head.
+Every provider mutation has its own durable intent
+and read-back. Authorized product branch cleanup or policy retention is
+independently verified before any release stamp, Released transition or marker
+closure; a dirty base checkout leaves those provider duties untouched.
+Best-effort zero exits and deferred Linear guidance cannot
+complete a duty. Retention requires the branch to remain present. Linked
+worktrees remain intact. If the base is already checked out in another frozen
+participant, cleanup fast-forwards that clean checkout and detaches the selected
+checkout onto the updated base before authorized branch deletion. Tracked changes
+or an unfrozen base checkout leave cleanup pending; other release checkouts must
+switch away before branch deletion.
+Component invocations retain their `--repo`, `--repo-root`, `--evidence-file`,
+identity checks and local cleanup lock. Only the session JSON document goes to
+stdout; progress goes to stderr. Production's cleanup barrier completes after
+shared backport cleanup independently verifies. Complete declared final
+disposition/ledger audits before claiming Completed, with the recovery command
+and Ground-Truth Completion Verification.
 
 For workflow-hub component releases, run cleanup from the hub checkout and pass
 the same selected product repository plus the persisted evidence file:
@@ -551,6 +775,11 @@ Use `--issues <issue1,issue2,...>` or repeated `--issue <issue>` only when the
 CHANGELOG section cannot be used and a human has confirmed the shipped issue
 scope.
 
+For the Linear provider, pass `--linear-readback <file>` once the release
+label and `Released` status are applied, so cleanup can verify completion from
+an independent read of every in-scope item (see 9.4). The flag is rejected for
+other providers, for an unreadable file, and together with `--merge-session`.
+
 ### 9.3 Manual equivalent (when script cannot be used)
 
 <!-- workflow-shell-contract: bash-zsh -->
@@ -580,10 +809,22 @@ Use the provider-routed release-stamp operation documented in [`issue-tracker.md
 - GitHub providers stamp releases with a Milestone named `vX.Y.Z`, assign it to each shipped issue, and close the milestone after cleanup succeeds.
 - Unsupported providers log a release-stamp skip/warning and continue; release stamping is best effort and must not block status transitions.
 - Linear providers require MCP/API completion after shell cleanup. If the helper
-  emits `TRACKER_ACTION=linear_mcp_or_api_required`, transition every listed
-  `TRACKER_ISSUES` item from `Merged` to `Released` with Linear MCP/API before
-  treating the release as complete. The helper exits non-zero unless
-  `--best-effort` is passed.
+  emits `TRACKER_ACTION=linear_mcp_or_api_required`, make sure the release
+  label (`release_label_prefix` + version, default `release/vX.Y.Z`, including
+  hotfix versions) exists for each owning team, apply it, and transition every
+  listed `TRACKER_ISSUES` item from `Merged` to `Released` with Linear MCP/API.
+  Then read every in-scope item back independently, write the reads to a
+  `linear_release_readback.v1` file (schema in
+  [`integrations/linear.md`](../integrations/linear.md#verified-release-completion)),
+  and re-run cleanup with `--linear-readback <file>`. Cleanup prints one
+  `LINEAR_RELEASE_ITEM` line per item (`verified`, `missing_label`,
+  `not_released`, `missing_label_and_not_released` or `not_verified` with its
+  reasons), a `LINEAR_RELEASE_LABEL_ACTION` line when no usable read shows the
+  release label, the counts, and `LINEAR_RELEASE_OUTCOME=complete` or
+  `incomplete`. Complete ends the run with exit 0 and no handoff. Incomplete
+  keeps the handoff, names the items in `TRACKER_ISSUES_UNVERIFIED`, and exits
+  non-zero unless `--best-effort` is passed. Projects that configure a
+  Linear `release_field` keep the handoff without verification.
 
 Only transition work items explicitly confirmed as part of the shipped release. Do not bulk-move all project items in `Merged` unless a human explicitly asks for that scope.
 
@@ -594,6 +835,14 @@ either succeed or a human explicitly accepts `--best-effort` handling. A cleanup
 run that emits `TRACKER_INCOMPLETE=1` is a handoff signal, not a success state:
 complete the named tracker action and rerun/verify before reporting the release
 closed.
+
+A Linear release with label-based stamping (no `release_field`) and a
+resolved, non-empty scope is complete only when cleanup reports
+`LINEAR_RELEASE_OUTCOME=complete`. Release-field projects, empty or unresolved
+scope, and `--merge-session` runs report no verification outcome and keep
+their existing completion paths. `--best-effort` lets the run end without an
+error, but the outcome stays Incomplete and the unverified items stay listed;
+printed guidance or an operator's assertion never counts as verification.
 
 If release stamping needs manual repair, use the provider-native release marker
 for each shipped issue (for example, GitHub Milestone `vX.Y.Z`, Jira Fix

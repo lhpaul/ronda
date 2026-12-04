@@ -1,5 +1,11 @@
 # AI-Assisted Development Workflow
 
+## Merge-session admission and recovery
+
+After ordinary review/CI/readiness and before any merge-operation audit, hold, bypass, merge or follow-up mutation, follow [Protocol 94 section 3.6](protocols/94-batch-merge-protocol.md#36-merge-session-admission-and-recovery). Freeze the entire selected ordered set in one authoritative owner-bound session; an unaffordable set admits no prefix. Supply the same `--merge-session` to mutating merge/cleanup helpers, and `--operation merge` to operation-owned audit calls. Direct authorized `gh pr merge` commands run through `workflow-merge-budget.py run-step` with their existing argv unchanged. Read-only risk classification remains separate; delegated merge requires the durable session plus all existing gates.
+
+Deferred reports quota/reset, recorded PR states and pending follow-up without operation-owned remote writes; fresh selected PRs stay unmerged, while recovery deferral retains historical merged/uncertain facts. Waiting records a verified queue/auto-merge submission, stops subsequent selected merges and leaves merge-dependent follow-up pending. Interrupted retains completed/uncertain/pending work locally even if every API fails; stop further selected merges and use explicit verified recovery without duplicate submission or uncertain mutation replay. Completed requires all owned planned follow-up independently verified, including tracker and audit. Budget admission grants no risk, checkpoint, admin or deletion authority. Report the session recovery command together with the existing Ground-Truth Completion Verification before claiming a workflow terminal outcome.
+
 This document is the canonical reference for how development moves through this repository.
 
 The goal of this workflow is simple: AI agents should do most of the execution work, while humans focus on the parts that matter most from a human perspective: choosing direction, making decisions when the requirements are unclear, and reviewing the final result before merge or release.
@@ -61,6 +67,14 @@ item is not enough to create a dependency: the workflow records relationships as
 `Dependent`, `Orthogonal`, or `Unclear`, preserves human-confirmed design
 decisions from tracker comments or current-session context, and stops for a
 human decision when ambiguity could change product scope.
+
+The backlog itself needs periodic review. `/review-backlog`
+([Protocol 09](protocols/09-review-backlog-protocol.md)) audits whether the
+backlog's data and order are still right, in three confirmed gates
+(structural ledger, order, closeout). `/run-work` decides what to advance next.
+The review complements `/run-work` and neither replaces the other: run the
+periodic review first, then let `/run-work` select the batch from the reviewed
+backlog.
 
 ### Spec
 
@@ -232,27 +246,27 @@ The sections below keep this document usable as a master reference after the nar
 
 ### Commands By Stage
 
-| Stage                            | Claude Code                                                       | Cursor                                                        | Codex                              | Any AI tool                                                                                                                                                                                               |
-| -------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Add backlog item                 | `/add-backlog-item`                                               | `/add-backlog-item`                                           | `/add-backlog-item` alias         | `docs/workflow/development-workflow/protocols/00-add-backlog-item-protocol.md`                                                                                                                            |
-| Write spec                       | `product-manager` agent                                           | `/generate-new-feature`                                       | `workflow-spec-writer` skill       | `docs/workflow/development-workflow/protocols/01-generate-spec-protocol.md`                                                                                                                               |
-| Write plan                       | `tech-lead` agent                                                 | `/generate-implementation-plan`                               | `workflow-plan-writer` skill       | `docs/workflow/development-workflow/protocols/02-generate-implementation-plan-protocol.md`                                                                                                                |
-| Implement                        | `developer` agent                                                 | `/implement-development`                                      | `workflow-implementer` skill       | `docs/workflow/development-workflow/protocols/03-implement-development-protocol.md`                                                                                                                       |
-| Review gate (spec / plan / code) | Native review against `REVIEW.md`                                 | `/review-spec`, `/review-implementation-plan`, `/review-code` | Native review against `REVIEW.md`  | `REVIEW.md` plus compatibility wrappers in `docs/workflow/development-workflow/protocols/`                                                                                                                |
-| Smoke test                       | `smoke-tester` agent                                              | `/smoke-tester`                                               | —                                  | `docs/workflow/development-workflow/protocols/04-smoke-test-protocol.md`                                                                                                                                  |
-| Post-merge QA                    | `post-merge-qa` agent / `/post-merge-qa` (alias `/merged-qa-tester`) | `/post-merge-qa` (alias `/merged-qa-tester`)               | `/post-merge-qa` alias (or `/merged-qa-tester`) | `docs/workflow/development-workflow/protocols/08-post-merge-qa-protocol.md`                                                                                                                               |
-| Run reviewer loop                | `/run-reviewer-loop` command (or `automated-reviewer-loop` agent) | `/run-reviewer-loop`                                          | `/run-reviewer-loop` alias or `workflow-reviewer-loop` skill     | `docs/workflow/development-workflow/protocols/93-automated-reviewer-loop-protocol.md`                                                                                                                     |
-| Advance one item                 | `/run-item` command (or `item-orchestrator` agent)                | `/run-item`                                                   | `/run-item` alias or `workflow-item-orchestrator` skill            | `docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md` — `/run-item-work` is a deprecated alias; Cursor `item-orchestrator` is an internal handoff role, not the normal entrypoint |
-| Execute bounded batch            | `/run-items`                                                      | `/run-items`                                                  | `/run-items` alias                                               | `docs/workflow/development-workflow/protocols/90-batch-orchestrate-work-protocol.md` — Protocol 90 `explicit_list` mode; supply two or more item targets; targets `develop` directly |
-| Resolve epic scope / delegated gate (alias) | `/run-epic`                                           | `/run-epic`                                                   | `/run-epic` alias                                                | `docs/workflow/development-workflow/protocols/95-run-epic-protocol.md`                                                                                                                                    |
-| Scan portfolio (read-only)       | `/run-work` command (or `orchestrator` agent)                     | `/run-work`                                                   | `/run-work` alias or `workflow-orchestrator` skill               | `docs/workflow/development-workflow/protocols/90-batch-orchestrate-work-protocol.md` — read-only scan; proposes batch options; single/epic targets redirect to `/run-item` / `/run-epic` (Protocol 96) |
-| Batch merge                      | `/batch-merge`                                                    | `/batch-merge`                                                | `/batch-merge` alias or `batch-merge` skill                      | `docs/workflow/development-workflow/protocols/94-batch-merge-protocol.md`                                                                                                                                 |
-| Graduate integration branch      | `/graduate-development <slug>`                                    | —                                                             | `/graduate-development` alias     | Follow `docs/workflow/development-workflow/protocols/05b-graduate-development-protocol.md`                                                                                                                |
-| Prepare release                  | `/prepare-release`                                                | `/prepare-release`                                            | `/prepare-release` alias          | `docs/workflow/development-workflow/protocols/05-prepare-release-protocol.md`                                                                                                                             |
-| Retrospective                    | `/retrospective` command                                          | `/retrospective`                                              | `/retrospective` alias or `workflow-retrospective` skill         | `docs/workflow/development-workflow/protocols/06-retrospective-protocol.md`                                                                                                                               |
-| Meta-Retrospective               | `/retrospective` (invoke with meta scope, or run directly)        | `/retrospective` (meta scope)                                 | `/retrospective` alias or `workflow-retrospective` skill         | `docs/workflow/development-workflow/protocols/06b-meta-retrospective-protocol.md` — periodic verification of prior improvement effectiveness; recommended every 5 batches                                 |
-| Feedback triage                  | —                                                                 | —                                                             | —                                  | `docs/workflow/development-workflow/protocols/07-feedback-triage-protocol.md` — periodically review GitHub Discussions in the "Feedback & Ideas" category and promote high-signal items to backlog issues |
-
+| Stage | Claude Code | Cursor | Codex | DSH | Any AI tool |
+| --- | --- | --- | --- | --- | --- |
+| Add backlog item | `/add-backlog-item` | `/add-backlog-item` | `/add-backlog-item` alias | `/add-backlog-item` alias | `docs/workflow/development-workflow/protocols/00-add-backlog-item-protocol.md` |
+| Review backlog | `/review-backlog` | `/review-backlog` | `/review-backlog` alias | `/review-backlog` alias | `docs/workflow/development-workflow/protocols/09-review-backlog-protocol.md` — periodic three-gate backlog audit; complements `/run-work` |
+| Write spec | `product-manager` agent | `/generate-new-feature` | `workflow-spec-writer` skill | `workflow-spec-writer` skill | `docs/workflow/development-workflow/protocols/01-generate-spec-protocol.md` |
+| Write plan | `tech-lead` agent | `/generate-implementation-plan` | `workflow-plan-writer` skill | `workflow-plan-writer` skill | `docs/workflow/development-workflow/protocols/02-generate-implementation-plan-protocol.md` |
+| Implement | `developer` agent | `/implement-development` | `workflow-implementer` skill | `workflow-implementer` skill | `docs/workflow/development-workflow/protocols/03-implement-development-protocol.md` |
+| Review gate (spec / plan / code) | Native review against `REVIEW.md` | `/review-spec`, `/review-implementation-plan`, `/review-code` | Native review against `REVIEW.md` | Shared skills against `REVIEW.md` (parent-orchestrated) | `REVIEW.md` plus compatibility wrappers in `docs/workflow/development-workflow/protocols/` |
+| Smoke test | `smoke-tester` agent | `/smoke-tester` | — | — | `docs/workflow/development-workflow/protocols/04-smoke-test-protocol.md` |
+| Post-merge QA | `post-merge-qa` agent / `/post-merge-qa` (alias `/merged-qa-tester`) | `/post-merge-qa` (alias `/merged-qa-tester`) | `/post-merge-qa` alias (or `/merged-qa-tester`) | `/post-merge-qa` alias (or `/merged-qa-tester`) | `docs/workflow/development-workflow/protocols/08-post-merge-qa-protocol.md` |
+| Run reviewer loop | `/run-reviewer-loop` command (or `automated-reviewer-loop` agent) | `/run-reviewer-loop` | `/run-reviewer-loop` alias or `workflow-reviewer-loop` skill | `/run-reviewer-loop` alias or `workflow-reviewer-loop` skill | `docs/workflow/development-workflow/protocols/93-automated-reviewer-loop-protocol.md` |
+| Advance one item | `/run-item` command (or `item-orchestrator` agent) | `/run-item` | `/run-item` alias or `workflow-item-orchestrator` skill | `/run-item` alias or `workflow-item-orchestrator` skill | `docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md` — `/run-item-work` is a deprecated alias; Cursor `item-orchestrator` is an internal handoff role, not the normal entrypoint |
+| Execute bounded batch | `/run-items` | `/run-items` | `/run-items` alias | `/run-items` alias | `docs/workflow/development-workflow/protocols/90-batch-orchestrate-work-protocol.md` — Protocol 90 `explicit_list` mode; supply two or more item targets; targets `develop` directly |
+| Resolve epic scope / delegated gate (alias) | `/run-epic` | `/run-epic` | `/run-epic` alias | `/run-epic` alias | `docs/workflow/development-workflow/protocols/95-run-epic-protocol.md` |
+| Scan portfolio (read-only) | `/run-work` command (or `orchestrator` agent) | `/run-work` | `/run-work` alias or `workflow-orchestrator` skill | `/run-work` alias or `workflow-orchestrator` skill | `docs/workflow/development-workflow/protocols/90-batch-orchestrate-work-protocol.md` — read-only scan; proposes batch options; single/epic targets redirect to `/run-item` / `/run-epic` (Protocol 96) |
+| Batch merge | `/batch-merge` | `/batch-merge` | `/batch-merge` alias or `batch-merge` skill | `/batch-merge` alias or `batch-merge` skill | `docs/workflow/development-workflow/protocols/94-batch-merge-protocol.md` |
+| Graduate integration branch | `/graduate-development <slug>` | — | `/graduate-development` alias | `/graduate-development` alias | Follow `docs/workflow/development-workflow/protocols/05b-graduate-development-protocol.md` |
+| Prepare release | `/prepare-release` | `/prepare-release` | `/prepare-release` alias | `/prepare-release` alias | `docs/workflow/development-workflow/protocols/05-prepare-release-protocol.md` |
+| Retrospective | `/retrospective` command | `/retrospective` | `/retrospective` alias or `workflow-retrospective` skill | `/retrospective` alias or `workflow-retrospective` skill | `docs/workflow/development-workflow/protocols/06-retrospective-protocol.md` |
+| Meta-Retrospective | `/retrospective` (invoke with meta scope, or run directly) | `/retrospective` (meta scope) | `/retrospective` alias or `workflow-retrospective` skill | `/retrospective` alias or `workflow-retrospective` skill | `docs/workflow/development-workflow/protocols/06b-meta-retrospective-protocol.md` — periodic verification of prior improvement effectiveness; recommended every 5 batches |
+| Feedback triage | — | — | — | — | `docs/workflow/development-workflow/protocols/07-feedback-triage-protocol.md` — periodically review GitHub Discussions in the "Feedback & Ideas" category and promote high-signal items to backlog issues |
 After opening release PRs, protocol `05` treats the release-branch reviewer loop as skipped, applies `ready-for-regression` on the **PR targeting `main`**, and runs the CI loop until checks are green (or escalation) — same persistence contract as other release readiness work.
 
 Verified access restrictions on third-party reviewer checks use a
@@ -268,7 +282,7 @@ Codex skills are stored in `.agents/skills/` for repo-scoped Codex discovery, wi
 ./scripts/development-workflow/install-codex-skills.sh
 ```
 
-These skills are thin wrappers around the same workflow protocols used by the other tools. Command-style aliases such as `/add-backlog-item`, `/run-work`, `/run-item`, `/run-items`, `/run-item-work` (deprecated alias), `/run-epic`, `/run-reviewer-loop`, `/batch-merge`, `/post-merge-cleanup`, `/post-merge-qa` (alias `/merged-qa-tester`), `/prepare-release`, `/graduate-development`, `/retrospective`, and `/sync-template` map to the canonical workflow skills or protocols so Codex can be used with names similar to Claude Code commands. `/run-item` and `/run-epic` are the primary bounded commands (shared prelude + Protocol 91 or 95). `/run-item` prints `policyRecommendation.confirmationSummary` before mutation and records an invocation-scoped item/policy binding after explicit autonomy flags or human acceptance so the same selected policy is not re-prompted. `/run-items` is the bounded multi-item batch execute command (Protocol 90 `explicit_list` mode — two or more items). `/run-work` is the read-only portfolio scan entrypoint via `run-work-router.sh` (Protocol 96) — it proposes batch options but does not execute; single/epic targets redirect to `/run-item` / `/run-epic`. In no-target scan mode, `/run-work` separates `INFORMATIONAL - not actionable in this proposal`, `ACTIONABLE RESUME - can advance now`, `PROPOSED BATCH - your decision`, and `HELD - not included in proposed batch` records; approval or the recommended `/run-items` command applies only to proposed-batch records. `/run-item-work` remains a deprecated alias identical to `/run-item`.
+These skills are thin wrappers around the same workflow protocols used by the other tools. Command-style aliases such as `/add-backlog-item`, `/review-backlog`, `/run-work`, `/run-item`, `/run-items`, `/run-item-work` (deprecated alias), `/run-epic`, `/run-reviewer-loop`, `/batch-merge`, `/post-merge-cleanup`, `/post-merge-qa` (alias `/merged-qa-tester`), `/prepare-release`, `/graduate-development`, `/retrospective`, and `/sync-template` map to the canonical workflow skills or protocols so Codex can be used with names similar to Claude Code commands. `/run-item` and `/run-epic` are the primary bounded commands (shared prelude + Protocol 91 or 95). `/run-item` prints `policyRecommendation.confirmationSummary` before mutation and records an invocation-scoped item/policy binding after explicit autonomy flags or human acceptance so the same selected policy is not re-prompted. `/run-items` is the bounded multi-item batch execute command (Protocol 90 `explicit_list` mode — two or more items). `/run-work` is the read-only portfolio scan entrypoint via `run-work-router.sh` (Protocol 96) — it proposes batch options but does not execute; single/epic targets redirect to `/run-item` / `/run-epic`. In no-target scan mode, `/run-work` separates `INFORMATIONAL - not actionable in this proposal`, `ACTIONABLE RESUME - can advance now`, `PROPOSED BATCH - your decision`, and `HELD - not included in proposed batch` records; approval or the recommended `/run-items` command applies only to proposed-batch records. `/run-item-work` remains a deprecated alias identical to `/run-item`.
 
 ### Workflow Capabilities And Fallbacks
 
@@ -506,6 +520,7 @@ template:
   is_template: true
   repository: ""
   last_synced_version: ""
+  last_synced_commit: ""
 
 # Optional. Omit to keep today's conservative behavior (mode: manual).
 # Enforced at runtime by Protocols 90, 91, and 95. See guardrails-enforcement.md.
@@ -538,6 +553,7 @@ guardrails:
     - missing_tracker_context
     - missing_required_secret_or_permission
     - push_verification_failed
+    - stage_role_tool_or_path_denied
   audit:
     pr_disposition_record: required
     work_item_ledger_record: required
@@ -545,7 +561,7 @@ guardrails:
 
 Important implementation notes:
 
-- Repository mode fields are `mode`, `workflow_hub.product_repos[]`, and `product_repo.workflow_hub`. Shared product repository entries may contain stable non-secret identity and metadata such as `name`, `github_repo` or `git_url`, `default_branch`, `role`, `scope`, `tracker` hints, and non-secret app identifiers. Local checkout paths, private key paths, secret values, and machine-specific tool settings belong only in `.ai-dev-workflow.local.yaml`. See [`repository-modes.md`](repository-modes.md) and [`integrations/workflow-hub-github-app.md`](integrations/workflow-hub-github-app.md) for examples and validation commands.
+- Repository mode fields are `mode`, `workflow_hub.product_repos[]`, and `product_repo.workflow_hub`. Shared product repository entries may contain stable non-secret identity and metadata such as `name`, `github_repo` or `git_url`, `default_branch`, `role`, `scope`, `tracker` hints, and non-secret app identifiers. Local checkout paths, private key paths, secret references (`secret_ref`), and machine-specific tool settings belong only in `.ai-dev-workflow.local.yaml`. Secret values never go there: keep them in `.ai-dev-workflow.local.env`, a `.ai-dev-workflow.local.private.*` file or a secret manager. See [`repository-modes.md`](repository-modes.md) and [`integrations/workflow-hub-github-app.md`](integrations/workflow-hub-github-app.md) for examples and validation commands.
 - Product-repository-aware orchestration scripts emit ownership fields such as
   `WORKFLOW_MODE`, `ACTION_REPOSITORY_KIND`, `ACTION_REPOSITORY`, and
   `ACTION_GITHUB_REPO` so orchestrators can distinguish hub-owned planning work
@@ -560,13 +576,28 @@ Important implementation notes:
   [`workflow-hub-setup.md`](workflow-hub-setup.md),
   [`product-repo-injection.md`](product-repo-injection.md), and
   [`cross-repo-pr-flow.md`](cross-repo-pr-flow.md).
-- `review.on_draft.runner` is consumed by the Step 7a internal review gate protocol (`91-orchestrate-work-protocol.md`). If omitted, the gate falls back to the driving runner's own stage reviewer. The shipped list is `[claude]`. Developers can broaden or narrow the list locally via `.ai-dev-workflow.local.yaml` (gitignored).
+- `review.on_draft.runner` is consumed by the Step 7a internal review gate protocol (`91-orchestrate-work-protocol.md`). If the effective list is absent or empty, the gate defaults to Codex, independently of the driving runner. Explicit lists keep precedence. The shipped list is `[claude]`. Developers can broaden or narrow the list locally via `.ai-dev-workflow.local.yaml` (gitignored).
+- `review.on_draft.fallback_runner` optionally names a local-runtime reviewer to use only when all primary reviewers are proven unavailable before dispatch, under the `warn` policy. It is disabled by default and never handles post-dispatch provider errors. See Protocol 91 Step 7a for selection, override precedence, and the decision matrix.
 - `review.on_draft.github` and `review.on_ready.github` are consumed by `scripts/development-workflow/pr-review-loop.sh` for external automated PR review (Step 7). If the config file is absent, or both lists are omitted or empty, automated PR review is treated as not configured and the review loop reports `skipped`. See the Workflow Configuration section for the default ready-phase reviewer and CodeRabbit opt-in policy.
 - **Reviewer preflight** (#1561): before Protocol 91 dispatches an item — before any branch is created or pull request is opened — `scripts/development-workflow/reviewer-preflight.sh` cross-checks the three surfaces above against each other: the shared list, the machine-local override, and each platform's own configuration (where one exists in the repository, such as `.coderabbit.yaml`). A platform listed for a stage or base its own configuration will decline produces `Blocked`, naming the file, the setting, and a remedy, before this item's first mutation. A platform with no readable own configuration (most hosted platforms and every local-runtime reviewer) reports `Undetermined` rather than a silent pass. See the "Reviewer preflight before child dispatch" section of `91-orchestrate-work-protocol.md` for the full outcome table, and [`integrations/coderabbit.md`](integrations/coderabbit.md#6-branch-in-force-configuration-and-the-reviewer-preflight-1561) for why the platform's own configuration is read from the branch or pull request in force, not always the same branch as the shared list.
 - Legacy `review.internal_reviewers`, `review.platforms`, and `review.phase_after_clean` keys remain accepted for one transition release and map to the new lifecycle buckets.
 - `template.is_template` when set to `true` marks this repository as a framework template. Protocol 02 Step 0 (Template-Fit Check) becomes mandatory: before writing any implementation plan, the tech lead must verify that the spec is sufficiently generic for all downstream consumers. Set to `true` in the template repository itself; omit or leave `false` in downstream consumer repositories.
 - `template.repository` is an optional `owner/repo` reference to the upstream template repository. When set, the retrospective protocol (Step 3b) cross-references each finding against that repository's issue tracker to classify findings as already tracked, already fixed, or a new upstream contribution candidate. Leave empty or omit to skip this step entirely. Note: this field is set by downstream consumer repos pointing back to their template origin; the template repo itself leaves this empty.
 - `template.last_synced_version` is written automatically by the sync-template skill after a successful sync (e.g., `v0.22.0`). The retrospective uses this value to identify closed template issues whose fix landed in a version newer than the downstream's last sync, surfacing "just sync" opportunities.
+- `template.last_synced_commit` records the successful sync batch's pinned incoming
+  commit. Exact per-path upstream bases live in consumer-owned
+  `.ai-dev-workflow.sync-state.json`; declined paths retain prior evidence. The
+  ledger never treats merged consumer patches as baseline content.
+- Sync uses a shared committed-tree preview and an independently approved digest.
+  Independent edits merge cleanly; conflicts, uncertain history, unsafe paths and
+  stale previews stop the selected batch before writes. Legacy consumers supply
+  verified previous-sync/bootstrap history or keep differing/missing files blocked.
+  See the [sync protocol](../../../.claude/commands/sync-template.md) and
+  [helper usage](../../../scripts/README.md#template-sync-preservation).
+- Successful apply, including validation and per-path ledger persistence, is the
+  baseline boundary. Later PR/CI failures do not authorize replay. Interrupted
+  transactions retain a lock/recovery journal; inspect and repair before retrying.
+
 - `guardrails` is an optional top-level section that declares how much authority AI agents have when advancing work through the development workflow. When the section is absent, all guardrails values resolve to safe defaults that preserve today's conservative, human-reviewed behavior (agents do not merge pull requests and do not start backlog work without confirmation). The default mode is `manual`. See [`guardrails.md`](guardrails.md) for the full reference, worked examples, and migration note. See [`guardrails-enforcement.md`](guardrails-enforcement.md) for the runtime enforcement reference (three-layer precedence, six enforcement gates, named stop conditions).
 
 Provider-specific setup still lives in the integration guides under `docs/workflow/development-workflow/integrations/`.
@@ -687,6 +718,7 @@ Repository helpers:
 - `docs/workflow/development-workflow/integrations/devin.md`
 - `docs/workflow/development-workflow/integrations/coderabbit.md`
 - `docs/workflow/development-workflow/integrations/haystack.md`
+- [Codex role and model routing](integrations/codex-model-routing.md) — task/profile selection, optional native roles and Responses compatibility
 - `docs/workflow/development-workflow/integrations/llm-router.md`
 - `docs/workflow/development-workflow/integrations/github-projects.md`
 - `docs/workflow/development-workflow/integrations/workflow-hub-github-app.md`
@@ -694,6 +726,8 @@ Repository helpers:
 - `docs/workflow/development-workflow/integrations/e2e-regression.md`
 - `docs/workflow/development-workflow/integrations/actions-cost-audit.md`
 - `docs/workflow/development-workflow/integrations/cursor-dispatch-profiles.md`
+- [Cursor My Machines / Remote Control](integrations/cursor-my-machines.md) — operator runbook for hub workers, local product paths, authentication, and dispatch profiles
+- `docs/workflow/development-workflow/integrations/dsh.md`
 
 ---
 

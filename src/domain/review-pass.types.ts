@@ -1,6 +1,7 @@
 import type { RepositoryContextBudgetName, RondaConfig } from "../config/config.types.js";
 import type { DeadlineClock } from "../core/pass-deadline.js";
 import type { ModelClient } from "../inference/model-client.js";
+import type { RepositoryContextCompilerFactory } from "../review/repository-context-compiler.js";
 import type { SweepListResult } from "../review/sweep-categories.js";
 import type { Severity } from "./severity.js";
 
@@ -111,6 +112,23 @@ export interface InlineComment {
   body: string;
 }
 
+/** One comment of a pull-request review thread, in thread order (#174). */
+export interface ReviewThreadComment {
+  body: string;
+  /** GitHub `CommentAuthorAssociation` (`OWNER`, `MEMBER`, `COLLABORATOR`, ...). */
+  authorAssociation: string;
+  /** True when the author is a GitHub bot account (GraphQL `Bot`). */
+  authorIsBot: boolean;
+}
+
+/** One pull-request review thread, read only for refutation dedupe (#174). */
+export interface ReviewThread {
+  isResolved: boolean;
+  /** Path the thread is attached to; empty when GitHub returns none. */
+  path: string;
+  comments: ReviewThreadComment[];
+}
+
 export interface PublishReviewInput {
   owner: string;
   repo: string;
@@ -179,6 +197,17 @@ export interface GithubOperations {
     headSha: string,
     signal?: AbortSignal,
   ): Promise<number | null>;
+  /**
+   * Reads the pull request's review threads for refutation dedupe (#174).
+   * Optional: a port without it performs no refutation dedupe, and a pass
+   * treats a failed read as "no refutations" (fail open).
+   */
+  readReviewThreads?(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    signal?: AbortSignal,
+  ): Promise<ReviewThread[]>;
   publishReview(input: PublishReviewInput, signal?: AbortSignal): Promise<void>;
   publishCheckRun(input: PublishCheckRunInput, signal?: AbortSignal): Promise<void>;
 }
@@ -228,6 +257,24 @@ export interface ReviewPassDeps {
    * `deadlineClock`.
    */
   loadSweepList?: (options?: { path?: string }) => SweepListResult | Promise<SweepListResult>;
+  /**
+   * The webhook job's watchdog signal (#131, D13). Set only by the webhook
+   * ingress; the CLI and control-pass ingresses leave it unset. Only the
+   * repository-context phase reads it: a watchdog abort stops an in-flight
+   * compile at once instead of leaving it to run until a budget runs out.
+   * Every other pass step already sees the job signal through the combined
+   * GitHub and model signals the webhook job builds.
+   */
+  jobAbortSignal?: AbortSignal;
+  /**
+   * Overrides the repository-context compiler session factory (#131, D15).
+   * Absent in production, where each pass that needs a compile gets a fresh
+   * worker-thread session with the production worker entry. Tests inject
+   * controllable real workers, a scripted fake for exact event ordering, or
+   * an in-line session for older tests whose subject is not isolation. Same
+   * optional test-injection pattern as `deadlineClock`.
+   */
+  createRepositoryContextCompiler?: RepositoryContextCompilerFactory;
 }
 
 /**
@@ -394,6 +441,13 @@ export interface RepositoryContextPassRecord {
    * early-warning signal for the rate-limit risk in Risks & Mitigations.
    */
   contentRequestCount: number;
+  /**
+   * Distinct references identification declined to request because they cannot
+   * name repository code (built-in/global members, `node:*` and package
+   * imports, member accesses not traceable to a relative import). A count, not
+   * a list (#153).
+   */
+  nonRepositoryReferencesSkipped: number;
   charsUsed: number;
   maxCandidates: number;
   maxChars: number;

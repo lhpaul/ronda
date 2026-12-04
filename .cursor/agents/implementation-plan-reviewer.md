@@ -1,8 +1,10 @@
 ---
 name: implementation-plan-reviewer
-model: cursor-grok-4.5-high
+model: claude-opus-5-5-high
 description: Plan review stage. Use when an implementation plan branch or PR needs review for spec alignment, completeness, and feasibility. Reads the spec, plan, and codebase to validate the approach, and can push reviewer-loop fixes.
 ---
+
+**Stage-role access denial**: Follow Protocol 91 “Stage-role denial report and receiver contract.” A dispatched stage role reports `STAGE_ROLE_TOOL_OR_PATH_DENIED:` and stops; the item receiver stops as `stage_role_tool_or_path_denied`, preserves work, and requires operator correction before the same role resumes. Never route this case through the Work Item Runner inline fallback.
 
 Follow the implementation plan review protocol exactly as defined in:
 
@@ -33,5 +35,8 @@ canonical gate matrix) and the plan PR's per-rule outcome record. For each
 rule recorded as firing, re-run its evidence at the recorded revision; raise a
 blocking finding per the canonical gate matrix for missing, non-reproducing,
 or contradicted evidence, and for a missing, stale, or malformed outcome
-record. Verify the record's plan revision resolves to and equals the PR's
-current head before approving.
+record. Before approving, verify the record's plan revision is current for
+the PR head per the canonical file's "When the outcome record's stated
+revision is current" section: the head itself, or the head's only parent when
+nothing but the `Plan revision:` SHA changed since (a one-push stamp lag).
+Anything older or with other changes fails.

@@ -5,6 +5,8 @@ set -euo pipefail
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 # shellcheck source=scripts/development-workflow/workflow-lib.sh
 source "$SCRIPT_DIR/workflow-lib.sh"
+# shellcheck source=scripts/development-workflow/closing-keyword-lib.sh
+source "$SCRIPT_DIR/closing-keyword-lib.sh"
 
 usage() {
   cat <<'EOF'
@@ -16,12 +18,22 @@ Usage:
     [--require-clean true|false] [--require-ci-green true|false] \
     [--require-review-summary true|false] [--require-review-threads true|false] \
     [--tracker-required true|false] [--expected-tracker-status <status>] \
-    [--changed-file-prefix <prefix>] [--claim <name|required|evidence>]
+    [--changed-file-prefix <prefix>] [--claim <name|required|evidence>] \
+    [--followup <issue>=<fixed|deferred>]...
 
 Prints a stable Markdown section headed "## Ground-Truth Completion Verification".
 Rows are marked verified, not_applicable, unavailable_optional,
 unavailable_required, or discrepancy. Any discrepancy or unavailable_required
 surface exits non-zero.
+
+--followup classifies each follow-up issue filed during the item as "fixed"
+(the fix is in this PR's diff; eligible to close on merge) or "deferred"
+(future-work issue; must stay open). A deferred issue that is closed, or that
+the PR body closes with a closing keyword (Closes/Fixes/Resolves #N), is a
+discrepancy. Deferred issues whose state or PR text cannot be read, or checked
+without --pr, are unavailable_required. In workflow_hub mode the issue state is
+read from the tracker (hub) repository and only qualified <hub>#N references
+count as closing it.
 
 For tests or constrained runners, WORKFLOW_SELF_CHECK_TRACKER_STATUS can provide
 the tracker status directly. Set it to __FAIL__ to simulate an unavailable
@@ -32,7 +44,7 @@ EOF
 require_option_value() {
   local option="$1"
   if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
-    echo "$option requires a value." >&2
+    workflow_diagnostic "$option requires a value." >&2
     usage >&2
     exit 64
   fi
@@ -55,6 +67,7 @@ changed_file_prefix=""
 expected_labels=()
 forbidden_labels=()
 claims=()
+followups=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -144,12 +157,22 @@ while [ "$#" -gt 0 ]; do
       claims+=("$2")
       shift 2
       ;;
+    --followup)
+      require_option_value "$@"
+      if ! [[ "$2" =~ ^[1-9][0-9]*=(fixed|deferred)$ ]]; then
+        workflow_diagnostic "--followup requires <issue-number>=<fixed|deferred>." >&2
+        usage >&2
+        exit 64
+      fi
+      followups+=("$2")
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
       ;;
     *)
-      echo "Unknown option: $1" >&2
+      workflow_diagnostic "Unknown option: $1" >&2
       usage >&2
       exit 64
       ;;
@@ -161,7 +184,7 @@ is_true() {
     true|1|yes) return 0 ;;
     false|0|no|"") return 1 ;;
     *)
-      echo "Boolean option must be true or false, got '$1'." >&2
+      workflow_diagnostic "ERROR: configuration validation error" >&2
       exit 64
       ;;
   esac
@@ -173,7 +196,7 @@ validate_bool_option() {
   case "${value:-}" in
     true|1|yes|false|0|no|"") ;;
     *)
-      echo "$option must be true or false, got '$value'." >&2
+      workflow_diagnostic "ERROR: configuration validation error; key=$option" >&2
       exit 64
       ;;
   esac
@@ -200,7 +223,7 @@ discrepancy_count=0
 unavailable_required_count=0
 
 md_escape() {
-  printf '%s' "${1:-}" | tr '\n' ' ' | sed 's/|/\\|/g; s/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//'
+  printf '%s' "${1:-}" | workflow_redact_text | tr '\n' ' ' | sed 's/|/\\|/g; s/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//'
 }
 
 add_row() {
@@ -261,12 +284,14 @@ configured_platforms_all_no_thread() {
   local platform=""
   local seen=0
 
-  config_file="$(workflow_effective_config_file)"
+  local resolved_platforms
+  config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
+  resolved_platforms="$(configured_review_platforms "$config_file")" || return 2
   while IFS= read -r platform; do
     [ -n "$platform" ] || continue
     platform_has_no_review_threads "$platform" || return 1
     seen=1
-  done < <(configured_review_platforms "$config_file")
+  done <<< "$resolved_platforms"
   [ "$seen" -eq 1 ]
 }
 
@@ -297,7 +322,9 @@ configured_thread_bot_logins_json() {
   local bot_login=""
   local -a bot_logins=()
 
-  config_file="$(workflow_effective_config_file)"
+  local resolved_platforms
+  config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
+  resolved_platforms="$(configured_review_platforms "$config_file")" || return 2
   while IFS= read -r platform; do
     [ -n "$platform" ] || continue
     bot_login="$(bot_login_for_platform "$platform")"
@@ -306,7 +333,7 @@ configured_thread_bot_logins_json() {
       [ -n "$bot_login_variant" ] || continue
       bot_logins+=("$bot_login_variant")
     done < <(thread_bot_login_variants "$bot_login")
-  done < <(configured_review_platforms "$config_file")
+  done <<< "$resolved_platforms"
 
   if [ "${#bot_logins[@]}" -eq 0 ]; then
     printf '[]\n'
@@ -432,10 +459,12 @@ local_ai_reviewer_configured() {
   local config_file
   local platform
 
-  config_file="$(workflow_effective_config_file)"
+  local resolved_platforms
+  config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
+  resolved_platforms="$(configured_review_platforms "$config_file")" || return 2
   while IFS= read -r platform; do
     [ "$platform" = "local-ai-reviewer" ] && return 0
-  done < <(configured_review_platforms "$config_file")
+  done <<< "$resolved_platforms"
   return 1
 }
 
@@ -495,13 +524,15 @@ reviewer_check_names_json() {
   local check_name=""
   local -a check_names=()
 
-  config_file="$(workflow_effective_config_file)"
+  local resolved_platforms
+  config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
+  resolved_platforms="$(configured_review_platforms "$config_file")" || return 2
   while IFS= read -r platform; do
     [ -n "$platform" ] || continue
     check_name="$(reviewer_check_name_for_platform "$platform")"
     [ -n "$check_name" ] || continue
     check_names+=("$check_name")
-  done < <(configured_review_platforms "$config_file")
+  done <<< "$resolved_platforms"
 
   if [ "${#check_names[@]}" -eq 0 ]; then
     printf '[]\n'
@@ -527,7 +558,9 @@ worktree_path_for_branch() {
   '
 }
 
-cd "$repo_root"
+workflow_bind_local_config_root "$repo_root" || exit 2
+repo_root="$(workflow_local_config_root)"
+workflow_command_with_safe_stderr cd "$repo_root"
 
 resolved_repo_root="$(pwd -P)"
 resolved_worktree_path="$(CDPATH='' cd -- "$worktree_path" 2>/dev/null && pwd -P || printf '%s' "$worktree_path")"
@@ -558,18 +591,90 @@ if [ "$worktree_list_available" = "true" ]; then
   fi
 fi
 
+# detached_head_returned_to_base <pr-number> <expected-base>
+#
+# Issue #1846: after a merged PR, post-merge-cleanup.sh detaches the caller's
+# own worktree onto the updated base instead of deleting the branch it stands
+# on (#1386/#1831), so `git rev-parse --abbrev-ref HEAD` reports `HEAD`. That
+# detached checkout has returned to the expected base when the PR is merged and
+# HEAD equals or descends from the base tip (the local base branch, or the
+# origin remote-tracking base when no local branch exists). Prints the
+# accepted evidence on success, or the reason the detached HEAD was not
+# accepted on failure. A PR that is not merged never qualifies, so unmerged
+# items keep the existing branch-name rule.
+detached_head_returned_to_base() {
+  local pr="$1"
+  local base="$2"
+  local slug="" state_json="" pr_state="" base_ref="" base_tip="" head_oid=""
+
+  if ! git check-ref-format --branch "$base" >/dev/null 2>&1; then
+    printf 'expected base %s is not a valid branch name\n' "$base"
+    return 1
+  fi
+  if ! slug="$(repo_slug 2>&1)"; then
+    printf 'PR #%s state unavailable: %s\n' "$pr" "$slug"
+    return 1
+  fi
+  if ! state_json="$(gh pr view "$pr" --repo "$slug" --json state 2>&1)" \
+    || ! pr_state="$(printf '%s\n' "$state_json" | jq -r '.state // ""' 2>/dev/null)"; then
+    printf 'PR #%s state unavailable\n' "$pr"
+    return 1
+  fi
+  if [ "$pr_state" != "MERGED" ]; then
+    printf 'PR #%s is not merged (state=%s)\n' "$pr" "${pr_state:-unknown}"
+    return 1
+  fi
+  for base_ref in "refs/heads/$base" "refs/remotes/origin/$base"; do
+    if base_tip="$(git rev-parse --verify --quiet "${base_ref}^{commit}")" && [ -n "$base_tip" ]; then
+      break
+    fi
+    base_tip=""
+  done
+  if [ -z "$base_tip" ]; then
+    printf 'expected base %s not found locally\n' "$base"
+    return 1
+  fi
+  if ! head_oid="$(git rev-parse --verify --quiet "HEAD^{commit}")" || [ -z "$head_oid" ]; then
+    printf 'unable to read detached HEAD\n'
+    return 1
+  fi
+  if ! git merge-base --is-ancestor "$base_tip" "$head_oid" 2>/dev/null; then
+    printf 'detached HEAD %s does not equal or descend from %s tip %s\n' "${head_oid:0:12}" "$base_ref" "${base_tip:0:12}"
+    return 1
+  fi
+  if [ "$head_oid" = "$base_tip" ]; then
+    printf 'detached HEAD %s equals %s tip; PR #%s merged\n' "${head_oid:0:12}" "$base_ref" "$pr"
+  else
+    printf 'detached HEAD %s descends from %s tip %s; PR #%s merged\n' "${head_oid:0:12}" "$base_ref" "${base_tip:0:12}" "$pr"
+  fi
+}
+
 current_branch=""
 returned_to_expected_base="false"
+returned_to_base_evidence="local checkout returned to expected base; PR head check verifies item branch"
+detached_head_rejection=""
 if current_branch="$(git rev-parse --abbrev-ref HEAD 2>&1)"; then
   if [ -n "$pr_number" ] && [ -n "$expected_base" ] && [ "$current_branch" = "$expected_base" ]; then
     returned_to_expected_base="true"
+  elif [ -n "$pr_number" ] && [ -n "$expected_base" ] && [ "$current_branch" = "HEAD" ] \
+    && [ "$current_branch" != "$expected_branch" ]; then
+    if detached_evidence="$(detached_head_returned_to_base "$pr_number" "$expected_base")"; then
+      returned_to_expected_base="true"
+      returned_to_base_evidence="local checkout returned to expected base ($detached_evidence); PR head check verifies item branch"
+    else
+      detached_head_rejection="$detached_evidence"
+    fi
   fi
   if [ "$current_branch" = "$expected_branch" ]; then
     add_row "repository.branch" "verified" "$current_branch" "git rev-parse --abbrev-ref HEAD"
   elif is_true "$returned_to_expected_base"; then
-    add_row "repository.branch" "verified" "$current_branch" "local checkout returned to expected base; PR head check verifies item branch"
+    add_row "repository.branch" "verified" "$current_branch" "$returned_to_base_evidence"
   else
-    add_row "repository.branch" "discrepancy" "expected=$expected_branch observed=$current_branch" "git rev-parse --abbrev-ref HEAD"
+    branch_evidence="git rev-parse --abbrev-ref HEAD"
+    if [ -n "$detached_head_rejection" ]; then
+      branch_evidence="$branch_evidence; detached HEAD not accepted as expected base: $detached_head_rejection"
+    fi
+    add_row "repository.branch" "discrepancy" "expected=$expected_branch observed=$current_branch" "$branch_evidence"
     if [ "$caller_worktree_path_mismatch" = "true" ]; then
       add_row "caller.worktree_path" "discrepancy" "expected branch $expected_branch is checked out at $resolved_expected_branch_worktree_path, not the supplied --worktree-path $resolved_worktree_path; re-run this check with --worktree-path $resolved_expected_branch_worktree_path" "git worktree list --porcelain"
     fi
@@ -605,10 +710,10 @@ else
 fi
 
 if [ "$worktree_list_available" = "true" ]; then
-  if printf '%s\n' "$worktree_list" | grep -Fq "branch refs/heads/$expected_branch"; then
+  if grep -Fq "branch refs/heads/$expected_branch" <<< "$worktree_list"; then
     add_row "workspace.worktrees" "verified" "expected branch present; path=$resolved_worktree_path" "git worktree list --porcelain"
   elif is_true "$returned_to_expected_base"; then
-    add_row "workspace.worktrees" "verified" "local checkout returned to expected base; PR head check verifies item branch" "git worktree list --porcelain"
+    add_row "workspace.worktrees" "verified" "$returned_to_base_evidence" "git worktree list --porcelain"
   else
     add_row "workspace.worktrees" "discrepancy" "expected branch $expected_branch not found in worktree list" "git worktree list --porcelain"
   fi
@@ -665,7 +770,7 @@ if [ -n "$pr_number" ]; then
 
       if [ "${#expected_labels[@]}" -gt 0 ]; then
         for label in "${expected_labels[@]}"; do
-          if printf ',%s,' "$pr_labels" | grep -Fq ",$label,"; then
+          if grep -Fq ",$label," <<< ",$pr_labels,"; then
             add_row "pull_request.label.$label" "verified" "present" "gh pr view $pr_number --json labels"
           else
             add_row "pull_request.label.$label" "discrepancy" "missing; observed=$pr_labels" "gh pr view $pr_number --json labels"
@@ -675,7 +780,7 @@ if [ -n "$pr_number" ]; then
 
       if [ "${#forbidden_labels[@]}" -gt 0 ]; then
         for label in "${forbidden_labels[@]}"; do
-          if printf ',%s,' "$pr_labels" | grep -Fq ",$label,"; then
+          if grep -Fq ",$label," <<< ",$pr_labels,"; then
             add_row "pull_request.label.$label" "discrepancy" "forbidden label present; observed=$pr_labels" "gh pr view $pr_number --json labels"
           else
             add_row "pull_request.label.$label" "verified" "absent" "gh pr view $pr_number --json labels"
@@ -697,7 +802,10 @@ if [ -n "$pr_number" ]; then
         add_row "pull_request.changed_files" "verified" "$pr_files" "gh pr view $pr_number --json files"
       fi
 
-      reviewer_checks="$(reviewer_check_names_json)"
+      if ! reviewer_checks="$(reviewer_check_names_json)"; then
+        add_row "pull_request.reviewer_configuration" "unavailable_required" "source resolution failed" "configured review platforms"
+        reviewer_checks='[]'
+      fi
       # Superseded runs stay in the rollup; judge only the latest run per
       # check (shared helper, workflow-lib.sh, #1559).
       if normalized_checks="$(printf '%s\n' "$pr_json" | normalize_status_check_rollup 2>&1)" \
@@ -764,8 +872,16 @@ if [ -n "$pr_number" ]; then
 
       if ! is_true "$require_review_summary"; then
         add_row "pull_request.local_reviewer_head" "unavailable_optional" "not claimed" "--require-review-summary not set"
-      elif ! local_ai_reviewer_configured; then
-        add_row "pull_request.local_reviewer_head" "unavailable_optional" "local-ai-reviewer not configured" "resolved platform list"
+      elif ! configured_review_platforms "$(workflow_effective_config_file 2>/dev/null || workflow_config_file)" >/dev/null; then
+        add_row "pull_request.local_reviewer_head" "unavailable_required" "source resolution failed" "configured review platforms"
+      elif local_ai_configured_status=0
+        local_ai_reviewer_configured || local_ai_configured_status=$?
+        [ "$local_ai_configured_status" -ne 0 ]; then
+        if [ "$local_ai_configured_status" -eq 1 ]; then
+          add_row "pull_request.local_reviewer_head" "unavailable_optional" "local-ai-reviewer not configured" "resolved platform list"
+        else
+          add_row "pull_request.local_reviewer_head" "unavailable_required" "source resolution failed" "configured review platforms"
+        fi
       elif latest_review_summary="$(fetch_latest_review_summary "$pr_repo" "$pr_number" 2>&1)"; then
         if [ -n "$latest_review_summary" ]; then
           ledger_json="$(printf '%s\n' "$latest_review_summary" | extract_reviewer_loop_history_json)"
@@ -781,19 +897,72 @@ if [ -n "$pr_number" ]; then
                 | select(($entry.platform_results? | type) == "array")
                 | ($entry.platform_results[]? | select(.platform == "local-ai-reviewer")) as $local_result
                 | ($entry.reviewed_heads[]? | select(.platform == "local-ai-reviewer")) as $local_head
-                | {result: ($local_result.result // ""), reviewed_head: ($local_head.reviewed_head // "")}
+                | {result: ($local_result.result // ""), raw_reason: ($local_result.raw_reason // ""),
+                   reviewed_head: ($local_head.reviewed_head // "")}
               ]
               | last
-              | select(.result == "clean")
-              | {reviewed_head}
+              | select(.result == "clean" or (.result == "skipped" and .raw_reason == "human_override"))
+              | {reviewed_head, human_override: (.result == "skipped")}
               // empty
             ')"; then
-            if [ -z "$ledger_local_record" ]; then
+            # Keep this branch self-contained when completion harnesses load it alone.
+            # Verify the persisted small-findings exception, not a clean local verdict.
+            # These are the existing Protocol 93 terminal fields and counted-round head
+            # requirements. The local needs_fixes record remains unchanged (#2124).
+            small_findings_completion_evidence() {
+              local payload="$1" live_head="$2"
+              printf '%s\n' "$payload" | jq -e --arg head "$live_head" '
+                def current_head:
+                  type == "string" and test("^[0-9a-fA-F]{40}$")
+                  and (ascii_downcase == ($head | ascii_downcase));
+                def current_small_round:
+                  . as $round
+                  | .small_findings_only == true
+                    and (.classification_head | current_head)
+                    and ((.contributing_platforms | type) == "array")
+                    and (.contributing_platforms | length > 0)
+                    and all(.contributing_platforms[];
+                      . as $platform
+                      | [$round.reviewed_heads[]? | select(.platform == $platform)] as $heads
+                      | ($heads | length == 1)
+                        and ($heads[0].reviewed_head | current_head));
+                . as $history
+                | .entries[-1] as $terminal
+                | $terminal.small_findings_required_rounds as $required
+                | .schema == "reviewer_loop_history.v1"
+                  and ((.history_status // "available") == "available")
+                  and ($terminal.result == "clean")
+                  and ($terminal.reason == "small_findings_terminal")
+                  and ($terminal.small_findings_stop == true)
+                  and ($terminal.unresolved_thread_count == 0)
+                  and ($required | type == "number" and . >= 1 and . <= 999 and floor == .)
+                  and ($terminal.small_findings_rounds | type == "number" and floor == . and . >= $required)
+                  and ($history.entries | length >= $required)
+                  and all($history.entries[-$required:][]; current_small_round)
+                  and ($terminal.contributing_platforms | index("local-ai-reviewer") != null)
+                  and ([$terminal.platform_results[]? | select(.platform == "local-ai-reviewer")]
+                    | length == 1 and .[0].result == "needs_fixes")
+              ' >/dev/null 2>&1
+            }
+            if small_findings_completion_evidence "$ledger_payload" "${pr_head_oid:-}"; then
+              add_row "pull_request.local_reviewer_head" "verified" "small_findings_terminal evidence matches live headRefOid; local verdict remains needs_fixes" "reviewer_loop_history.v1 consecutive current-head small rounds and zero unresolved threads"
+            elif [ -z "$ledger_local_record" ] && printf '%s\n' "$ledger_payload" | jq -e '.entries[-1].reason == "small_findings_terminal"' >/dev/null 2>&1; then
+              add_row "pull_request.local_reviewer_head" "discrepancy" "small_findings_terminal evidence incomplete or stale; rerun reviewer loop on current head and inspect counted rounds, contributor heads, local verdict, and thread audit" "reviewer_loop_history.v1 terminal evidence"
+            elif [ -z "$ledger_local_record" ]; then
               add_row "pull_request.local_reviewer_head" "unavailable_required" "local-ai-reviewer head not recorded" "latest local-ai-reviewer reviewed_heads entry"
             elif ! ledger_local_head="$(printf '%s\n' "$ledger_local_record" | jq -r '.reviewed_head // ""')"; then
               add_row "pull_request.local_reviewer_head" "unavailable_required" "ledger parse failed" "reviewer_loop_history.v1 reviewed_heads"
             elif [ -z "${pr_head_oid:-}" ]; then
               add_row "pull_request.local_reviewer_head" "unavailable_required" "live headRefOid unavailable" "gh pr view headRefOid"
+            elif [ "$ledger_local_head" = "$pr_head_oid" ] &&
+                [ "$(printf '%s\n' "$ledger_local_record" | jq -r '.human_override // false')" = true ]; then
+              # #2116: a human override counts only while its live marker is
+              # still valid for the live head; the ledger record alone does not.
+              if local_override_json="$(workflow_reviewer_human_override_json "$pr_repo" "$pr_number" "$pr_head_oid" local-ai-reviewer)"; then
+                add_row "pull_request.local_reviewer_head" "verified" "human override by @$(printf '%s\n' "$local_override_json" | jq -r '.by // ""') matches live headRefOid; local-ai-reviewer did not run on this head" "reviewer_loop_history.v1 reviewed_heads + live reviewer-loop-human-override marker"
+              else
+                add_row "pull_request.local_reviewer_head" "discrepancy" "ledger records a human override but no valid live override marker exists for ${pr_head_oid}" "live reviewer-loop-human-override marker"
+              fi
             elif [ "$ledger_local_head" = "$pr_head_oid" ]; then
               add_row "pull_request.local_reviewer_head" "verified" "ledger head matches live headRefOid" "reviewer_loop_history.v1 reviewed_heads"
             else
@@ -814,7 +983,10 @@ if [ -n "$pr_number" ]; then
       if is_true "$require_review_threads"; then
         owner="${pr_repo%%/*}"
         name="${pr_repo#*/}"
-        thread_bot_logins_json="$(configured_thread_bot_logins_json)"
+        if ! thread_bot_logins_json="$(configured_thread_bot_logins_json)"; then
+          add_row "pull_request.reviewer_configuration" "unavailable_required" "source resolution failed" "configured review platforms"
+          thread_bot_logins_json='[]'
+        fi
         threads_json=""
         thread_count=""
         graph_thread_comment_ids="[]"
@@ -880,7 +1052,7 @@ if [ -n "$issue" ]; then
     set -e
   fi
 
-  if printf '%s\n' "$tracker_status" | grep -q '^TRACKER_ACTION_REQUIRED='; then
+  if grep -q '^TRACKER_ACTION_REQUIRED=' <<< "$tracker_status"; then
     if is_true "$tracker_required"; then
       add_row "tracker.status" "unavailable_required" "$tracker_status" "get_tracker_status_for_issue $issue"
     else
@@ -896,6 +1068,106 @@ if [ -n "$issue" ]; then
     add_row "tracker.status" "unavailable_required" "$tracker_status" "get_tracker_status_for_issue $issue"
   else
     add_row "tracker.status" "unavailable_optional" "${tracker_status:-not claimed}" "tracker status not required for this terminal claim"
+  fi
+fi
+
+if [ "${#followups[@]}" -gt 0 ]; then
+  # Two repositories can be involved. The PR lives in the product repository
+  # (repo_slug honours WORKFLOW_TARGET_GITHUB_REPO); follow-up issue numbers
+  # belong to the tracker repository, which in workflow_hub mode is the hub
+  # checkout's own repository (same resolution post-merge-cleanup.sh uses).
+  followup_repo=""
+  followup_tracker_repo=""
+  followup_setup_error=""
+  followup_live_refs=""
+  followup_text_ok="not_requested"
+  followup_text_error=""
+  if ! followup_repo="$(repo_slug 2>&1)"; then
+    followup_setup_error="$followup_repo"
+  elif [ -n "${WORKFLOW_TARGET_GITHUB_REPO:-}" ]; then
+    # The tracker is the repository that owns these scripts (the hub), not the
+    # artifact checkout being verified, which may be the product checkout.
+    if ! followup_tracker_repo="$(cd "$(workflow_repo_root)" && gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>&1)" || [ -z "$followup_tracker_repo" ]; then
+      followup_setup_error="cannot resolve tracker repository: $followup_tracker_repo"
+    fi
+  else
+    followup_tracker_repo="$followup_repo"
+  fi
+
+  if [ -n "$followup_setup_error" ]; then
+    for followup in ${followups[@]+"${followups[@]}"}; do
+      add_row "followup.#${followup%%=*}" "unavailable_required" "$followup_setup_error" "repo_slug / tracker repository"
+    done
+  else
+    if [ -n "$pr_number" ]; then
+      # Same reading post-merge-cleanup.sh uses to decide what to close:
+      # title, body and commit messages, fenced/quoted examples stripped, each
+      # source stripped separately so one unclosed fence cannot hide another.
+      followup_text_title_body=""
+      followup_text_commits=""
+      if followup_text_title_body="$(gh pr view "$pr_number" --repo "$followup_repo" --json body,title --jq '(.title // "") + "\n" + (.body // "")' 2>&1)" \
+        && followup_text_commits="$(gh pr view "$pr_number" --repo "$followup_repo" --json commits --jq '[.commits[] | ((.messageHeadline // "") + "\n" + (.messageBody // ""))] | join("\n")' 2>&1)" \
+        && followup_live_refs="$(
+          {
+            # A bare "#N" names an issue in the repository of the PR itself, so it only
+            # addresses tracker issues when the two repositories coincide. A
+            # failed scan must fail this whole group: it is never read as
+            # "no closing keyword".
+            # Slugs compare case-insensitively, as post-merge-cleanup.sh does.
+            if [ "$(printf '%s' "$followup_tracker_repo" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$followup_repo" | tr '[:upper:]' '[:lower:]')" ]; then
+              printf '%s' "$followup_text_title_body" | closing_keyword_live_refs || exit 1
+              printf '%s' "$followup_text_commits" | closing_keyword_live_refs || exit 1
+            fi
+            # Qualified owner/repo#N references to the tracker repository.
+            for q_src in "$followup_text_title_body" "$followup_text_commits"; do
+              q_stripped="$(printf '%s' "$q_src" | strip_fenced_pr_body_blocks)" || exit 1
+              q_status=0
+              q_hits="$(printf '%s' "$q_stripped" | grep -ioE "(^|[^[:alnum:]_])(close[sd]?|fix(es|ed)?|resolve[sd]?)[[:space:]]+(issue[[:space:]]+)?${followup_tracker_repo//./\\.}#[0-9]+")" || q_status=$?
+              [ "$q_status" -le 1 ] || exit 1
+              if [ -n "$q_hits" ]; then
+                printf '%s\n' "$q_hits" | grep -oE '[0-9]+$' || exit 1
+              fi
+            done
+          }
+        )"; then
+        followup_text_ok="true"
+      else
+        followup_text_ok="false"
+        followup_text_error="${followup_text_title_body:-} ${followup_text_commits:-}"
+      fi
+    fi
+    for followup in ${followups[@]+"${followups[@]}"}; do
+      followup_number="${followup%%=*}"
+      followup_class="${followup#*=}"
+      followup_surface="followup.#$followup_number"
+      followup_closing="unknown"
+      if [ "$followup_text_ok" = "true" ]; then
+        # Pure-Bash membership: no pipe, temp file or child process, so there is
+        # no SIGPIPE or redirection failure that could be mistaken for "absent".
+        case $'\n'"$followup_live_refs"$'\n' in
+          *$'\n'"$followup_number"$'\n'*) followup_closing="present" ;;
+          *) followup_closing="absent" ;;
+        esac
+      fi
+      if [ "$followup_class" = "fixed" ]; then
+        add_row "$followup_surface" "verified" "fixed in this PR; eligible to close on merge; closing keyword $followup_closing" "--followup $followup"
+        continue
+      fi
+      followup_state=""
+      if ! followup_state="$(gh issue view "$followup_number" --repo "$followup_tracker_repo" --json state --jq '.state' 2>&1)"; then
+        add_row "$followup_surface" "unavailable_required" "deferred; state unreadable: $followup_state" "gh issue view $followup_number --repo $followup_tracker_repo --json state"
+      elif [ "$followup_state" != "OPEN" ]; then
+        add_row "$followup_surface" "discrepancy" "deferred but state=$followup_state; must remain open" "gh issue view $followup_number --repo $followup_tracker_repo --json state"
+      elif [ "$followup_closing" = "present" ]; then
+        add_row "$followup_surface" "discrepancy" "deferred but PR title, body or commit messages close it with a closing keyword" "gh pr view $pr_number --json body,title,commits"
+      elif [ "$followup_text_ok" = "false" ]; then
+        add_row "$followup_surface" "unavailable_required" "deferred; open; PR text unreadable: $followup_text_error" "gh pr view $pr_number --json body,title,commits"
+      elif [ "$followup_text_ok" = "not_requested" ]; then
+        add_row "$followup_surface" "unavailable_required" "deferred; open; closing keywords not checked because --pr was omitted" "--followup $followup requires --pr to prove the PR does not close it"
+      else
+        add_row "$followup_surface" "verified" "deferred to future PR; open; not closed by PR (closing keyword absent)" "gh issue view $followup_number --repo $followup_tracker_repo --json state"
+      fi
+    done
   fi
 fi
 
@@ -934,7 +1206,7 @@ else
   overall_result="discrepancy"
 fi
 
-cat <<EOF
+cat <<EOF | workflow_redact_text
 ## Ground-Truth Completion Verification
 
 - Item: #$issue

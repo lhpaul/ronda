@@ -28,6 +28,20 @@ if [ -n "${MOCK_GH_LOG:-}" ]; then
   printf 'gh %s\n' "$*" >> "$MOCK_GH_LOG"
 fi
 
+# #1846: the detached-HEAD returned-to-base rule reads only the PR state.
+if [ "$1" = "pr" ] && [ "$2" = "view" ] && [[ " $* " == *" --json state "* ]]; then
+  case "${MOCK_GH_PR_STATE:-OPEN}" in
+    __FAIL__)
+      printf 'pr state unavailable\n' >&2
+      exit 1
+      ;;
+    *)
+      jq -nc --arg state "${MOCK_GH_PR_STATE:-OPEN}" '{state: $state}'
+      exit 0
+      ;;
+  esac
+fi
+
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
   case "${MOCK_GH_PR_MODE:-happy}" in
     wrong_base)
@@ -95,9 +109,12 @@ JSON
 {"number":17,"baseRefName":"develop","headRefName":"feature/1202-self-check","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","isDraft":false,"labels":[{"name":"ready-for-human-review"}],"files":[{"path":"docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md"}],"statusCheckRollup":[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}],"comments":[{"body":"Automated Reviewer Loop Summary\n\nResult: clean"}]}
 JSON
       ;;
-    local_head_dynamic)
+    local_head_dynamic|local_head_dynamic_ci_failure)
+      ci_conclusion=SUCCESS
+      [ "${MOCK_GH_PR_MODE:-}" != "local_head_dynamic_ci_failure" ] || ci_conclusion=FAILURE
       jq -n \
         --arg headOid "${MOCK_GH_HEAD_OID:?MOCK_GH_HEAD_OID must be set for local_head_dynamic}" \
+        --arg ciConclusion "$ci_conclusion" \
         '{
           number: 17,
           baseRefName: "develop",
@@ -106,7 +123,7 @@ JSON
           isDraft: false,
           labels: [{name: "ready-for-human-review"}],
           files: [{path: "docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md"}],
-          statusCheckRollup: [{name: "ci", status: "COMPLETED", conclusion: "SUCCESS"}],
+          statusCheckRollup: [{name: "ci", status: "COMPLETED", conclusion: $ciConclusion}],
           comments: [{body: "Automated Reviewer Loop Summary\n\nResult: clean"}]
         }'
       ;;
@@ -122,12 +139,45 @@ JSON
   exit 0
 fi
 
+# #2116: human override marker + live permission for local_head_human_override.
+if [ "$1" = "api" ] && [ "${MOCK_GH_SUMMARY_MODE:-}" = "local_head_human_override" ]; then
+  case "$*" in
+    *"/issues/17/comments"*"--slurp"*)
+      jq -nc --arg mhead "${MOCK_GH_OVERRIDE_HEAD:-${MOCK_GH_HEAD_OID:?}}" \
+        '[[{id:91,user:{login:"maintainer",type:"User"},created_at:"2026-01-01T00:00:01Z",html_url:"https://example.test/c/91",
+            body:("<!-- reviewer-loop-human-override:v1 " + ({platform:"local-ai-reviewer",head:$mhead,reason:"doctrine gap"} | tojson) + " -->\nOverride.")}]]'
+      exit 0 ;;
+    *"/collaborators/maintainer/permission"*)
+      printf '%s\n' "${MOCK_GH_OVERRIDE_PERMISSION:-write}"
+      exit 0 ;;
+  esac
+fi
+
 if [ "$1" = "api" ]; then
   case "${2:-}" in
     repos/*/issues/17/comments) ;;
     *) false ;;
   esac && {
   case "${MOCK_GH_SUMMARY_MODE:-${MOCK_GH_PR_MODE:-happy}}" in
+    local_head_human_override)
+      _history_json="$(jq -nc --arg headOid "${MOCK_GH_HEAD_OID:?MOCK_GH_HEAD_OID must be set for local_head_human_override}" \
+        '{schema:"reviewer_loop_history.v1",entries:[{iteration:1,result:"clean",platform_results:[{platform:"local-ai-reviewer",result:"skipped",raw_result:"skipped",raw_reason:"human_override",human_override:{platform:"local-ai-reviewer",head:$headOid,by:"maintainer",reason:"doctrine gap"}}],reviewed_heads:[{platform:"local-ai-reviewer",reviewed_head:$headOid,state:"current",reason:""}]}]}')"
+      _body_text="Automated Reviewer Loop Summary
+
+Result: clean
+
+<!-- reviewer-loop-history:v1 -->
+\`\`\`json
+${_history_json}
+\`\`\`"
+      jq -n --arg body "$_body_text" \
+        '{body:$body, created_at:"2026-01-01T00:00:00Z", updated_at:"2026-01-01T00:00:00Z"}'
+      ;;
+    small_findings_evidence)
+      _body_text="$(printf '### Automated Reviewer Loop Summary\n\nResult: clean\n\n<!-- reviewer-loop-history:v1 -->\n```json\n'; cat "$MOCK_GH_LEDGER_FILE"; printf '\n```\n')"
+      jq -n --arg body "$_body_text" \
+        '{body:$body, created_at:"2026-01-01T00:00:00Z", updated_at:"2026-01-01T00:00:00Z"}'
+      ;;
     fetch_failed)
       printf 'issue comments unavailable\n' >&2
       exit 3
@@ -144,6 +194,9 @@ JSON
 {"body":"Automated Reviewer Loop Summary\n\nResult: clean","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}
 {"body":"Automated Reviewer Loop Summary\n\nResult: needs_fixes","created_at":"2026-01-01T00:01:00Z","updated_at":"2026-01-01T00:01:00Z"}
 JSON
+      ;;
+    large_summary)
+      cat "${MOCK_GH_SUMMARY_FILE:?MOCK_GH_SUMMARY_FILE is required}"
       ;;
     bold_clean_summary)
       _history_json="$(jq -nc --arg headOid "${MOCK_GH_HEAD_OID:?MOCK_GH_HEAD_OID must be set for bold_clean_summary}" \
@@ -629,6 +682,122 @@ run_test "returned_to_base_exit_zero" "0" "$(status_code "$out")"
 run_contains "returned_to_base_branch_allowed" "| repository.branch | verified | develop | local checkout returned to expected base; PR head check verifies item branch |" "$(body "$out")"
 run_contains "returned_to_base_worktree_allowed" "| workspace.worktrees | verified | local checkout returned to expected base; PR head check verifies item branch |" "$(body "$out")"
 
+# Regression coverage for issue #1846: post-merge-cleanup.sh detaches the
+# caller's own worktree onto the updated base instead of deleting the branch
+# it stands on, so `git rev-parse --abbrev-ref HEAD` reports HEAD. For a merged
+# PR with a known base, a detached HEAD that equals or descends from the base
+# tip counts as returned to the expected base in both repository.branch and
+# workspace.worktrees. Unmerged PRs, a HEAD behind or off the base, an
+# unreadable PR state, and runs without --pr keep the discrepancy.
+
+# make_detached_after_cleanup <name>
+# Main clone holds develop; the item worktree's feature branch was merged into
+# develop, then the worktree was detached onto develop and the branch deleted —
+# the state post-merge-cleanup.sh leaves behind. Prints the worktree path.
+make_detached_after_cleanup() {
+  local name="$1" main worktree
+  main="$(make_repo "$name")"
+  worktree="$TMP_ROOT/$name/item-worktree"
+  git -C "$main" switch -q develop
+  git -C "$main" branch -D feature/1202-self-check >/dev/null
+  git -C "$main" worktree add -q -b feature/1202-self-check "$worktree"
+  printf 'item\n' > "$worktree/item.txt"
+  git -C "$worktree" add item.txt
+  git -C "$worktree" commit -q -m "item change"
+  git -C "$main" merge -q --no-ff -m "merge item" feature/1202-self-check
+  git -C "$worktree" checkout -q --detach "$(git -C "$main" rev-parse develop)"
+  git -C "$main" branch -q -D feature/1202-self-check
+  CDPATH='' cd -- "$worktree" && pwd -P
+}
+
+detached_self_check() {
+  local worktree="$1"
+  shift
+  self_check_output \
+    --repo-root "$worktree" \
+    --issue 1202 \
+    --branch feature/1202-self-check \
+    --stage implementation \
+    --worktree-path "$worktree" \
+    --expected-label ready-for-human-review \
+    --tracker-required false \
+    "$@"
+}
+
+export WORKFLOW_SELF_CHECK_TRACKER_STATUS="Development in Review"
+
+worktree="$(make_detached_after_cleanup detached-equal-base)"
+base_tip="$(git -C "$worktree" rev-parse --short=12 develop)"
+export MOCK_GH_PR_STATE=MERGED
+out="$(detached_self_check "$worktree" --pr 17 --expected-base develop)"
+run_test "detached_equal_base_exit_zero" "0" "$(status_code "$out")"
+run_contains "detached_equal_base_result" "- Result: verified" "$(body "$out")"
+run_contains "detached_equal_base_branch_verified" "| repository.branch | verified | HEAD | local checkout returned to expected base (detached HEAD $base_tip equals refs/heads/develop tip; PR #17 merged); PR head check verifies item branch |" "$(body "$out")"
+run_contains "detached_equal_base_worktree_verified" "| workspace.worktrees | verified | local checkout returned to expected base (detached HEAD $base_tip equals refs/heads/develop tip; PR #17 merged); PR head check verifies item branch |" "$(body "$out")"
+
+worktree="$(make_detached_after_cleanup detached-descends-base)"
+printf 'later\n' > "$worktree/later.txt"
+git -C "$worktree" add later.txt
+git -C "$worktree" commit -q -m "later base commit"
+out="$(detached_self_check "$worktree" --pr 17 --expected-base develop)"
+run_test "detached_descends_base_exit_zero" "0" "$(status_code "$out")"
+run_contains "detached_descends_base_branch_verified" "| repository.branch | verified | HEAD | local checkout returned to expected base (detached HEAD $(git -C "$worktree" rev-parse --short=12 HEAD) descends from refs/heads/develop tip" "$(body "$out")"
+run_contains "detached_descends_base_worktree_verified" "| workspace.worktrees | verified | local checkout returned to expected base (detached HEAD" "$(body "$out")"
+
+# No local base branch: the origin remote-tracking base tip is used instead.
+worktree="$(make_detached_after_cleanup detached-remote-base)"
+git -C "$worktree" update-ref refs/remotes/origin/main-line "$(git -C "$worktree" rev-parse develop)"
+base_tip="$(git -C "$worktree" rev-parse --short=12 develop)"
+out="$(detached_self_check "$worktree" --pr 17 --expected-base main-line)"
+# The mocked PR targets develop, so only the two #1846 rows are asserted here.
+run_contains "detached_remote_base_branch_verified" "| repository.branch | verified | HEAD | local checkout returned to expected base (detached HEAD $base_tip equals refs/remotes/origin/main-line tip; PR #17 merged)" "$(body "$out")"
+run_contains "detached_remote_base_worktree_verified" "| workspace.worktrees | verified | local checkout returned to expected base (detached HEAD $base_tip equals refs/remotes/origin/main-line tip" "$(body "$out")"
+
+# Behavior for unmerged items is unchanged: a detached HEAD on the unmerged
+# item tip descends from the base tip but the PR is still open.
+repo="$(make_repo detached-open-pr)"
+printf 'item\n' > "$repo/item.txt"
+git -C "$repo" add item.txt
+git -C "$repo" commit -q -m "item change"
+git -C "$repo" checkout -q --detach
+export MOCK_GH_PR_STATE=OPEN
+out="$(detached_self_check "$repo" --pr 17 --expected-base develop)"
+run_test "detached_open_pr_exit_one" "1" "$(status_code "$out")"
+run_contains "detached_open_pr_branch_discrepancy" "| repository.branch | discrepancy | expected=feature/1202-self-check observed=HEAD | git rev-parse --abbrev-ref HEAD; detached HEAD not accepted as expected base: PR #17 is not merged (state=OPEN) |" "$(body "$out")"
+run_contains "detached_open_pr_worktree_discrepancy" "| workspace.worktrees | discrepancy | expected branch feature/1202-self-check not found in worktree list |" "$(body "$out")"
+
+worktree="$(make_detached_after_cleanup detached-behind-base)"
+git -C "$worktree" checkout -q --detach "$(git -C "$worktree" rev-parse 'develop^1')"
+export MOCK_GH_PR_STATE=MERGED
+out="$(detached_self_check "$worktree" --pr 17 --expected-base develop)"
+run_test "detached_behind_base_exit_one" "1" "$(status_code "$out")"
+run_contains "detached_behind_base_branch_discrepancy" "does not equal or descend from refs/heads/develop tip" "$(body "$out")"
+run_contains "detached_behind_base_worktree_discrepancy" "| workspace.worktrees | discrepancy |" "$(body "$out")"
+
+worktree="$(make_detached_after_cleanup detached-state-unavailable)"
+export MOCK_GH_PR_STATE=__FAIL__
+out="$(detached_self_check "$worktree" --pr 17 --expected-base develop)"
+run_test "detached_state_unavailable_exit_one" "1" "$(status_code "$out")"
+run_contains "detached_state_unavailable_discrepancy" "detached HEAD not accepted as expected base: PR #17 state unavailable" "$(body "$out")"
+
+worktree="$(make_detached_after_cleanup detached-missing-base)"
+export MOCK_GH_PR_STATE=MERGED
+out="$(detached_self_check "$worktree" --pr 17 --expected-base no-such-base)"
+run_test "detached_missing_base_exit_one" "1" "$(status_code "$out")"
+run_contains "detached_missing_base_discrepancy" "expected base no-such-base not found locally" "$(body "$out")"
+
+worktree="$(make_detached_after_cleanup detached-no-pr)"
+gh_log="$TMP_ROOT/detached-no-pr-gh.log"
+export MOCK_GH_LOG="$gh_log"
+: > "$gh_log"
+out="$(detached_self_check "$worktree" --expected-base develop --require-ci-green false)"
+unset MOCK_GH_LOG
+run_test "detached_no_pr_exit_one" "1" "$(status_code "$out")"
+run_contains "detached_no_pr_branch_discrepancy" "| repository.branch | discrepancy | expected=feature/1202-self-check observed=HEAD | git rev-parse --abbrev-ref HEAD |" "$(body "$out")"
+run_contains "detached_no_pr_worktree_discrepancy" "| workspace.worktrees | discrepancy |" "$(body "$out")"
+run_not_contains "detached_no_pr_no_state_read" "--json state" "$(cat "$gh_log")"
+unset MOCK_GH_PR_STATE
+
 repo="$(make_repo wrong-base)"
 export MOCK_GH_PR_MODE=wrong_base
 export WORKFLOW_SELF_CHECK_TRACKER_STATUS="Development in Review"
@@ -866,6 +1035,41 @@ unset MOCK_GH_SUMMARY_MODE MOCK_GH_PR_MODE MOCK_GH_HEAD_OID
 run_test "bold_clean_summary_exit_zero" "0" "$(status_code "$out")"
 run_contains "bold_clean_summary_verified" "| pull_request.review_summary | verified | clean_or_skipped |" "$(body "$out")"
 
+# Keep the early verdict and current-head ledger while growing the summary
+# beyond a pipe buffer; both clean and non-clean decisions must survive (#116).
+repo="$(make_repo large-summary)"
+bind_local_head_fixture "$repo"
+export MOCK_GH_SUMMARY_MODE=large_summary
+export MOCK_GH_SUMMARY_FILE="$TMP_ROOT/large-summary.json"
+for verdict in clean skipped needs_fixes; do
+  python3 - "$verdict" "$MOCK_GH_HEAD_OID" > "$MOCK_GH_SUMMARY_FILE" <<'PY_SUMMARY'
+import json
+import sys
+verdict, head = sys.argv[1:]
+ledger = {"schema": "reviewer_loop_history.v1", "entries": [{
+    "iteration": 1, "result": "clean",
+    "platform_results": [{"platform": "local-ai-reviewer", "result": "clean", "raw_result": "clean", "raw_reason": ""}],
+    "reviewed_heads": [{"platform": "local-ai-reviewer", "reviewed_head": head, "state": "current", "reason": ""}]
+}]}
+body = "Automated Reviewer Loop Summary\nResult: " + verdict + "\n" + ("x" * 64 + "\n") * 16384
+body += "<!-- reviewer-loop-history:v1 -->\n```json\n" + json.dumps(ledger) + "\n```"
+print(json.dumps({"body": body, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"}))
+PY_SUMMARY
+  out="$(self_check_output \
+    --repo-root "$repo" --issue 1202 --branch feature/1202-self-check \
+    --stage implementation --worktree-path "$repo" --pr 17 \
+    --expected-base develop --require-review-summary true)"
+  expected_status=0
+  expected_row="| pull_request.review_summary | verified | clean_or_skipped |"
+  if [ "$verdict" = needs_fixes ]; then
+    expected_status=1
+    expected_row="| pull_request.review_summary | discrepancy | summary present but not clean/skipped |"
+  fi
+  run_test "large_${verdict}_summary_exit" "$expected_status" "$(status_code "$out")"
+  run_contains "large_${verdict}_summary_row" "$expected_row" "$(body "$out")"
+done
+unset MOCK_GH_SUMMARY_MODE MOCK_GH_SUMMARY_FILE MOCK_GH_PR_MODE MOCK_GH_HEAD_OID
+
 repo="$(make_repo optional-summary-fetch-failed)"
 export MOCK_GH_SUMMARY_MODE=fetch_failed
 export WORKFLOW_SELF_CHECK_TRACKER_STATUS="Development in Review"
@@ -986,6 +1190,38 @@ out="$(self_check_output \
   --require-ci-green false)"
 run_test "local_head_later_non_clean_platform_result_exit_one" "1" "$(status_code "$out")"
 run_contains "local_head_later_non_clean_platform_result_blocks" "| pull_request.local_reviewer_head | unavailable_required | local-ai-reviewer head not recorded |" "$(body "$out")"
+
+# #2116: a human override of local-ai-reviewer counts only with a live,
+# current-head marker from a write-access author.
+for _ho_case in valid old_head no_write; do
+  repo="$(make_repo "local-head-human-override-${_ho_case}")"
+  bind_local_head_fixture "$repo"
+  export MOCK_GH_SUMMARY_MODE=local_head_human_override
+  unset MOCK_GH_OVERRIDE_HEAD MOCK_GH_OVERRIDE_PERMISSION
+  case "$_ho_case" in
+    old_head) export MOCK_GH_OVERRIDE_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+    no_write) export MOCK_GH_OVERRIDE_PERMISSION=read ;;
+  esac
+  export AI_DEV_WORKFLOW_CONFIG_FILE="$local_ai_config"
+  out="$(self_check_output \
+    --repo-root "$repo" \
+    --issue 1648 \
+    --branch feature/1202-self-check \
+    --stage implementation \
+    --worktree-path "$repo" \
+    --pr 17 \
+    --expected-base develop \
+    --require-review-summary true \
+    --require-ci-green false)"
+  if [ "$_ho_case" = valid ]; then
+    run_test "2116_human_override_valid_exit_zero" "0" "$(status_code "$out")"
+    run_contains "2116_human_override_valid_verified" "| pull_request.local_reviewer_head | verified | human override by @maintainer matches live headRefOid" "$(body "$out")"
+  else
+    run_test "2116_human_override_${_ho_case}_exit_one" "1" "$(status_code "$out")"
+    run_contains "2116_human_override_${_ho_case}_discrepancy" "| pull_request.local_reviewer_head | discrepancy | ledger records a human override but no valid live override marker" "$(body "$out")"
+  fi
+done
+unset _ho_case MOCK_GH_OVERRIDE_HEAD MOCK_GH_OVERRIDE_PERMISSION
 
 repo="$(make_repo local-head-missing-platform-results)"
 bind_local_head_fixture "$repo"
@@ -1516,6 +1752,85 @@ out="$(self_check_output \
   --claim "runtime|true|")"
 run_test "required_claim_exit_one" "1" "$(status_code "$out")"
 run_contains "required_claim_unavailable" "| external.runtime | unavailable_required | missing evidence |" "$(body "$out")"
+
+# #2124: feed the production loop decision into the completion self-check.
+# Fabricated ledger only; never read a real repository's private config.
+repo="$(make_repo small-findings-completion)"
+bind_local_head_fixture "$repo"
+export AI_DEV_WORKFLOW_CONFIG_FILE="$local_ai_config"
+export MOCK_GH_SUMMARY_MODE=small_findings_evidence
+export MOCK_GH_LEDGER_FILE="$TMP_ROOT/small-findings-ledger.json"
+(
+  HARNESS_MODE=1 source "$REPO_ROOT/scripts/development-workflow/pr-review-loop.sh"
+  h="$MOCK_GH_HEAD_OID"
+  entry="$(jq -nc --arg h "$h" '{
+    iteration:1, classification_head:$h, head_sha:$h,
+    result:"needs_fixes", reason:"blocking_feedback", blocking_count:1,
+    small_findings_only:true, small_findings_stop:false,
+    small_findings_rounds:1, small_findings_required_rounds:2,
+    small_findings_paths:["CHANGELOG.md"], unresolved_thread_count:0,
+    contributing_platforms:["local-ai-reviewer"],
+    platform_results:[{platform:"local-ai-reviewer",result:"needs_fixes",raw_result:"needs_fixes"}],
+    reviewed_heads:[{platform:"local-ai-reviewer",reviewed_head:$h,state:"current"}]
+  }')"
+  prior="$(jq -nc --argjson e "$entry" '{schema:"reviewer_loop_history.v1",entries:[$e]}')"
+  summary="$(printf '<!-- reviewer-loop-history:v1 -->\n```json\n%s\n```\n' "$prior")"
+  decision="$(printf '%s\n' '{"path":"CHANGELOG.md","platform":"local-ai-reviewer","body":"cosmetic typo"}' \
+    | reviewer_loop_evaluate_small_findings_terminal "$summary" "$h" 2 0 "local-ai-reviewer:$h")"
+  jq -n --argjson e "$entry" --argjson d "$decision" '{schema:"reviewer_loop_history.v1",
+    entries:[$e, ($e + $d + {iteration:2})]}' > "$MOCK_GH_LEDGER_FILE"
+)
+valid_small_ledger="$(cat "$MOCK_GH_LEDGER_FILE")"
+run_test "small_findings_loop_result" "clean" "$(jq -r '.entries[-1].result' "$MOCK_GH_LEDGER_FILE")"
+run_test "small_findings_loop_reason" "small_findings_terminal" "$(jq -r '.entries[-1].reason' "$MOCK_GH_LEDGER_FILE")"
+
+small_completion_check() {
+  self_check_output --repo-root "$repo" --issue 2124 \
+    --branch feature/1202-self-check --stage implementation --worktree-path "$repo" \
+    --pr 17 --expected-base develop --require-review-summary true \
+    --require-review-threads true --require-ci-green true
+}
+out="$(small_completion_check)"
+run_test "small_findings_completion_accepts" "0" "$(status_code "$out")"
+run_contains "small_findings_preserves_verdict_diagnostic" "local verdict remains needs_fixes" "$(body "$out")"
+run_test "small_findings_ledger_unchanged" "$valid_small_ledger" "$(cat "$MOCK_GH_LEDGER_FILE")"
+
+# Planted violations: retain aggregate clean but remove one owed piece of proof.
+while IFS='|' read -r name mutation; do
+  [ -n "$name" ] || continue
+  printf '%s\n' "$valid_small_ledger" | jq "$mutation" > "$MOCK_GH_LEDGER_FILE"
+  out="$(small_completion_check)"
+  run_test "small_findings_${name}_blocked" "1" "$(status_code "$out")"
+  run_contains "small_findings_${name}_actionable" "rerun reviewer loop on current head" "$(body "$out")"
+done <<'CASES'
+missing_prior|.entries = [.entries[-1]]
+wrong_schema|.schema = "unknown"
+missing_threshold|del(.entries[-1].small_findings_required_rounds)
+invalid_threshold|.entries[-1].small_findings_required_rounds = "2"
+invalid_round_count|.entries[-1].small_findings_rounds = "2"
+insufficient_rounds|.entries[-1].small_findings_rounds = 1
+stale_prior|.entries[0].classification_head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+stale_contributor|.entries[0].reviewed_heads[0].reviewed_head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+missing_contributors|.entries[0].contributing_platforms = []
+unknown_head|.entries[-1].reviewed_heads[0].reviewed_head = "unknown-head"
+missing_head|del(.entries[-1].reviewed_heads)
+non_small|.entries[0].small_findings_only = false
+missing_stop|.entries[-1].small_findings_stop = false
+unresolved_threads|.entries[-1].unresolved_thread_count = 1
+local_skipped|.entries[-1].platform_results[0].result = "skipped"
+later_local_block|.entries += [(.entries[-1] + {result:"needs_fixes",reason:"small_findings_terminal",small_findings_stop:false})]
+CASES
+printf '%s\n' "$valid_small_ledger" > "$MOCK_GH_LEDGER_FILE"
+export MOCK_GH_PR_MODE=local_head_dynamic_ci_failure
+out="$(small_completion_check)"
+run_test "small_findings_ci_still_blocks" "1" "$(status_code "$out")"
+run_contains "small_findings_ci_failure_observed" "| pull_request.ci | discrepancy |" "$(body "$out")"
+run_contains "small_findings_ci_independent_of_head" "local verdict remains needs_fixes" "$(body "$out")"
+bind_local_head_fixture "$repo"
+export MOCK_GH_SUMMARY_MODE=small_findings_evidence
+out="$(small_completion_check)"
+run_test "small_findings_restored_proof_passes" "0" "$(status_code "$out")"
+unset MOCK_GH_LEDGER_FILE
 
 echo ""
 echo "=== Results ==="

@@ -192,19 +192,20 @@ if ! "$SCRIPT_DIR/pr-ownership-guard.sh" --pr "$PR_NUMBER" \
   exit 14  # Exit code 14 = "PR ownership not verified"
 fi
 
-# Determine PR type (implementation vs. spec/plan)
-case "$BRANCH" in
-  feature/*|fix/*|hotfix/*|refactor/*|backport/hotfix/*)
-    IS_IMPLEMENTATION_PR=true
-    ;;
-  spec/*|implementation-plan/*)
-    IS_IMPLEMENTATION_PR=false
-    ;;
-  *)
-    IS_IMPLEMENTATION_PR=false
-    echo "WARNING: Branch '$BRANCH' does not match a recognized prefix (feature/*, fix/*, refactor/*, hotfix/*, backport/hotfix/*, spec/*, implementation-plan/*). Treating as non-implementation PR. Report this anomaly to the human."
-    ;;
-esac
+# Determine PR type (implementation vs. spec/plan) from branch_prefix() via
+# workflow_branch_is_implementation (#2183), the same classifier the
+# readiness-label helper uses.
+if workflow_branch_is_implementation "$BRANCH"; then
+  IS_IMPLEMENTATION_PR=true
+else
+  IS_IMPLEMENTATION_PR=false
+  case "$BRANCH" in
+    spec/*|implementation-plan/*) ;;
+    *)
+      echo "WARNING: Branch '$BRANCH' does not match a recognized prefix (feature/*, feat/*, fix/*, refactor/*, hotfix/*, backport/*, spec/*, implementation-plan/*). Treating as non-implementation PR. Report this anomaly to the human."
+      ;;
+  esac
+fi
 
 # Check 0: CI must be green on the PR's head SHA.
 # This is a hard gate — do NOT apply ready-for-human-review when any check is
@@ -307,7 +308,7 @@ if [ -z "$LOOP_SUMMARY_BODY" ]; then
     exit 7  # Exit code 7 = "reviewer-loop summary missing or non-clean"
   fi
 fi
-if [ -n "$LOOP_SUMMARY_BODY" ] && echo "$LOOP_SUMMARY_BODY" | grep -Eiq '(^|[ *[:space:]])Result:([ *[:space:]])*(clean|skipped)([ [:space:]—.,;:)]|$)|No blocking PR feedback'; then
+if [ -n "$LOOP_SUMMARY_BODY" ] && grep -Eiq '(^|[ *[:space:]])Result:([ *[:space:]])*(clean|skipped)([ [:space:]—.,;:)]|$)|No blocking PR feedback' <<< "$LOOP_SUMMARY_BODY"; then
   echo "✅ Automated reviewer-loop summary result is clean/skipped."
 elif [ -n "$LOOP_SUMMARY_BODY" ]; then
   echo "ERROR: Latest automated reviewer-loop summary is not clean/skipped."
@@ -342,7 +343,7 @@ settle_head_ok() {
 # never settled, or whose platform never submitted a review for this HEAD, is
 # refused here rather than re-checked with a wait of this script's own.
 SETTLE_APPLIES=1
-if [ "${REVIEWER_LOOP_SKIPPED_NO_PLATFORMS:-false}" = "true" ]   || { [ -n "$LOOP_SUMMARY_BODY" ] && echo "$LOOP_SUMMARY_BODY" | grep -Eiq '(^|[ *[:space:]])Result:([ *[:space:]])*skipped([ [:space:]—.,;:)]|$)'; }; then
+if [ "${REVIEWER_LOOP_SKIPPED_NO_PLATFORMS:-false}" = "true" ]   || { [ -n "$LOOP_SUMMARY_BODY" ] && grep -Eiq '(^|[ *[:space:]])Result:([ *[:space:]])*skipped([ [:space:]—.,;:)]|$)' <<< "$LOOP_SUMMARY_BODY"; }; then
   SETTLE_APPLIES=0
   echo "✅ Settle-state check not applicable: Step 7 was skipped."
 elif [ -z "${POST_CLEAN_RECHECK:-}" ]; then
@@ -395,7 +396,7 @@ fi
 # Check 1: PR is non-draft
 DRAFT=$(gh pr view "$PR_NUMBER" --json isDraft --jq '.isDraft')
 if [ "$DRAFT" = "true" ]; then
-  echo "ERROR: PR is still a draft. Run 'gh pr ready $PR_NUMBER' first."
+  echo "ERROR: PR is still a draft. Return to the ready-transition preflight first."
   exit 1
 fi
 
@@ -491,13 +492,12 @@ if [ "${COMPLEX_GATE_MATRIX_REQUIRED:-false}" = "true" ]; then
     echo "ERROR: Cannot verify complex workflow decision-gate matrix evidence - gh pr view failed."
     exit 11
   fi
-  if ! printf '%s\n' "$PR_BODY" |
-    grep -Eiq 'consistency matrix|gate inputs|allowed outcomes|required next actions|mirror surfaces'; then
+  if ! grep -Eiq 'consistency matrix|gate inputs|allowed outcomes|required next actions|mirror surfaces' <<< "$PR_BODY"; then
     echo "ERROR: Complex workflow decision-gate matrix evidence is missing from the PR body."
     workflow_pr_edit "$PR_NUMBER" --add-label "needs-fixes"
     exit 11
   fi
-  if printf '%s\n' "$PR_BODY" | grep -Eiq 'complex workflow decision-gate matrix:[ [:space:]]*not applicable|complex gate matrix[ [:space:]-]+not applicable'; then
+  if grep -Eiq 'complex workflow decision-gate matrix:[ [:space:]]*not applicable|complex gate matrix[ [:space:]-]+not applicable' <<< "$PR_BODY"; then
     echo "ERROR: Complex workflow decision-gate matrix was required, but the PR body says not applicable."
     workflow_pr_edit "$PR_NUMBER" --add-label "needs-fixes"
     exit 11
@@ -550,7 +550,7 @@ if [ "$IS_IMPLEMENTATION_PR" = "true" ]; then
 fi
 
 # ⛔ STOP — Mandatory GraphQL reviewThreads verification (all PRs with configured review platforms)
-# Do NOT proceed to Check 4 until you have explicitly verified all review threads are resolved.
+# Do NOT proceed to Check 4 until you have explicitly verified the configured reviewer bots' threads are resolved.
 # This verification is REQUIRED even if you believe your internal tracking shows all threads resolved —
 # agents have bypassed this check in past batches by asserting reviews were "clean" based on self-
 # tracking rather than querying the API, causing PRs to be labeled ready-for-human-review with
@@ -560,10 +560,15 @@ fi
 if [ "${REVIEWER_LOOP_SKIPPED_NO_PLATFORMS:-false}" = "true" ]; then
   echo "✅ GraphQL reviewThreads check skipped: Step 7 was skipped because no review platforms are configured."
 else
-  echo "⛔ STOP: Verifying all review threads are resolved via GraphQL before applying ready-for-human-review..."
   CODEX_BOT_LOGIN="${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
   # GraphQL author.login omits the "[bot]" suffix present in REST API logins; strip it.
   CODEX_BOT_LOGIN="${CODEX_BOT_LOGIN%\[bot\]}"
+  # Only threads opened by these configured reviewer bots are counted. Threads
+  # from any other author (for example the Ronda dogfood reviewer, which posts
+  # as github-actions) are not checked, so the messages below name the bots
+  # instead of claiming every thread on the PR is resolved (#201).
+  GATED_THREAD_AUTHORS="coderabbitai, devin-ai-integration, greptile-apps, $CODEX_BOT_LOGIN"
+  echo "⛔ STOP: Checking via GraphQL for unresolved, current review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS) before applying ready-for-human-review..."
   JQ_FILTER="[.data.repository.pullRequest.reviewThreads.nodes[]
           | select(.isResolved == false)
           | select((.isOutdated // false) == false)
@@ -589,13 +594,13 @@ else
   UNRESOLVED_COUNT="${UNRESOLVED_COUNT:-0}"
 
   if [ "$UNRESOLVED_COUNT" -gt 0 ]; then
-    echo "ERROR: Cannot proceed to Check 4 — $UNRESOLVED_COUNT unresolved review thread(s) found."
-    echo "You MUST resolve all bot-authored review threads before applying ready-for-human-review."
+    echo "ERROR: Cannot proceed to Check 4 — $UNRESOLVED_COUNT unresolved, current review thread(s) from the configured reviewer bots ($GATED_THREAD_AUTHORS) found."
+    echo "You MUST resolve these reviewer-bot threads before applying ready-for-human-review."
     echo "Run the GraphQL query from Step 8c to identify unresolved threads, address them, push fixes,"
     echo "and re-run this checklist from the beginning."
     exit 4  # Exit code 4 = "unresolved review threads at pre-Check-4 gate"
   fi
-  echo "✅ GraphQL verification: all review threads resolved. Proceeding to Check 4."
+  echo "✅ GraphQL verification: no blocking review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS). Outdated threads and threads marked ✅ Addressed are not counted, and threads from other authors were not checked. Proceeding to Check 4."
 fi
 
 # Check 3.7: remove stale needs-fixes only after every pre-readiness gate that

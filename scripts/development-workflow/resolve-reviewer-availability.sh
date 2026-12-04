@@ -8,7 +8,12 @@ LOCAL_PROBE_CAP_SECONDS=3
 HOSTED_PROBE_CAP_SECONDS=4
 set -euo pipefail
 
-fail() { printf 'ERROR: %s\n' "$*" >&2; exit 2; }
+{ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd); } 2>/dev/null || { bootstrap_status=$?; printf 'configuration: tooling initialization error\n' >&2; exit "$bootstrap_status"; }
+export REVIEWER_PREFLIGHT_CODERABBIT_MODULE_DIR="$SCRIPT_DIR"
+# shellcheck source=scripts/development-workflow/workflow-lib.sh
+source "$SCRIPT_DIR/workflow-lib.sh" 2>/dev/null
+
+fail() { workflow_diagnostic "ERROR: $*" >&2; exit 2; }
 if [ "${WORKFLOW_REVIEWER_AVAILABILITY_TEST_MODE:-0}" = 1 ]; then
   case "${WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS:-8}" in
     [1-8]) AVAILABILITY_BUDGET_SECONDS=${WORKFLOW_REVIEWER_AVAILABILITY_BUDGET_SECONDS:-8} ;;
@@ -26,7 +31,7 @@ while [ "$#" -gt 0 ]; do
         --repo) repo=$2 ;; --runner-kind) runner_kind=$2 ;;
       esac
       shift 2 ;;
-    --help) printf 'Usage: %s --repo-root <path> --owner <owner> --repo <repo> [--runner-kind claude|cursor|codex|unknown]\n' "$0"; exit 0 ;;
+    --help) printf 'Usage: %s --repo-root <path> --owner <owner> --repo <repo> [--runner-kind claude|cursor|codex|dsh|unknown]\n' "$0"; exit 0 ;;
     *) fail "unknown argument: $1" ;;
   esac
 done
@@ -35,11 +40,8 @@ done
 case "$owner/$repo" in *[!a-zA-Z0-9_./-]*) fail 'invalid owner or repo' ;; esac
 case "$owner" in */*|.|..) fail 'invalid owner' ;; esac
 case "$repo" in */*|.|..) fail 'invalid repo' ;; esac
-case "$runner_kind" in claude|cursor|codex|unknown) ;; *) fail 'unsupported runner-kind' ;; esac
-SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-export REVIEWER_PREFLIGHT_CODERABBIT_MODULE_DIR="$SCRIPT_DIR"
-# shellcheck source=scripts/development-workflow/workflow-lib.sh
-source "$SCRIPT_DIR/workflow-lib.sh"
+case "$runner_kind" in claude|cursor|codex|dsh|unknown) ;; *) fail 'unsupported runner-kind' ;; esac
+
 for dependency in python3 jq mktemp rm sleep cat; do
   have_cmd "$dependency" || fail "missing dependency: $dependency"
 done
@@ -216,29 +218,39 @@ fi
 policy= policy_input= policy_source= policy_state=not-evaluated
 unreadable_file= unreadable_detail= list_state=not-evaluated list_source=
 local_state=none configured= excluded= reachable= unreachable=
-fallback=false outcome=blocked block_cause=none count=0 reachable_count=0 unavailable_count=0
+fallback=false fallback_reason=none fallback_runner= fallback_state=absent fallback_source=
+outcome=blocked block_cause=none count=0 reachable_count=0 unavailable_count=0
+config_error_report=false
 names=() statuses=() reasons=() remedies=() details=()
 add_record() {
   names[$count]=$1 statuses[$count]=$2 reasons[$count]=$3 details[$count]=$4
+  if [ "$3" = check-inconclusive ] && [ "${5:-}" = coderabbit-config ]; then
+    config_error_report=true
+  fi
+  if [ "$3" = value-not-supported ]; then
+    names[$count]=unknown
+    details[$count]='configuration: unsupported reviewer; key=review.on_draft.runner'
+  fi
   case "$3" in
     runtime-absent) remedies[$count]="Install the reviewer's runtime on this machine, or remove the reviewer from review.on_draft.runner in .ai-dev-workflow.local.yaml." ;;
     prerequisite-missing) remedies[$count]='Install or enable the review service for this repository, or remove the reviewer from review.on_draft.runner in .ai-dev-workflow.local.yaml.' ;;
     check-inconclusive)
       case "${5:-}" in
         local-runtime) remedies[$count]='Run the local runtime --version command named in the detail; repair or update that runtime, then re-run the gate.' ;;
-        coderabbit-config) remedies[$count]='Repair .coderabbit.yaml using the reported read or syntax error, then re-run the gate.' ;;
+        coderabbit-config) remedies[$count]='Repair the known configuration key using its safe error type and locators, then re-run the gate.' ;;
         coderabbit-dependency) remedies[$count]='Install PyYAML==6.0.2 for the python3 used by the gate, then re-run the gate.' ;;
         coderabbit-parser) remedies[$count]='Run the CodeRabbit configuration check with the gate python3 to diagnose the execution failure or timeout, then re-run the gate.' ;;
         hosted-activity) remedies[$count]='Check gh authentication and repository issue-comment access, inspect the reported activity coverage or API error, then re-run the gate.' ;;
         budget) remedies[$count]='Re-run the gate when the environment is responsive; diagnose earlier slow probes if the availability budget is exhausted again.' ;;
         *) fail 'missing inconclusive probe context' ;;
       esac ;;
-    value-not-supported) remedies[$count]='Correct the configured value to one of the supported reviewer values, or remove it from review.on_draft.runner.' ;;
+    value-not-supported) remedies[$count]='Correct the known reviewer-list key and retry.' ;;
     '') remedies[$count]= ;;
     *) fail 'invalid internal reason' ;;
   esac
   count=$((count + 1))
   local display=$1
+  [ "$3" != value-not-supported ] || display=unknown
   if ! [[ "$display" =~ ^[a-z][a-z0-9-]*$ ]]; then display="<entry $count>"; fi
   case "$2" in
     reachable) reachable="${reachable:+$reachable,}$display"; reachable_count=$((reachable_count + 1)) ;;
@@ -247,8 +259,21 @@ add_record() {
   esac
   if [ "$2" != override-excluded ]; then configured="${configured:+$configured,}$display"; fi
 }
-report() {
+report_unredacted() {
   local i=0 n
+  case "$block_cause" in
+    policy-unreadable|policy-unsupported|list-malformed|fallback-malformed)
+      policy_source= list_source= unreadable_file= local_state= ;;
+  esac
+  if [ "$config_error_report" = true ]; then
+    policy_source= list_source= unreadable_file= local_state=
+  fi
+  for ((i=0; i<count; i++)); do
+    if [ "${reasons[$i]}" = value-not-supported ]; then
+      policy_source= list_source= unreadable_file= local_state=
+    fi
+  done
+  i=0
   # Include temporary-file cleanup in the reported determination duration.
   rm -rf -- "$work_dir"
   work_dir=
@@ -278,10 +303,18 @@ report() {
   print_kv_escaped REACHABLE "$reachable"
   print_kv_escaped UNREACHABLE "$unreachable"
   print_kv_escaped FALLBACK_APPLIED "$fallback"
+  print_kv_escaped FALLBACK_REASON "$fallback_reason"
+  print_kv_escaped FALLBACK_RUNNER "$fallback_runner"
+  print_kv_escaped FALLBACK_CONFIG_STATE "$fallback_state"
+  print_kv_escaped FALLBACK_CONFIG_SOURCE "$fallback_source"
   print_kv_escaped OUTCOME "$outcome"
   print_kv_escaped BLOCK_CAUSE "$block_cause"
   print_kv_escaped ELAPSED_SECONDS "$SECONDS.0"
 }
+report() {
+  report_unredacted | workflow_redact_text
+}
+
 block() { block_cause=$1; report; exit 1; }
 config_deadline=$((SECONDS + CONFIG_RESOLVE_CAP_SECONDS))
 clamp_bound "$CONFIG_RESOLVE_CAP_SECONDS"
@@ -289,7 +322,7 @@ config_rc=0
 run_bounded "$bound" "$work_dir/config.json" "$work_dir/config.err" \
   python3 "$SCRIPT_DIR/workflow-config-resolver.py" review-effective --repo-root "$repo_root" || config_rc=$?
 if [ "$config_rc" = 124 ]; then block config-resolution-inconclusive; fi
-if [ "$config_rc" != 0 ]; then cat "$work_dir/config.err" >&2; fail "review-effective failed (exit $config_rc)"; fi
+if [ "$config_rc" != 0 ]; then workflow_redact_file "$work_dir/config.err" >&2; fail "review-effective failed (exit $config_rc)"; fi
 # Parsing and every JSON decode share one configuration-stage deadline,
 # further constrained by the overall determination deadline.
 # Run in this shell so cancellation retains ownership of the active process.
@@ -305,19 +338,22 @@ decode_config() {
 # Validate before reading: malformed helper output is execution failure, not configuration data.
 decode_config "$work_dir/fields" -j 'if (type == "object" and
   ([.effective_runner,.override_excluded,.shipped_runner] | all(.[]; type == "array" and all(.[]; type == "string" and (contains("\u0000")|not)))) and
-  ([.effective_runner_state,.effective_runner_source,.effective_policy,.effective_policy_state,.effective_policy_source,.unreadable_file,.unreadable_detail,.local_override_file,.local_override_origin,.main_clone_local_override_file] | all(.[]; type == "string")) and
+  ([.effective_runner_state,.effective_runner_source,.effective_policy,.effective_policy_state,.effective_policy_source,.unreadable_file,.unreadable_detail,.local_override_file,.local_override_origin,.main_clone_local_override_file,
+    .effective_fallback_runner,.effective_fallback_runner_state,.effective_fallback_runner_source]
+    | all(.[]; type == "string" and (contains("\u0000")|not))) and
   (.local_review_override_applied | type == "boolean")) then
   [.effective_policy_state,.effective_policy_source,
   (if .policy_input == null then "" elif (.policy_input|type)=="string" then .policy_input else (.policy_input|tojson) end),
   .unreadable_file,.unreadable_detail,.local_override_file,.local_override_origin,.main_clone_local_override_file,.effective_policy,.effective_runner_state,.effective_runner_source,
   (.local_review_override_applied|tostring),(.override_excluded|length|tostring),
+  .effective_fallback_runner,.effective_fallback_runner_state,.effective_fallback_runner_source,
   .override_excluded[],.effective_runner[]][] | . + "\u0000"
   else error("invalid review-effective JSON contract") end' \
   "$work_dir/config.json" || fail 'invalid review-effective JSON contract'
 fields=()
 while IFS= read -r -d '' field; do fields+=("$field"); done <"$work_dir/fields"
 local_review_override_applied=${fields[11]}
-excluded_end=$((13 + ${fields[12]}))
+excluded_end=$((16 + ${fields[12]}))
 policy_state=${fields[0]} policy_source=${fields[1]} policy_input=${fields[2]}
 unreadable_file=${fields[3]} unreadable_detail=${fields[4]}
 if [ "$local_review_override_applied" = true ] && [ -n "${fields[5]}" ]; then local_state="${fields[5]} (${fields[6]}), applied"
@@ -331,18 +367,18 @@ case "$policy_state" in
 esac
 list_state=${fields[9]} list_source=${fields[10]}
 case "$list_state" in
-  malformed) block list-malformed ;; absent|empty) fallback=true ;; defined) ;; *) fail 'invalid runner list state' ;;
+  malformed) block list-malformed ;; absent|empty) fallback=true; fallback_reason=default-codex ;; defined) ;; *) fail 'invalid runner list state' ;;
 esac
-for ((entry_index=13; entry_index<excluded_end; entry_index++)); do
+fallback_runner=${fields[13]} fallback_state=${fields[14]} fallback_source=${fields[15]}
+case "$fallback_state" in
+  malformed) fallback_runner=; fallback_source=; block fallback-malformed ;;
+  absent|empty) ;;
+  defined) case "$fallback_runner" in claude|cursor|codex|dsh) ;; *) fail 'invalid fallback reviewer' ;; esac ;;
+  *) fail 'invalid fallback state' ;;
+esac
+for ((entry_index=16; entry_index<excluded_end; entry_index++)); do
   add_record "${fields[$entry_index]}" override-excluded '' 'removed by local override'
 done
-if [ "$fallback" = true ]; then
-  [ "$runner_kind" != unknown ] || block no-driving-runner
-  outcome=proceeded
-  report
-  exit 0
-fi
-
 probe_local() {
   probe_context=local-runtime
   local entry=$1 binary=$1 rc=0
@@ -379,7 +415,7 @@ sys.exit(_rpc.main(["--mode", "enabled-bool", sys.argv[1]]))
     fi
     if [ "$rc" = 3 ]; then
       probe_context=coderabbit-config
-      detail=".coderabbit.yaml could not be read: $(cat "$work_dir/probe.err")"
+      detail="$(workflow_command_with_safe_stderr cat "$work_dir/probe.err")"
       return
     fi
     if [ "$rc" != 0 ]; then detail='CodeRabbit enablement check did not complete'; return; fi
@@ -416,11 +452,11 @@ sys.exit(_rpc.main(["--mode", "enabled-bool", sys.argv[1]]))
     absent) reason=prerequisite-missing; detail='no matching repository issue-comment activity' ;;
   esac
 }
-for ((entry_index=excluded_end; entry_index<${#fields[@]}; entry_index++)); do
-  entry=${fields[$entry_index]}
+classify_reviewer() {
+  local entry=$1
   verdict=unreachable reason=check-inconclusive detail= probe_context=budget
   case "$entry" in
-    claude|cursor|codex)
+    claude|cursor|codex|dsh)
       if [ "$entry" = "$runner_kind" ]; then
         verdict=reachable; reason=; detail='native reviewer in the driving session'
       elif [ "$SECONDS" -ge "$DEADLINE" ]; then detail='availability budget exhausted before this check started'
@@ -433,7 +469,27 @@ for ((entry_index=excluded_end; entry_index<${#fields[@]}; entry_index++)); do
     *) reason='value-not-supported'; detail='value is not a supported reviewer' ;;
   esac
   add_record "$entry" "$verdict" "$reason" "$detail" "$probe_context"
+}
+for ((entry_index=excluded_end; entry_index<${#fields[@]}; entry_index++)); do
+  classify_reviewer "${fields[$entry_index]}"
 done
+if [ "$reachable_count" -eq 0 ] && [ "$fallback_state" = defined ] && [ "$policy" = warn ]; then
+  # Never retry an unavailable primary, or substitute after a review dispatch.
+  fallback_seen=false
+  fallback_eligible=true
+  for ((i=0; i<count; i++)); do
+    if [ "${statuses[$i]}" != override-excluded ] && [ "${names[$i]}" = "$fallback_runner" ]; then
+      fallback_seen=true
+    fi
+    if [ "${statuses[$i]}" = unreachable ]; then
+      case "${reasons[$i]}" in runtime-absent|prerequisite-missing) ;; *) fallback_eligible=false ;; esac
+    fi
+  done
+  if [ "$fallback_seen" = false ] && [ "$fallback_eligible" = true ]; then
+    fallback=true; fallback_reason=primary-unavailable
+    classify_reviewer "$fallback_runner"
+  fi
+fi
 [ "$reachable_count" -gt 0 ] || block zero-reachable
 if [ "$unavailable_count" -gt 0 ]; then
   [ "$policy" != fail-if-any-unavailable ] || block policy-forbids-reduced-coverage

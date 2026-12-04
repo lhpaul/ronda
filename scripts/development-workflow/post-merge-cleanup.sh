@@ -42,8 +42,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # worktree; that worktree must survive cleanup (#1386).
 CALLER_PWD="$(pwd -P 2>/dev/null || true)"
 
-cd_workflow_repo_root
-
 HUB_REPO_ROOT="$(workflow_repo_root)"
 DEVELOP_BRANCH="develop"
 TO_DELETE=""
@@ -53,6 +51,8 @@ base_branch_override=""
 merged_pr_number=""
 cleanup_repo_root_override=""
 repo_root_explicit=0
+inspect_targets=0
+merge_session="${WORKFLOW_MERGE_BUDGET_SESSION:-}"
 
 require_option_value() {
   local option="$1"
@@ -65,6 +65,8 @@ require_option_value() {
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --inspect-targets) inspect_targets=1; shift ;;
+    --merge-session) require_option_value "$@"; merge_session="$2"; shift 2 ;;
     --repo)
       require_option_value "$@"
       target_repo="$2"
@@ -118,7 +120,7 @@ physical_worktree_root() {
   [ -n "${1:-}" ] && [ -d "$1" ] || return 1
   top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 1
   [ -n "$top" ] || return 1
-  (CDPATH='' cd -- "$top" && pwd -P)
+  (CDPATH='' workflow_command_with_safe_stderr cd -- "$top" && pwd -P)
 }
 
 # physical_git_common_dir <path>
@@ -132,14 +134,29 @@ physical_git_common_dir() {
     /*) ;;
     *) dir="$1/$dir" ;;
   esac
-  (CDPATH='' cd -- "$dir" && pwd -P)
+  (CDPATH='' workflow_command_with_safe_stderr cd -- "$dir" && pwd -P)
+}
+
+# Source authority uses actual caller identity, independently of operation
+# reentry metadata or inherited Git locations/config. These are local reads.
+private_source_git() {
+  env -i PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git "$@"
+}
+
+private_source_common_dir() {
+  local root="$1" dir
+  dir="$(private_source_git -C "$root" rev-parse --git-common-dir 2>/dev/null)" || return 1
+  case "$dir" in /*) ;; *) dir="$root/$dir" ;; esac
+  (CDPATH='' cd -- "$dir" && pwd -P) 2>/dev/null || { root_status=$?; printf 'configuration: checkout access error\n' >&2; return "$root_status"; }
 }
 
 CALLER_WORKTREE_ROOT=""
 # On the base-worktree re-entry below, this process's directory is wherever the
 # first pass had moved to, not the caller's. The first pass hands the caller's
 # worktrees over in POST_MERGE_CLEANUP_CALLER_WORKTREES instead.
-if [ -n "$CALLER_PWD" ] && [ "${POST_MERGE_CLEANUP_REENTERED:-}" != "1" ]; then
+# Read-only inspection inherits the first cleanup pass's capture, including an
+# intentionally empty list from a caller outside Git. Direct begin has no list.
+if { [ "$inspect_targets" -eq 0 ] || [ -z "${POST_MERGE_CLEANUP_CALLER_WORKTREES+x}" ]; } && [ -n "$CALLER_PWD" ] && [ "${POST_MERGE_CLEANUP_REENTERED:-}" != "1" ] && [ "${POST_MERGE_CLEANUP_BUDGET_ENTERED:-}" != 1 ]; then
   CALLER_WORKTREE_ROOT="$(physical_worktree_root "$CALLER_PWD" || true)"
 fi
 
@@ -148,14 +165,22 @@ fi
 # which is the shared main clone whenever a worktree runner invokes the
 # main-clone copy of the helper. When the caller is standing in another working
 # tree of the same repository, that working tree is the root it meant.
-if [ "$repo_root_explicit" -eq 0 ] && [ -n "$CALLER_WORKTREE_ROOT" ]; then
+source_caller_worktree_root=""
+if [ "$repo_root_explicit" -eq 0 ] && [ -n "$CALLER_PWD" ]; then
+  source_caller_worktree_root="$(private_source_git -C "$CALLER_PWD" rev-parse --show-toplevel 2>/dev/null)" || source_caller_worktree_root=""
+  if [ -n "$source_caller_worktree_root" ]; then
+    source_caller_worktree_root="$( { CDPATH='' cd -- "$source_caller_worktree_root" && pwd -P; } 2>/dev/null)" || { printf 'configuration: checkout access error\n' >&2; source_caller_worktree_root=""; }
+    case "$CALLER_PWD/" in "$source_caller_worktree_root/"*) ;; *) source_caller_worktree_root="" ;; esac
+  fi
+fi
+if [ "$repo_root_explicit" -eq 0 ] && [ -n "$source_caller_worktree_root" ]; then
   default_repo_root_real="$(CDPATH='' cd -- "$repo_root" 2>/dev/null && pwd -P || true)"
-  if [ -n "$default_repo_root_real" ] && [ "$CALLER_WORKTREE_ROOT" != "$default_repo_root_real" ]; then
-    caller_common_dir="$(physical_git_common_dir "$CALLER_WORKTREE_ROOT" || true)"
-    default_common_dir="$(physical_git_common_dir "$default_repo_root_real" || true)"
+  if [ -n "$default_repo_root_real" ] && [ "$source_caller_worktree_root" != "$default_repo_root_real" ]; then
+    caller_common_dir="$(private_source_common_dir "$source_caller_worktree_root" || true)"
+    default_common_dir="$(private_source_common_dir "$default_repo_root_real" || true)"
     if [ -n "$caller_common_dir" ] && [ "$caller_common_dir" = "$default_common_dir" ]; then
-      echo "Using the calling working tree '$CALLER_WORKTREE_ROOT' as --repo-root (no --repo-root was passed)."
-      repo_root="$CALLER_WORKTREE_ROOT"
+      workflow_diagnostic "Using the calling working tree '$source_caller_worktree_root' as --repo-root (no --repo-root was passed)."
+      repo_root="$source_caller_worktree_root"
     fi
   fi
 fi
@@ -176,7 +201,7 @@ add_caller_worktree() {
   return 0
 }
 add_caller_worktree "$CALLER_WORKTREE_ROOT"
-if [ "$repo_root_explicit" -eq 1 ] && [ "${POST_MERGE_CLEANUP_REENTERED:-}" != "1" ]; then
+if { [ "$inspect_targets" -eq 0 ] || [ -z "${POST_MERGE_CLEANUP_CALLER_WORKTREES+x}" ]; } && [ "$repo_root_explicit" -eq 1 ] && [ "${POST_MERGE_CLEANUP_REENTERED:-}" != "1" ] && [ "${POST_MERGE_CLEANUP_BUDGET_ENTERED:-}" != 1 ]; then
   add_caller_worktree "$repo_root"
 fi
 export POST_MERGE_CLEANUP_CALLER_WORKTREES="$CALLER_WORKTREES"
@@ -199,8 +224,9 @@ is_caller_worktree() {
   grep -Fqx -- "$candidate" <<<"$CALLER_WORKTREES"
 }
 
+repo_root="$( { CDPATH='' cd -- "$repo_root" && pwd -P; } 2>/dev/null)" || { printf 'configuration: checkout access error\n' >&2; exit 2; }
 HUB_REPO_ROOT="$repo_root"
-cd "$HUB_REPO_ROOT" || exit 1
+workflow_command_with_safe_stderr cd "$HUB_REPO_ROOT" || exit 1
 
 if [ -z "$TO_DELETE" ]; then
   TO_DELETE="$(git branch --show-current)"
@@ -227,7 +253,7 @@ case "$(branch_prefix "$TO_DELETE")" in
       branch_owner_kind="implementation"
     fi
     ;;
-  fix|refactor|hotfix)
+  fix|refactor|hotfix|backport)
     branch_owner_kind="implementation"
     ;;
   spec|implementation-plan)
@@ -364,6 +390,70 @@ case "$TO_DELETE" in
     ;;
 esac
 
+cleanup_skip_local=0
+cleanup_skip_remote=0
+if [ "$inspect_targets" -eq 0 ]; then
+  cleanup_budget_repo="$TARGET_GITHUB_REPO"
+  [ -n "$cleanup_budget_repo" ] || cleanup_budget_repo="$(repo_slug)"
+  [ -n "$merged_pr_number" ] || merged_pr_number="$(gh pr list --repo "$cleanup_budget_repo" --state merged --head "$TO_DELETE" --limit 1 --json number --jq '.[0].number // empty')"
+  [ -n "$merged_pr_number" ] || { echo "Cleanup requires an owned merged PR" >&2; exit 2; }
+  cleanup_budget_head="$(gh pr view "$merged_pr_number" --repo "$cleanup_budget_repo" --json headRefOid --jq '.headRefOid')"
+  if [ -z "$merge_session" ]; then
+    cleanup_admission="$(workflow_merge_budget_helper begin --followup-only --repo-root "$HUB_REPO_ROOT" --target-root "$CLEANUP_REPO_ROOT" \
+      --repo "$cleanup_budget_repo" --pr "$merged_pr_number" --head "$cleanup_budget_head" --base "$DEVELOP_BRANCH" --branch "$TO_DELETE")" || {
+        printf '%s\n' "$cleanup_admission" >&2; exit 2;
+      }
+    merge_session="$(printf '%s' "$cleanup_admission" | jq -er '.session')"
+  fi
+  export WORKFLOW_MERGE_BUDGET_SESSION="$merge_session"
+  export WORKFLOW_MERGE_BUDGET_REPO="$cleanup_budget_repo"
+  export WORKFLOW_MERGE_BUDGET_PR="$merged_pr_number"
+  cleanup_binding="$(workflow_merge_budget_helper check --session "$merge_session" --repo "$cleanup_budget_repo" --pr "$merged_pr_number" --head "$cleanup_budget_head" --base "$DEVELOP_BRANCH" --branch "$TO_DELETE")" || exit 2
+  cleanup_budget_repo="$(printf '%s' "$cleanup_binding" | jq -er --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '.prs[] | select(.repo==($repo|ascii_downcase) and .pr==$pr) | .repo')" || exit 2
+  export WORKFLOW_MERGE_BUDGET_REPO="$cleanup_budget_repo"
+  # Recovery may run from another declared checkout. Preserve caller ownership
+  # frozen by begin, rather than rediscovering it from this process's cwd.
+  while IFS= read -r cleanup_frozen_caller; do
+    add_caller_worktree "$cleanup_frozen_caller"
+  done < <(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '.prs[] | select(.repo==$repo and .pr==$pr) | .worktrees[]? | select(.caller==true) | .root')
+  export POST_MERGE_CLEANUP_CALLER_WORKTREES="$CALLER_WORKTREES"
+  cleanup_skip_local="$(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '[.prs[] | select(.repo==$repo and .pr==$pr) | .policySkipped[]? | select(.=="local_cleanup")] | length')"
+  cleanup_skip_remote="$(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '[.prs[] | select(.repo==$repo and .pr==$pr) | .policySkipped[]? | select(.=="remote_delete")] | length')"
+  cleanup_execution="$(workflow_merge_budget_helper check --session "$merge_session" --repo "$cleanup_budget_repo" \
+    --pr "$merged_pr_number" --phase cleanup --executor-pid "$$")" || exit 2
+  if [ "$(printf '%s' "$cleanup_execution" | jq -r '.nestedExecutionAuthorized')" != true ]; then
+    cleanup_target_args=()
+    [ -z "$target_repo" ] || cleanup_target_args+=(--repo "$target_repo")
+    exec python3 "$SCRIPT_DIR/workflow-merge-budget.py" run-step --session "$merge_session" \
+      --repo "$cleanup_budget_repo" --pr "$merged_pr_number" --phase cleanup --step cleanup -- \
+      env POST_MERGE_CLEANUP_BUDGET_ENTERED=1 bash "$SCRIPT_DIR/post-merge-cleanup.sh" --merge-session "$merge_session" --repo-root "$HUB_REPO_ROOT" \
+      --cleanup-repo-root "$CLEANUP_REPO_ROOT" ${cleanup_target_args[@]+"${cleanup_target_args[@]}"} --base "$DEVELOP_BRANCH" --pr "$merged_pr_number" "$TO_DELETE"
+  fi
+  cleanup_local_complete="$(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '.prs[] | select(.repo==$repo and .pr==$pr) | .steps.local_cleanup.status // "pending"')"
+  cleanup_reentry_args=()
+  [ "${POST_MERGE_CLEANUP_REENTERED:-}" != 1 ] || cleanup_reentry_args+=(--continue-intent)
+  if [ "$cleanup_skip_local" -eq 1 ]; then
+    cleanup_remote_declared="$(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '.prs[] | select(.repo==$repo and .pr==$pr) | .steps | has("remote_delete")')"
+    cleanup_remote_state="$(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '.prs[] | select(.repo==$repo and .pr==$pr) | .steps.remote_delete.status // "absent"')"
+    [ "$cleanup_remote_declared" = false ] || [ "$cleanup_skip_remote" -eq 1 ] || [ "$cleanup_remote_state" = completed ] || [ "$cleanup_remote_state" = skipped_by_policy ] || { echo "Local cleanup skipped while remote cleanup pending; explicit separate remote step required" >&2; exit 2; }
+    for cleanup_skipped in remote_delete local_cleanup; do
+      # A spec/plan/fork has no frozen remote-deletion duty to discharge.
+      [ "$cleanup_skipped" != remote_delete ] || [ "$cleanup_remote_declared" = true ] || continue
+      cleanup_skipped_state="$(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" --arg step "$cleanup_skipped" '.prs[] | select(.repo==$repo and .pr==$pr) | .steps[$step].status // "pending"')"
+      [ "$cleanup_skipped_state" = completed ] || [ "$cleanup_skipped_state" = skipped_by_policy ] || {
+      workflow_merge_budget_before policy_skip "$cleanup_skipped" || exit 2
+      workflow_merge_budget_after policy_skip "$cleanup_skipped" 0 >/dev/null || exit 2
+      }
+    done
+    echo "Branch cleanup skipped by declared policy; retained resources independently verified."
+  elif [ "$cleanup_local_complete" = completed ] || [ "$cleanup_local_complete" = skipped_by_policy ]; then
+    cleanup_skip_local=2
+  else
+    workflow_merge_budget_before local_cleanup local_cleanup ${cleanup_reentry_args[@]+"${cleanup_reentry_args[@]}"} || exit 2
+  fi
+fi
+
+if [ "$inspect_targets" -eq 0 ] && [ "$cleanup_skip_local" -eq 0 ]; then
 print_kv ACTION_REPOSITORY_KIND "$ACTION_REPOSITORY_KIND"
 print_kv ACTION_REPOSITORY "$ACTION_REPOSITORY"
 [ -n "$TARGET_GITHUB_REPO" ] && print_kv TARGET_GITHUB_REPO "$TARGET_GITHUB_REPO"
@@ -381,7 +471,7 @@ case "$branch_owner_kind" in
     ;;
 esac
 
-cd "$CLEANUP_REPO_ROOT" || exit 1
+workflow_command_with_safe_stderr cd "$CLEANUP_REPO_ROOT" || exit 1
 
 # Remember where this repository was pointing before we move it.
 #
@@ -524,7 +614,7 @@ cleanup_remote_implementation_branch() {
     return 0
   fi
 
-  if printf '%s\n' "$push_err" | grep -Eiq "remote ref does not exist|unable to delete .* remote ref does not exist"; then
+  if grep -Eiq "remote ref does not exist|unable to delete .* remote ref does not exist" <<< "$push_err"; then
     print_kv REMOTE_DELETE_RESULT "not_found"
     print_kv REMOTE_DELETE_STATUS "already_absent"
     echo "Remote implementation branch '$branch' already absent after merged PR #${merged_pr}."
@@ -605,14 +695,14 @@ reenter_base_worktree_if_needed() {
   # Git refuses to check out a branch that is already checked out in another
   # linked worktree. When cleanup is invoked from a merged PR worktree, continue
   # from the existing base-branch worktree instead of failing on checkout.
-  current_root="$(CDPATH='' cd -- "$CLEANUP_REPO_ROOT" && pwd -P)" || return 1
+  current_root="$(CDPATH='' workflow_command_with_safe_stderr cd -- "$CLEANUP_REPO_ROOT" && pwd -P)" || return 1
   base_worktree="$(git -C "$CLEANUP_REPO_ROOT" worktree list --porcelain | awk -v branch="branch refs/heads/$DEVELOP_BRANCH" '
     /^worktree / { wt = substr($0, 10) }
     $0 == branch  { print wt; exit }
   ' || true)"
 
   [ -n "$base_worktree" ] || return 0
-  base_worktree="$(CDPATH='' cd -- "$base_worktree" && pwd -P)" || return 1
+  base_worktree="$(CDPATH='' workflow_command_with_safe_stderr cd -- "$base_worktree" && pwd -P)" || return 1
   [ "$base_worktree" != "$current_root" ] || return 0
 
   if [ "${POST_MERGE_CLEANUP_REENTERED:-}" = "1" ]; then
@@ -645,7 +735,7 @@ reenter_base_worktree_if_needed() {
     reenter_args+=(--repo "$target_repo")
   fi
   tracker_repo_root="$HUB_REPO_ROOT"
-  tracker_repo_root_real="$(CDPATH='' cd -- "$tracker_repo_root" && pwd -P)" || return 1
+  tracker_repo_root_real="$(CDPATH='' workflow_command_with_safe_stderr cd -- "$tracker_repo_root" && pwd -P)" || return 1
   if [ "$tracker_repo_root_real" = "$current_root" ]; then
     tracker_repo_root="$base_worktree"
   fi
@@ -677,7 +767,19 @@ if [ "$ORIGINAL_REF_KIND" = "branch" ] && [ "$ORIGINAL_REF" = "$TO_DELETE" ] \
   CALLER_ON_MERGED_BRANCH=1
 fi
 
-if [ "$CALLER_ON_MERGED_BRANCH" -eq 1 ]; then
+# #1450: the caller sits on an unrelated branch (neither the base nor the merged
+# branch) with uncommitted tracked changes. Checking the base out there can fail
+# on an overwrite error before any branch delete runs, so fast-forward the base
+# ref without a checkout and leave the caller's branch and edits untouched.
+CALLER_DIRTY_OTHER_BRANCH=0
+if [ "$CALLER_ON_MERGED_BRANCH" -eq 0 ] && [ "$ORIGINAL_REF_KIND" = "branch" ] \
+  && [ "$ORIGINAL_REF" != "$TO_DELETE" ] && [ "$ORIGINAL_REF" != "$DEVELOP_BRANCH" ] \
+  && [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  CALLER_DIRTY_OTHER_BRANCH=1
+  print_kv BASE_CHECKOUT_SKIPPED "dirty_other_branch"
+fi
+
+if [ "$CALLER_ON_MERGED_BRANCH" -eq 1 ] || [ "$CALLER_DIRTY_OTHER_BRANCH" -eq 1 ]; then
   echo "Fast-forwarding $DEVELOP_BRANCH without checking it out in the calling worktree..."
   # Same outcomes as the --ff-only pull on the other path: create the branch
   # when it is missing, do nothing when it already contains origin's tip
@@ -702,7 +804,19 @@ echo "Pulling $DEVELOP_BRANCH..."
 git pull --ff-only origin "$DEVELOP_BRANCH"
 fi
 
-cleanup_remote_implementation_branch "$TO_DELETE"
+if [ "$branch_owner_kind" != implementation ] || [ "$(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '.prs[] | select(.repo==$repo and .pr==$pr) | .remoteCleanup')" = false ]; then
+  cleanup_remote_implementation_branch "$TO_DELETE"
+elif [ "$cleanup_skip_remote" -eq 1 ]; then
+  workflow_merge_budget_before policy_skip remote_delete || exit 2
+  workflow_merge_budget_after policy_skip remote_delete 0 >/dev/null || exit 2
+elif [ "$(workflow_merge_budget_helper check --session "$merge_session" --repo "$cleanup_budget_repo" --pr "$merged_pr_number" --phase remote_delete | jq -r '.stepStatus')" = completed ]; then
+  print_kv REMOTE_DELETE_RESULT already_verified
+else
+  workflow_merge_budget_before remote_delete remote_delete || exit 2
+  cleanup_remote_status=0
+  cleanup_remote_implementation_branch "$TO_DELETE" || cleanup_remote_status=$?
+  workflow_merge_budget_after remote_delete remote_delete "$cleanup_remote_status" >/dev/null || exit 2
+fi
 
 SKIP_LOCAL_DELETE=0
 if [ "$LOCAL_BRANCH_MISSING" -eq 1 ]; then
@@ -743,7 +857,7 @@ elif [ -n "$WORKTREE_PATH" ]; then
   git worktree unlock "$WORKTREE_PATH" 2>/dev/null || true
   # Capture stderr so we can detect the locked-worktree condition.
   REMOVE_ERR=$(git worktree remove "$WORKTREE_PATH" --force 2>&1) && REMOVE_RC=0 || REMOVE_RC=$?
-  if [ "$REMOVE_RC" -ne 0 ] && echo "$REMOVE_ERR" | grep -q "locked working tree"; then
+  if [ "$REMOVE_RC" -ne 0 ] && grep -q "locked working tree" <<< "$REMOVE_ERR"; then
     # Detect lock reason from git worktree list --porcelain (the "locked" field).
     LOCK_REASON=$(git worktree list --porcelain | grep -A5 "^worktree $WORKTREE_PATH$" | grep "^locked" | sed 's/^locked //' || echo "unknown")
     echo "WARNING: Worktree '$WORKTREE_PATH' is locked (reason: $LOCK_REASON). Force-overriding — if this worktree belongs to an active agent, data may be lost."
@@ -775,6 +889,14 @@ if [ "$SKIP_LOCAL_DELETE" -eq 0 ]; then
   git branch -D "$TO_DELETE"
   print_kv LOCAL_DELETE_RESULT "deleted"
 fi
+fi
+
+fi
+
+if [ "$inspect_targets" -eq 0 ] && [ "$cleanup_skip_local" -eq 0 ]; then
+  cleanup_local_proof=()
+  [ "${SKIP_LOCAL_DELETE:-0}" -eq 0 ] || cleanup_local_proof+=(--policy-skip caller_worktree_detach_failed)
+  workflow_merge_budget_after local_cleanup local_cleanup 0 ${cleanup_local_proof[@]+"${cleanup_local_proof[@]}"} >/dev/null || exit 2
 fi
 
 # --- Update tracker status and close associated GitHub issue (if any) ---
@@ -894,7 +1016,7 @@ ${stripped_pr_commit_text}"
 # Returns 1 when the slug cannot be resolved.
 hub_github_repo_slug() {
   local slug
-  slug="$(cd "$HUB_REPO_ROOT" && gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null)" || return 1
+  slug="$(workflow_command_with_safe_stderr cd "$HUB_REPO_ROOT" && gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null)" || return 1
   [ -n "$slug" ] || return 1
   printf '%s\n' "$slug"
 }
@@ -939,28 +1061,110 @@ pr_close_label() {
 # same number in the hub is an unrelated issue, so bare refs are NOT applied
 # (announced on stderr) and only explicit "Fixes <hub owner/repo>#NNN" refs
 # are honoured. When the PR lives in the hub's own repo this is identical to
-# fetch_pr_closing_issues. Same return contract as fetch_pr_closing_issues;
-# an undeterminable hub slug is warned about and yields no refs rather than
-# guessing (never mutating a tracker on a guess).
+# fetch_pr_closing_issues. Same return contract as fetch_pr_closing_issues,
+# plus status 3 from exclude_pull_request_refs when the PR had closing refs
+# but every one resolved to a pull request (#2021); an undeterminable hub
+# slug is warned about and yields no refs rather than guessing (never
+# mutating a tracker on a guess).
 fetch_hub_tracker_closing_issues() {
   local pr_repo="${1:-}" pr_number="${2:-}" hub_slug status=0
   if [ "$#" -ne 2 ] || [ -z "$pr_repo" ] || [[ ! "$pr_number" =~ ^[0-9]+$ ]]; then
     echo "ERROR: fetch_hub_tracker_closing_issues requires <pr_repo> <pr_number>." >&2
     return 2
   fi
+  local refs
   pr_repo_is_hub_tracker_repo "$pr_repo" || status=$?
   case "$status" in
-    0) fetch_pr_closing_issues "$pr_repo" "$pr_number" ;;
+    0)
+      refs="$(fetch_pr_closing_issues "$pr_repo" "$pr_number")" || return $?
+      exclude_pull_request_refs "$pr_repo" "$pr_number" "$refs"
+      ;;
     1)
       hub_slug="$(hub_github_repo_slug)" || return 1
       echo "NOTE: PR #${pr_number} lives in product repository '${pr_repo}', not the workflow hub ('${hub_slug}'); bare closing-keyword refs (e.g. 'Fixes #NNN') name product-repo issues and are NOT applied to the hub tracker. Only 'Fixes ${hub_slug}#NNN' references are honoured." >&2
-      fetch_pr_closing_issues "$pr_repo" "$pr_number" "$hub_slug"
+      refs="$(fetch_pr_closing_issues "$pr_repo" "$pr_number" "$hub_slug")" || return $?
+      exclude_pull_request_refs "$hub_slug" "$pr_number" "$refs"
       ;;
     *)
       echo "WARNING: could not resolve the workflow hub GitHub repository; closing-keyword refs from PR #${pr_number} in '${pr_repo}' were NOT applied to the hub tracker." >&2
       return 0
       ;;
   esac
+}
+
+# exclude_pull_request_refs <tracker_repo> <pr_number> <refs_newline_list>
+# GitHub numbers issues and pull requests from one sequence, so a closing
+# keyword next to "#NNN" can name a pull request (#2021: a commit message in
+# PR #2017 described a test case as "plain-prose `Closes` #326", and #326 is
+# an old merged PR). A pull request is not an issue to move on the tracker or
+# close, so such refs are dropped here with a NOTE on stderr naming each one;
+# this runs before both the merge-budget projection (--inspect-targets) and
+# the live closeout, so neither plans nor performs tracker/close steps for a
+# PR. Echoes the remaining refs, each newline-terminated (possibly empty).
+# Returns 3 (with empty output) when <refs> was non-empty but every ref was a
+# pull request: "the PR had closing refs, none of them issues" must stay
+# distinct from "the PR had no closing refs", because the team-prefixed
+# branch fallback is authorized only by the latter — a PR whose closing refs
+# override an ambiguous slug-derived identifier (fix/http-500) keeps
+# overriding it when those refs turn out to be pull requests.
+# Fails closed: when the kind of any ref cannot be determined (API failure or
+# an unrecognised answer) it returns 1 without echoing anything, matching
+# fetch_pr_closing_issues' failure contract — an unknown ref is never
+# silently treated as an issue, and never silently dropped either.
+# Linear is unchanged: its tracker duties use native identifiers, not GitHub
+# issue numbers, so refs pass through untouched there.
+exclude_pull_request_refs() {
+  local tracker_repo="${1:-}" pr_number="${2:-}" refs="${3:-}" provider ref kind kept="" excluded=0
+  if [ "$#" -ne 3 ] || [ -z "$tracker_repo" ] || [[ ! "$pr_number" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: exclude_pull_request_refs requires <tracker_repo> <pr_number> <refs_newline_list>." >&2
+    return 2
+  fi
+  [ -n "$refs" ] || return 0
+  provider="$(workflow_normalize_issue_tracker_provider "$(workflow_config_provider issue_tracker "$HUB_REPO_ROOT/.ai-dev-workflow.yaml")")"
+  if [ "$provider" = linear ]; then
+    printf '%s\n' "$refs"
+    return 0
+  fi
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    if ! kind="$(gh api "repos/${tracker_repo}/issues/${ref}" --jq 'if .pull_request then "pull_request" else "issue" end' 2>/dev/null)"; then
+      echo "ERROR: could not determine whether closing-keyword reference #${ref} from PR #${pr_number} is an issue or a pull request in '${tracker_repo}'; refusing to treat it as an issue." >&2
+      return 1
+    fi
+    case "$kind" in
+      issue) kept="${kept}${ref}"$'\n' ;;
+      pull_request)
+        excluded=$((excluded + 1))
+        echo "NOTE: closing-keyword reference #${ref} in PR #${pr_number} resolves to a pull request in '${tracker_repo}', not an issue; skipping tracker update and close for it." >&2
+        ;;
+      *)
+        echo "ERROR: unexpected kind '${kind}' for closing-keyword reference #${ref} from PR #${pr_number} in '${tracker_repo}'; refusing to treat it as an issue." >&2
+        return 1
+        ;;
+    esac
+  done <<< "$refs"
+  if [ -z "$kept" ] && [ "$excluded" -gt 0 ]; then
+    return 3
+  fi
+  printf '%s' "$kept"
+}
+
+cleanup_close_issue() {
+  local issue="$1" comment="$2" status=0 binding closure_effect comment_effect
+  workflow_merge_budget_before issue_close "issue_close:$issue" --issue "$issue" --status Merged || return 1
+  binding="$(workflow_merge_budget_helper check --session "$WORKFLOW_MERGE_BUDGET_SESSION" --repo "$WORKFLOW_MERGE_BUDGET_REPO" --pr "$WORKFLOW_MERGE_BUDGET_PR" --step "issue_close:$issue" --phase issue_close --issue "$issue")" || return 1
+  printf '%s' "$binding" | jq -e --arg repo "$WORKFLOW_MERGE_BUDGET_REPO" --argjson pr "$WORKFLOW_MERGE_BUDGET_PR" --arg key "issue_close:$issue" --arg comment "$comment" '.prs[] | select(.repo==$repo and .pr==$pr) | .steps[$key].expectedComment == $comment' >/dev/null || return 1
+  closure_effect="$(printf '%s' "$binding" | jq -r --arg repo "$WORKFLOW_MERGE_BUDGET_REPO" --argjson pr "$WORKFLOW_MERGE_BUDGET_PR" --arg key "issue_close:$issue" '.prs[] | select(.repo==$repo and .pr==$pr) | .steps[$key].effects.closure')"
+  comment_effect="$(printf '%s' "$binding" | jq -r --arg repo "$WORKFLOW_MERGE_BUDGET_REPO" --argjson pr "$WORKFLOW_MERGE_BUDGET_PR" --arg key "issue_close:$issue" '.prs[] | select(.repo==$repo and .pr==$pr) | .steps[$key].effects.comment')"
+  if [ "$closure_effect" = pending ] && [ "$comment_effect" = pending ]; then
+    gh issue close "$issue" --comment "$comment" || status=$?
+  elif [ "$closure_effect" = pending ]; then
+    gh issue close "$issue" || status=$?
+  elif [ "$comment_effect" = pending ]; then
+    gh issue comment "$issue" --body "$comment" || status=$?
+  fi
+  workflow_merge_budget_after issue_close "issue_close:$issue" "$status" --issue "$issue" --status Merged >/dev/null || return 1
+  return "$status"
 }
 
 # close_issues_from_pr <pr_number> <issue_numbers_newline_list> [<pr_repo>]
@@ -973,8 +1177,8 @@ fetch_hub_tracker_closing_issues() {
 # must treat that as fatal (`close_issues_from_pr ... || exit 1`), matching
 # the aggregate fatal-on-view-failure behavior this replaces at both call
 # sites. This is distinct from a `gh issue close` failure, which remains a
-# warning-only, non-fatal condition (cleanup continues for the remaining
-# issues in the list either way). The issue-numbers list may be empty (a
+# legacy warning-only condition; an admitted session records Interrupted and
+# stops dispatching further mutations until explicit verified recovery. The issue-numbers list may be empty (a
 # no-op loop), but <pr_number> must be a non-empty numeric PR number so an
 # invalid caller cannot produce a close comment like "Closed by PR #.".
 # When the optional <pr_repo> is a different repository than the hub tracker's
@@ -999,13 +1203,15 @@ close_issues_from_pr() {
       continue
     fi
     update_tracker_status_best_effort "$issue_num" "Merged"
+    workflow_merge_budget_helper check --session "$WORKFLOW_MERGE_BUDGET_SESSION" --repo "$WORKFLOW_MERGE_BUDGET_REPO" --pr "$WORKFLOW_MERGE_BUDGET_PR" >/dev/null || return 2
     if [ "$issue_state" = "OPEN" ]; then
       echo "Closing issue #${issue_num}..."
-      if gh issue close "$issue_num" --comment "Closed by ${close_pr_label}."; then
+      if cleanup_close_issue "$issue_num" "Closed by ${close_pr_label}."; then
         echo "Reasserting issue #${issue_num} tracker status as Merged after close..."
         update_tracker_status_best_effort "$issue_num" "Merged" "" "allow-backward"
       else
-        echo "Warning: could not close issue #${issue_num}; continuing cleanup." >&2
+        echo "Warning: could not close issue #${issue_num}; session interrupted." >&2
+        return 2
       fi
     else
       echo "Issue #${issue_num} is already ${issue_state}, skipping close."
@@ -1042,8 +1248,7 @@ warn_unprocessed_title_refs() {
   [ -n "$refs" ] || return 0
   while IFS= read -r ref; do
     [ -z "$ref" ] && continue
-    if ! printf '%s
-' "$processed" | grep -qx "$ref"; then
+    if ! grep -qx "$ref" <<< "$processed"; then
       unprocessed="${unprocessed} #${ref}"
     fi
   done <<< "$refs"
@@ -1069,12 +1274,12 @@ ISSUE_IDENTIFIER=""
 ISSUE_ID_TYPE=""
 BRANCH_TYPE=""
 
-if [[ "$TO_DELETE" =~ ^(fix|feature|hotfix|refactor)/([0-9]+)($|-) ]]; then
+if [[ "$TO_DELETE" =~ ^(fix|feature|feat|hotfix|refactor)/([0-9]+)($|-) ]]; then
   ISSUE_NUMBER="${BASH_REMATCH[2]}"
   ISSUE_IDENTIFIER="$ISSUE_NUMBER"
   ISSUE_ID_TYPE="numeric"
   BRANCH_TYPE="implementation"
-elif [[ "$TO_DELETE" =~ ^(fix|feature|hotfix|refactor)/([a-zA-Z]{2,6}-([0-9]+))($|-) ]]; then
+elif [[ "$TO_DELETE" =~ ^(fix|feature|feat|hotfix|refactor)/([a-zA-Z]{2,6}-([0-9]+))($|-) ]]; then
   ISSUE_IDENTIFIER="${BASH_REMATCH[2]}"
   ISSUE_NUMBER="${BASH_REMATCH[3]}"
   ISSUE_ID_TYPE="team-prefixed"
@@ -1101,8 +1306,73 @@ elif [[ "$TO_DELETE" =~ ^(implementation-plan)/([a-zA-Z]{2,6}-([0-9]+))($|-) ]];
   BRANCH_TYPE="plan"
 fi
 
-if [ -n "$ISSUE_IDENTIFIER" ]; then
-  cd "$HUB_REPO_ROOT"
+# The same closing-keyword parser and branch precedence used below supplies
+# the budget projection. This path never fetches/checks out/deletes or writes.
+if [ "$inspect_targets" -eq 1 ]; then
+  inspection_repo="$TARGET_GITHUB_REPO"
+  [ -n "$inspection_repo" ] || inspection_repo="$(repo_slug)"
+  inspection_owner="$(hub_github_repo_slug)" || exit 1
+  inspection_cross="$(gh pr view "$merged_pr_number" --repo "$inspection_repo" --json isCrossRepository --jq ' .isCrossRepository')" || exit 1
+  case "$inspection_cross" in true|false) ;; *) echo "Unknown PR branch ownership" >&2; exit 1 ;; esac
+  inspection_provider="$(workflow_normalize_issue_tracker_provider "$(workflow_config_provider issue_tracker "$HUB_REPO_ROOT/.ai-dev-workflow.yaml")")"
+  case "$inspection_provider" in '') inspection_provider=none ;; github_projects|github_issues|linear|none) ;; *) echo "Unknown tracker provider" >&2; exit 1 ;; esac
+  inspection_status="Merged"
+  inspection_refs=""
+  case "$BRANCH_TYPE" in
+    spec) inspection_status="Spec Ready"; inspection_refs="$ISSUE_NUMBER" ;;
+    plan) inspection_status="Plan Ready"; inspection_refs="$ISSUE_NUMBER" ;;
+    *)
+      if [ "$branch_owner_kind" = implementation ]; then
+      inspection_refs_status=0
+      inspection_refs="$(fetch_hub_tracker_closing_issues "$inspection_repo" "$merged_pr_number")" || inspection_refs_status=$?
+      case "$inspection_refs_status" in 0|3) ;; *) exit 1 ;; esac
+      # Status 3: the PR's closing refs were all pull requests. They still
+      # override an ambiguous team-prefixed branch identifier (#2021), exactly
+      # as the live path below does.
+      if [ -n "$ISSUE_NUMBER" ] && { [ "$ISSUE_ID_TYPE" = numeric ] || { [ -z "$inspection_refs" ] && [ "$inspection_refs_status" -ne 3 ]; }; }; then
+        inspection_refs="$(printf '%s\n%s\n' "$ISSUE_NUMBER" "$inspection_refs" | sed '/^$/d' | sort -un)"
+      fi
+      fi ;;
+  esac
+  if [ "$inspection_provider" = linear ] && [ -n "$inspection_refs" ]; then
+    # Existing Linear ownership needs a native identifier; a numeric GitHub
+    # reference cannot authorize an unrelated Linear mutation.
+    [ "$ISSUE_ID_TYPE" = team-prefixed ] || { echo "Unknown native Linear issue ownership" >&2; exit 1; }
+    inspection_refs="$ISSUE_IDENTIFIER"
+  fi
+  inspection_worktrees="$(git -C "$CLEANUP_REPO_ROOT" worktree list --porcelain | awk -v branch="branch refs/heads/$TO_DELETE" '
+    /^worktree / { path=substr($0,10) }
+    $0==branch { print path }
+  ' | jq -Rsc --arg callers "$CALLER_WORKTREES" 'split("\n") | map(select(length>0) | . as $root | {root:$root,caller:($callers|split("\n")|index($root)!=null)})')"
+  inspection_participants="$(git -C "$CLEANUP_REPO_ROOT" worktree list --porcelain | awk -v base="branch refs/heads/$DEVELOP_BRANCH" -v branch="branch refs/heads/$TO_DELETE" '
+    /^worktree / { path=substr($0,10) }
+    $0==base || $0==branch { print path }
+  ' | jq -Rsc 'split("\n") | map(select(length>0))')"
+  inspection_close_comment="Closed by $(pr_close_label "$inspection_repo" "$merged_pr_number")."
+  printf '%s\n' "$inspection_refs" | jq -Rsc --argjson cross "$inspection_cross" --argjson worktrees "$inspection_worktrees" --arg remote "$branch_owner_kind" --argjson participants "$inspection_participants" --arg comment "$inspection_close_comment" --arg provider "$inspection_provider" --arg repo "$inspection_owner" --arg status "$inspection_status"     '{worktrees:$worktrees,remoteCleanup:($remote=="implementation" and ($cross|not)),participants:$participants,issues:(split("\n") | map(select(length>0) | {id:.,provider:$provider,repo:$repo,status:$status,statusPolicy:(if $provider=="github_projects" then "at_least" else "exact" end),close:($status=="Merged" and $provider!="linear"),tracker:($provider=="github_projects" or $provider=="linear"),closeComment:$comment}))}'
+  exit 0
+fi
+
+cleanup_tracker_provider="$(workflow_normalize_issue_tracker_provider "$(workflow_config_provider issue_tracker "$HUB_REPO_ROOT/.ai-dev-workflow.yaml")")"
+if [ "$cleanup_tracker_provider" = linear ]; then
+  workflow_command_with_safe_stderr cd "$HUB_REPO_ROOT"
+  # Native Linear duties belong to the frozen owning tracker, not a same-number
+  # GitHub issue. The existing bridge emits work while the journal stays pending.
+  while IFS=$'\t' read -r cleanup_linear_step cleanup_linear_issue cleanup_linear_status; do
+    [ -n "$cleanup_linear_step" ] || continue
+    cleanup_linear_binding="$(workflow_merge_budget_helper check --session "$merge_session" --repo "$cleanup_budget_repo" \
+      --pr "$merged_pr_number" --phase tracker --step "$cleanup_linear_step" --issue "$cleanup_linear_issue")" || exit 2
+    [ "$(printf '%s' "$cleanup_linear_binding" | jq -r '.stepStatus')" != completed ] || continue
+    update_tracker_status_best_effort "$cleanup_linear_issue" "$cleanup_linear_status"
+    cleanup_linear_binding="$(workflow_merge_budget_helper check --session "$merge_session" --repo "$cleanup_budget_repo" \
+      --pr "$merged_pr_number" --phase tracker --step "$cleanup_linear_step" --issue "$cleanup_linear_issue")" || exit 2
+    [ "$(printf '%s' "$cleanup_linear_binding" | jq -r '.stepStatus')" = completed ] || {
+      echo "Linear reconciliation pending; apply the emitted native action through the owning bridge, then record fresh proof and resume." >&2
+      exit 2
+    }
+  done < <(printf '%s' "$cleanup_binding" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '.prs[] | select(.repo==$repo and .pr==$pr) | . as $target | .steps | to_entries[] | select(.value.phase=="tracker") | .value.issue as $issue | [.key,$issue,($target.issues[] | select(.id==$issue and .provider=="linear") | .status)] | @tsv')
+elif [ -n "$ISSUE_IDENTIFIER" ]; then
+  workflow_command_with_safe_stderr cd "$HUB_REPO_ROOT"
   # For team-prefixed identifiers, log the extraction result.
   # All `gh issue` and `update_tracker_status_best_effort` calls use ISSUE_NUMBER
   # (the numeric part) because:
@@ -1126,6 +1396,7 @@ if [ -n "$ISSUE_IDENTIFIER" ]; then
     # PR body has no closing reference at all (e.g. no PR could be resolved,
     # or the PR genuinely does not close an issue).
     PR_OVERRIDE_ISSUES=""
+    PR_OVERRIDE_STATUS=0
     PR_FOR_OVERRIDE=""
     if [ "$ISSUE_ID_TYPE" = "team-prefixed" ]; then
       pr_override_repo="$TARGET_GITHUB_REPO"
@@ -1144,10 +1415,14 @@ if [ -n "$ISSUE_IDENTIFIER" ]; then
         }
       fi
       if [ -n "$PR_FOR_OVERRIDE" ]; then
-        PR_OVERRIDE_ISSUES="$(fetch_hub_tracker_closing_issues "$pr_override_repo" "$PR_FOR_OVERRIDE")" || {
-          echo "ERROR: could not fetch PR #${PR_FOR_OVERRIDE} body from '$pr_override_repo' (gh command failed)." >&2
-          exit 1
-        }
+        PR_OVERRIDE_ISSUES="$(fetch_hub_tracker_closing_issues "$pr_override_repo" "$PR_FOR_OVERRIDE")" || PR_OVERRIDE_STATUS=$?
+        case "$PR_OVERRIDE_STATUS" in
+          0|3) ;;
+          *)
+            echo "ERROR: could not fetch PR #${PR_FOR_OVERRIDE} body from '$pr_override_repo' (gh command failed)." >&2
+            exit 1
+            ;;
+        esac
       fi
     fi
 
@@ -1155,6 +1430,11 @@ if [ -n "$ISSUE_IDENTIFIER" ]; then
       echo "Team-prefixed identifier '$ISSUE_IDENTIFIER' in branch '$TO_DELETE' is ambiguous; using closing keyword refs from PR #${PR_FOR_OVERRIDE} instead: $(printf '%s' "$PR_OVERRIDE_ISSUES" | tr '\n' ' ')"
       close_issues_from_pr "$PR_FOR_OVERRIDE" "$PR_OVERRIDE_ISSUES" "$pr_override_repo" || exit 1
       warn_unprocessed_title_refs "$pr_override_repo" "$PR_FOR_OVERRIDE" "$PR_OVERRIDE_ISSUES"
+    elif [ "$PR_OVERRIDE_STATUS" -eq 3 ]; then
+      # #2021: the PR's closing refs override the ambiguous slug-derived
+      # identifier even when they all turn out to be pull requests; falling
+      # back to '$ISSUE_IDENTIFIER' would update or close an unrelated item.
+      echo "Team-prefixed identifier '$ISSUE_IDENTIFIER' in branch '$TO_DELETE' is ambiguous and PR #${PR_FOR_OVERRIDE}'s closing keyword refs all resolve to pull requests; no issue to close or move on the tracker."
     else
       # Update the tracker status BEFORE closing the issue so that
       # gh project item-list can still find the item (it only returns items
@@ -1192,11 +1472,12 @@ if [ -n "$ISSUE_IDENTIFIER" ]; then
         fi
         if [ -n "$MERGED_PR" ]; then
           echo "Closing issue #$ISSUE_NUMBER..."
-          if gh issue close "$ISSUE_NUMBER" --comment "$CLOSE_COMMENT"; then
+          if cleanup_close_issue "$ISSUE_NUMBER" "$CLOSE_COMMENT"; then
             echo "Reasserting issue #$ISSUE_NUMBER tracker status as Merged after close..."
             update_tracker_status_best_effort "$ISSUE_NUMBER" "Merged" "" "allow-backward"
           else
-            echo "Warning: could not close issue #$ISSUE_NUMBER; continuing cleanup." >&2
+            echo "Warning: could not close issue #$ISSUE_NUMBER; session interrupted." >&2
+            exit 2
           fi
         else
           echo "No merged PR found for branch '$TO_DELETE'; leaving issue #$ISSUE_NUMBER open."
@@ -1208,10 +1489,15 @@ if [ -n "$ISSUE_IDENTIFIER" ]; then
       # every closing reference from the PR title, body, and commit messages
       # that is not the branch-derived issue, and warn about bare title refs.
       if [ -n "${MERGED_PR:-}" ]; then
-        if ! EXTRA_CLOSES="$(fetch_hub_tracker_closing_issues "$merged_pr_repo" "$MERGED_PR")"; then
-          echo "ERROR: could not fetch PR #${MERGED_PR} closing refs from '$merged_pr_repo' (gh command failed)." >&2
-          exit 1
-        fi
+        extra_closes_status=0
+        EXTRA_CLOSES="$(fetch_hub_tracker_closing_issues "$merged_pr_repo" "$MERGED_PR")" || extra_closes_status=$?
+        case "$extra_closes_status" in
+          0|3) ;;
+          *)
+            echo "ERROR: could not fetch PR #${MERGED_PR} closing refs from '$merged_pr_repo' (gh command failed)." >&2
+            exit 1
+            ;;
+        esac
         EXTRA_CLOSES="$(printf '%s\n' "$EXTRA_CLOSES" | grep -vx "$ISSUE_NUMBER" || true)"
         if [ -n "$EXTRA_CLOSES" ]; then
           echo "PR #${MERGED_PR} also closes: $(printf '%s' "$EXTRA_CLOSES" | tr '\n' ' ')"
@@ -1254,13 +1540,18 @@ else
         fi
       fi
       if [ -n "$CLOSING_PR" ]; then
-        if ! CLOSES_ISSUES="$(fetch_hub_tracker_closing_issues "$pr_closes_repo" "$CLOSING_PR")"; then
-          echo "ERROR: could not fetch PR #${CLOSING_PR} body from '$pr_closes_repo' (gh command failed)." >&2
-          exit 1
-        fi
+        closes_issues_status=0
+        CLOSES_ISSUES="$(fetch_hub_tracker_closing_issues "$pr_closes_repo" "$CLOSING_PR")" || closes_issues_status=$?
+        case "$closes_issues_status" in
+          0|3) ;;
+          *)
+            echo "ERROR: could not fetch PR #${CLOSING_PR} body from '$pr_closes_repo' (gh command failed)." >&2
+            exit 1
+            ;;
+        esac
         if [ -n "$CLOSES_ISSUES" ]; then
           echo "Found closing keyword refs in PR #${CLOSING_PR}: issues $(printf '%s' "$CLOSES_ISSUES" | tr '\n' ' ')"
-          cd "$HUB_REPO_ROOT"
+          workflow_command_with_safe_stderr cd "$HUB_REPO_ROOT"
           close_issues_from_pr "$CLOSING_PR" "$CLOSES_ISSUES" "$pr_closes_repo" || exit 1
           warn_unprocessed_title_refs "$pr_closes_repo" "$CLOSING_PR" "$CLOSES_ISSUES"
         else
@@ -1276,6 +1567,33 @@ else
 fi
 
 echo ""
+# Already satisfied duties use their own durable intent and independent proof.
+# This never masks an uncertain adapter mutation or supplies caller success.
+cleanup_pending="$(workflow_merge_budget_helper report --session "$merge_session" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" '
+  .prs[] | select(.repo==$repo and .pr==$pr) | .steps | to_entries[]
+  | select(.value.status=="pending" and (.value.phase=="tracker" or .value.phase=="issue_close"))
+  | [.key,.value.phase,.value.issue] | @tsv')"
+while IFS=$'\t' read -r cleanup_step cleanup_phase cleanup_issue; do
+  [ -n "$cleanup_step" ] || continue
+  cleanup_expected="$(workflow_merge_budget_helper report --session "$merge_session" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" --arg issue "$cleanup_issue" '.prs[] | select(.repo==$repo and .pr==$pr) | .issues[] | select((.id|tostring)==$issue) | .status')"
+  if [ "$cleanup_phase" = issue_close ]; then
+    cleanup_comment="$(workflow_merge_budget_helper report --session "$merge_session" | jq -r --arg repo "$cleanup_budget_repo" --argjson pr "$merged_pr_number" --arg step "$cleanup_step" '.prs[] | select(.repo==$repo and .pr==$pr) | .steps[$step].expectedComment')"
+    cleanup_close_issue "$cleanup_issue" "$cleanup_comment" || exit 2
+    continue
+  fi
+  workflow_merge_budget_before "$cleanup_phase" "$cleanup_step" --issue "$cleanup_issue" --status "$cleanup_expected" || exit 2
+  workflow_merge_budget_after "$cleanup_phase" "$cleanup_step" 0 --issue "$cleanup_issue" --status "$cleanup_expected" --no-op >/dev/null || exit 2
+done <<< "$cleanup_pending"
+
+if [ "$cleanup_skip_local" -eq 1 ]; then
+  echo "Done. Owned follow-up verified; branch resources retained by policy."
+  exit 0
+fi
+if [ "$cleanup_skip_local" -eq 2 ]; then
+  echo "Done. Owned follow-up verified; previous local cleanup outcome independently verified."
+  exit 0
+fi
+
 FINAL_REF_AFTER_CLEANUP="$DEVELOP_BRANCH"
 if [ "$BASE_CHECKED_OUT" -eq 1 ] && [ -n "$ORIGINAL_REF" ]; then
   if [ "$ORIGINAL_REF_KIND" = "branch" ] && [ "$ORIGINAL_REF" != "$TO_DELETE" ] \
@@ -1291,6 +1609,10 @@ elif [ "$CALLER_ON_MERGED_BRANCH" -eq 1 ] && [ "$SKIP_LOCAL_DELETE" -eq 0 ]; the
   echo "Done. $DEVELOP_BRANCH is updated; the calling worktree $CLEANUP_REPO_ROOT is detached at it; local branch '$TO_DELETE' has been removed locally."
 elif [ "$CALLER_ON_MERGED_BRANCH" -eq 1 ]; then
   echo "Done. $DEVELOP_BRANCH is updated; local branch '$TO_DELETE' was KEPT and the calling worktree $CLEANUP_REPO_ROOT stays on it because it could not be detached (see LOCAL_DELETE_REASON)."
+elif [ "$CALLER_DIRTY_OTHER_BRANCH" -eq 1 ] && [ "$SKIP_LOCAL_DELETE" -eq 0 ]; then
+  echo "Done. $DEVELOP_BRANCH is updated without a checkout; $CLEANUP_REPO_ROOT stayed on '$ORIGINAL_REF' with its uncommitted changes; local branch '$TO_DELETE' has been removed locally."
+elif [ "$CALLER_DIRTY_OTHER_BRANCH" -eq 1 ]; then
+  echo "Done. $DEVELOP_BRANCH is updated without a checkout; $CLEANUP_REPO_ROOT stayed on '$ORIGINAL_REF' with its uncommitted changes; local branch '$TO_DELETE' was KEPT because its calling worktree could not be detached (see LOCAL_DELETE_REASON)."
 elif [ "$SKIP_LOCAL_DELETE" -eq 1 ]; then
   echo "Done. $DEVELOP_BRANCH is updated; exit cleanup will restore '$FINAL_REF_AFTER_CLEANUP'; local branch '$TO_DELETE' was KEPT because its calling worktree could not be detached (see LOCAL_DELETE_REASON)."
 else

@@ -4,6 +4,12 @@ description: "Execute an explicit bounded batch: two or more items through Proto
 
 # Cursor Command: Run Items
 
+## Merge-session admission and recovery
+
+After ordinary review/CI/readiness and before any merge-operation audit, hold, bypass, merge or follow-up mutation, follow [Protocol 94 section 3.6](../../docs/workflow/development-workflow/protocols/94-batch-merge-protocol.md#36-merge-session-admission-and-recovery). Freeze the entire selected ordered set in one authoritative owner-bound session; an unaffordable set admits no prefix. Supply the same `--merge-session` to mutating merge/cleanup helpers, and `--operation merge` to operation-owned audit calls. Direct authorized `gh pr merge` commands run through `workflow-merge-budget.py run-step` with their existing argv unchanged. Read-only risk classification remains separate; delegated merge requires the durable session plus all existing gates.
+
+Deferred reports quota/reset, recorded PR states and pending follow-up without operation-owned remote writes; fresh selected PRs stay unmerged, while recovery deferral retains historical merged/uncertain facts. Waiting records a verified queue/auto-merge submission, stops subsequent selected merges and leaves merge-dependent follow-up pending. Interrupted retains completed/uncertain/pending work locally even if every API fails; stop further selected merges and use explicit verified recovery without duplicate submission or uncertain mutation replay. Completed requires all owned planned follow-up independently verified, including tracker and audit. Budget admission grants no risk, checkpoint, admin or deletion authority. Report the session recovery command together with the existing Ground-Truth Completion Verification before claiming a workflow terminal outcome.
+
 `/run-items` is the **bounded multi-item batch execute** command. It takes two or
 more explicit item targets, validates the list with the read-only router, runs
 the shared bounded prelude, and then executes through Protocol 90 in
@@ -127,6 +133,18 @@ Routing specification: `docs/workflow/development-workflow/protocols/96-run-work
 
 ---
 
+## My Machines / Remote Control hub preflight
+
+For an operator-identified My Machines / Remote Control `workflow_hub` run,
+before the first workflow write, request the operator's current-run preflight
+result and verify it from the worker with the selected hub, run UUID, run-start
+and hub-selection timestamps. Follow the command and evidence procedure in
+`docs/workflow/development-workflow/integrations/cursor-my-machines.md`.
+A missing, failed, stale, malformed, mismatched, or unverifiable result stops
+before mutation; ask the operator to correct the named check and rerun it.
+Read-only checkpoints and non-worker runs retain existing behavior. This gate
+is separate from the dispatch-profile declaration and all other workflow gates.
+
 ## Cursor dispatch profile
 
 In a Cursor environment only, declare the dispatch profile in force before any
@@ -141,3 +159,5 @@ invalid-declaration boundaries are defined once, normatively, in
 `docs/workflow/development-workflow/integrations/cursor-dispatch-profiles.md`.
 Follow that document; this surface deliberately does not restate it.
 
+
+**Stage-role access denial**: Apply Protocol 91’s stage-role denial report and receiver contract; a reached role’s tool/path denial stops the affected item, with no inline stage-work fallback.

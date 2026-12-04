@@ -1,5 +1,11 @@
 # Protocol: Automated Reviewer Loop (Standalone)
 
+## Merge-session admission and recovery
+
+After ordinary review/CI/readiness and before any merge-operation audit, hold, bypass, merge or follow-up mutation, follow [Protocol 94 section 3.6](94-batch-merge-protocol.md#36-merge-session-admission-and-recovery). Freeze the entire selected ordered set in one authoritative owner-bound session; an unaffordable set admits no prefix. Supply the same `--merge-session` to mutating merge/cleanup helpers, and `--operation merge` to operation-owned audit calls. Direct authorized `gh pr merge` commands run through `workflow-merge-budget.py run-step` with their existing argv unchanged. Read-only risk classification remains separate; delegated merge requires the durable session plus all existing gates.
+
+Deferred reports quota/reset, recorded PR states and pending follow-up without operation-owned remote writes; fresh selected PRs stay unmerged, while recovery deferral retains historical merged/uncertain facts. Waiting records a verified queue/auto-merge submission, stops subsequent selected merges and leaves merge-dependent follow-up pending. Interrupted retains completed/uncertain/pending work locally even if every API fails; stop further selected merges and use explicit verified recovery without duplicate submission or uncertain mutation replay. Completed requires all owned planned follow-up independently verified, including tracker and audit. Budget admission grants no risk, checkpoint, admin or deletion authority. Report the session recovery command together with the existing Ground-Truth Completion Verification before claiming a workflow terminal outcome.
+
 **Agent role**: Runner of the automated reviewer loop
 **Purpose**: Run the automated reviewer loop and CI loop for one or more PRs until each PR is clean and ready for human review, or escalate to human
 
@@ -13,7 +19,7 @@ This protocol is **standalone**: it can be invoked for any open PR (or set of PR
 - You want to advance one or more open PRs through automated review and CI without running full workflow discovery
 - After pushing fixes to a PR, to re-run the loop until clean or escalate
 
-> **Release PR exemption**: The automated reviewer loop applies only to develop-targeting PRs (feature, fix, refactor, hotfix backport). PRs whose head branch matches `release/*` or `hotfix/*` are **exempt** — `pr-review-loop.sh` automatically exits with `RESULT=skipped` and `REASON=release_pr` for these PRs. All changes in a release PR were already reviewed when their individual feature/fix PRs merged into `develop`. For release PR readiness, follow [`05-prepare-release-protocol.md`](05-prepare-release-protocol.md) Step 7 instead.
+> **Release PR exemption**: Only `release/*` heads are exempt: `pr-review-loop.sh` exits with `RESULT=skipped` and `REASON=release_pr` because their constituent changes were already reviewed on implementation PRs. `hotfix/*` carries new code from `main` and runs configured draft and ready reviewers like `fix/*`. `backport/hotfix/*` may retain its abbreviated loop for already-reviewed code. For release readiness, follow [`05-prepare-release-protocol.md`](05-prepare-release-protocol.md) Step 7.
 
 > **Run in the foreground — do not background-and-yield**: This protocol reuses Step 7 and Step 8 of [`91-orchestrate-work-protocol.md`](91-orchestrate-work-protocol.md) as-is, including the mandatory foreground-execution rule defined in those steps ("run in the foreground, never background-and-yield"). See that document for the full rule and rationale; it applies here exactly as written there.
 
@@ -67,13 +73,14 @@ If the file is absent or the key is not present, CodeRabbit defaults to
 When a draft-restricting reviewer is listed in `review.on_ready.github`, the
 ready transition happens after the draft gate:
 
-<!-- workflow-shell-contract: bash-zsh -->
-```bash
-./scripts/development-workflow/pr-review-loop.sh <number> --branch <branch_name> --draft-github-only
-./scripts/development-workflow/pr-review-loop.sh <number> --branch <branch_name>
-```
+After Step 7a APPROVED, run the executable **ready-transition preflight** in
+[Protocol 91](91-orchestrate-work-protocol.md#draft-github-gate-before-ready-phase-reviewers).
+It verifies fresh draft-gate output before invoking the full loop. The existing
+`release/*` intentional skip remains allowed only with matching
+PR/branch skip evidence and an unchanged head.
 
-The second command marks the PR ready immediately before the first ready-phase
+The preflight invokes the full loop only after verifying the draft verdict.
+That full loop marks the PR ready immediately before the first ready-phase
 reviewer. This prevents silent reviewer skip while preserving draft-phase
 coverage — CodeRabbit configured with `auto_review.drafts: false` produces no
 comment when it bypasses a draft PR, making the omission invisible to the agent.
@@ -92,8 +99,9 @@ alignment, completion verification, or readiness gates.
 
 Generic skip-like text, comments, incomplete check runs, and prior-head
 evidence are not authoritative. If the exact terminal reason is absent, keep
-following the existing pending, unavailable, finding, or timeout path rather
-than manually posting a clean summary.
+following the existing pending, unavailable, finding, or No verdict yet path
+(see "Reviewer wait budgets and outcome classes" below) rather than manually
+posting a clean summary.
 
 #### CodeRabbit CLI unavailable or rate-limited reviews
 
@@ -103,7 +111,11 @@ When `coderabbit-cli` is configured in `review.on_draft.github` or
 platform may return `RESULT=skipped` for missing CLI installation, missing auth,
 invalid or ambiguous output, timeout, or warning-policy rate limits. This is
 permissive for aggregate sequencing but is not evidence that a fresh CodeRabbit
-CLI review found no issues.
+CLI review found no issues. A `timeout` skip (the CLI was still running when
+its wait budget ended) is the kept No verdict yet skip and does not apply
+`reviewer-failed`; the `no_output`, `invalid_json`, `ambiguous_output`,
+`cli_failed`, `unavailable`, and `unauthorized` skips carry failure evidence
+and apply `reviewer-failed` while staying non-blocking (#1789).
 
 Strict CLI rate-limit policy returns `RESULT=escalate` with
 `REASON=rate_limited`. Treat that like any other platform escalation.
@@ -195,6 +207,14 @@ decision-gate matrix rows in
 | `escalate` | `codex_finding_thread_correlation_missing` | A current terminal finding has no stable review-thread identifier (a root-comment finding, or a review's own body finding) or no identifiable matching conversation |
 | `escalate` | `evidence_unavailable_codex_thread_state` | The bounded thread/correlation evidence query failed or was left indeterminate after retry |
 
+Both `waiting_on_reviewer` reasons are in the No verdict yet class (#1789):
+they never apply `reviewer-failed`, they print `NO_VERDICT_REWAIT` and the
+waiting keys, and they get the one automatic re-wait per revision, during
+which the loop runs the Codex companion with `--max-retriggers 0` so no
+duplicate trigger is posted. On the cleared-findings path the companion posts
+a fresh trigger only when the cleared review answered the newest current-head
+trigger; a strictly newer, still-unanswered trigger is polled instead.
+
 The four `escalate` reason codes are terminal for the current run and are
 never converted into `needs_fixes`, `waiting_on_reviewer`, or clean
 readiness by the loop or its callers. `reviewer_loop_cap_exceeded` treats an
@@ -263,8 +283,19 @@ Conditions are evaluated in order and stop at the first unmet one:
    platform list and its `platform_reviewed_heads` entry classifies as
    `current` against `loop_head_sha`. Exact-match allow-list: both derived
    values must be the literal `1`. Missing, unexpected, or stale values defer
-   (`local_reviewer_not_configured`, `local_evidence_missing`, or
-   `local_evidence_stale`). When the latest local attempt on the current head
+   (`local_evidence_missing` or `local_evidence_stale`). When
+   `local-ai-reviewer` is in **neither** `review.on_draft.github` nor
+   `review.on_ready.github` (`EXPENSIVE_GATE_REASON=local_reviewer_not_configured`),
+   no retry can ever satisfy this condition, so the gate does not defer: it
+   returns `EXPENSIVE_GATE_RESULT=config_error` with
+   `EXPENSIVE_GATE_ESCALATION=expensive_gate_local_reviewer_not_configured`,
+   and the loop ends at once with `RESULT=escalate` /
+   `REASON=expensive_gate_local_reviewer_not_configured` (#1817). The outcome
+   is a repository configuration error, not a PR defect; it spends no
+   deferral budget. Fix it by adding `local-ai-reviewer` to the effective
+   config, by removing the expensive platform, or with
+   `PR_REVIEW_LOOP_FORCE_EXPENSIVE_REVIEWERS=1` for a justified one-off run.
+   When the latest local attempt on the current head
    ended in a non-verdict infrastructure outcome (`timeout`, missing model
    access, missing credentials, or malformed output with no parseable verdict),
    the gate defers with `local_infrastructure_failure` (or
@@ -306,7 +337,14 @@ Conditions are evaluated in order and stop at the first unmet one:
    **non-empty** and every member is `SUCCESS`, `SKIPPED`, or `NEUTRAL`. An
    empty set defers with `baseline_checks_unobserved` (vacuous-green is not
    green). Reviewer-owned check names from
-   `configured_reviewer_check_names_json` are excluded.
+   `configured_reviewer_check_names_json` are excluded, and so is the commit status
+   (`StatusContext`) whose context is exactly `Reviewer-loop completion guard (#<pr>)`
+   (#1879), plus the CheckRun named `policy` whose `workflowName` is exactly
+   `PR policy` (#1884); a check that merely starts with those words is still evaluated. That
+   guard reports this loop's own last summary and turns green only after a
+   clean summary, which needs this gate to pass first, so counting it would
+   deadlock the gate after any non-clean run.
+   `pr-ci-loop.sh` still counts both for final CI readiness.
 
 Fail-closed on unreadable inputs (`evidence_unavailable_head`,
 `evidence_unavailable_review_threads`, `evidence_unavailable_checks`).
@@ -327,12 +365,19 @@ occurrence counter (`PR_REVIEW_LOOP_MAX_EXPENSIVE_DEFERRALS`, default `3`) —
 the existing cycle caps cannot bound them because they unique-bucket
 `needs_fixes` by head+result. At the cap the loop escalates with
 `RESULT=escalate`. `EXPENSIVE_GATE_ESCALATION` is emitted **only** on a
-`deferral_cap` result and is one of:
+`deferral_cap` or `config_error` result, and the loop uses it as the
+escalation `REASON`. It is one of:
 
 - `expensive_gate_deferral_cap` — budget exhausted for this head
 - `expensive_gate_deferral_budget_unreadable` — ledger marker present but
   unreadable (`EXPENSIVE_GATE_DEFERRALS=-1`); an *absent* ledger is `0` and
   defers normally
+- `expensive_gate_local_reviewer_not_configured` — `config_error`:
+  `local-ai-reviewer` is not configured, so condition 1 can never be met. The
+  loop escalates on the first evaluation, before any deferral and in both the
+  per-platform gate and the ready-phase preflight (so the PR is not marked
+  ready). The ledger records `expensive_gate.result: config_error`, which the
+  head-scoped deferral count does not include.
 
 `PR_REVIEW_LOOP_FORCE_EXPENSIVE_REVIEWERS=1` bypasses the gate for manual
 escalation: the gate still evaluates and emits `EXPENSIVE_GATE_RESULT=forced`
@@ -372,9 +417,12 @@ local reviewer still owes a pass when evidence is stale.
 | `prior_findings` | Verdict is not clean |
 | `no_evidence` | Configured local reviewer has not reported on this head |
 | `no_local_reviewer` | Repository has no local reviewer configured; gate proceeds |
-| `failed_for_head` | A prior pass failed on this head; refusing without dispatch |
+| `failed_for_head` | A prior pass failed on this head and neither the head nor the review inputs changed; refusing without dispatch |
+| `review_inputs_changed` | Every `needs_fixes` failure on this head reviewed different PR body/comment evidence than the current one; the head is re-reviewed |
+| `infrastructure_retry` | One run on this head failed for an infrastructure reason (timeout, crash, unavailable pass); the one bounded retry runs |
 | `head_moved_during_pass` | Live PR head does not match `loop_head_sha` on a proceed path. This includes a clean second pass whose head then moved, and also `not_required` / `no_local_reviewer` paths that never dispatched a pass because the live-head re-read failed the equality test. The cycle still uses aggregate `REASON=head_moved_during_run`. |
 | `local_pass_unavailable` | Pass skipped, escalated, unparseable, or clean without current-head `REVIEWED_HEAD` evidence |
+| `human_override` | A valid human override for `loop_head_sha` stands in for the pass (see below); the reviewer is not run |
 
 After a pass returns `RESULT=clean`, the guard verifies the pass output's
 `REVIEWED_HEAD` classifies as current on `loop_head_sha` (via
@@ -392,9 +440,280 @@ When a pass fails on an unchanged head, the ledger entry records
 `local_second_pass_failed_head`. The summary comment includes
 `**Second local pass:** second local pass: <reason> → <result>` when a pass ran.
 
-The pass does not increment `CYCLE_COUNT` or `TOTAL_CYCLE_COUNT`. A failed pass
-on an unchanged head refuses with `RESULT=escalate`, `REASON=failed_for_head` on
-the next cycle (cross-invocation), without relying on cycle caps.
+An ordinary pass retains the existing cycle accounting. A failed pass on an
+unchanged head with unchanged review inputs refuses with `RESULT=escalate`,
+`REASON=failed_for_head` by default (#1853). The ledger keys the refusal on
+`local_second_pass_failed_head` plus `local_second_pass_failed_kind`
+(`needs_fixes` or `infrastructure`) and, for `needs_fixes`,
+`local_second_pass_failed_evidence`: the review-evidence fingerprint (PR body
+and eligible conversation comments, the same `snapshot_sha256` the local
+reviewer's context bundle carries) that the failing review saw.
+
+- A `needs_fixes` failure refuses while the current fingerprint equals the
+  recorded one. A description edit or a new PR conversation comment changes
+  the fingerprint, so the next run re-reviews the same head
+  (`LOCAL_SECOND_PASS_REASON=review_inputs_changed`) without an empty commit.
+  Review-thread replies and thread resolution are not part of the fingerprint;
+  record a rationale as a PR conversation comment to re-arm the review.
+- An infrastructure failure (escalate, timeout, crash, unavailable pass)
+  allows exactly one automatic retry on the head
+  (`LOCAL_SECOND_PASS_REASON=infrastructure_retry`); a second loop invocation
+  that failed for an infrastructure reason on that head refuses. Invocations
+  are counted by ledger entry (`iteration`), not by `run_id`, because
+  `PR_REVIEW_LOOP_RUN_ID` is shared by every invocation of one orchestration
+  run.
+- Fail closed: a record written before #1853 (no kind), a `needs_fixes` record
+  without its fingerprint, or current evidence that cannot be collected
+  refuses as before. Prior failures stay in the history.
+- Each automatic same-head re-review spends a cycle on both axes
+  (`max_cycles` and `max_total_cycles`): a `needs_fixes` or `needs_rerun`
+  entry whose `local_second_pass_reason` is `review_inputs_changed` or
+  `infrastructure_retry` is counted by its own ledger `iteration` instead of
+  being deduplicated by `(head_sha, result)`, so repeated input edits cannot
+  evade the caps.
+
+An explicit `--retry-local-review-head <full-lowercase-sha>` can request a fresh
+configured local review after infrastructure repair or publication of relevant
+proof for recorded findings. It never supplies a clean verdict itself.
+
+Each explicit retry reserves `local_review_retry_attempt: {id, head_sha, run_id}`
+in the existing v1 history before any platform dispatch. The UUID is new for
+each invocation. Reservation and completion with that UUID spend one slot on
+both cycle axes; an interrupted reservation remains spent. Historical entries
+without this object retain their previous head/result filters and deduplication.
+Malformed or conflicting attempt metadata makes counts unavailable. Unavailable
+counts, exhausted per-run/lifetime caps, or unverified persistence prevent
+reviewer dispatch. A clean result in the final admitted slot can still proceed.
+Changing run ID resets only the per-run axis; changing SHA resets neither.
+
+### Human override of a local-ai-reviewer verdict (#2116)
+
+A human with write access can overrule `local-ai-reviewer` for **one head**,
+for example when it keeps blocking on a doctrine gap the human has judged. The
+decision is a PR conversation comment whose **first line** is the marker:
+
+```text
+<!-- reviewer-loop-human-override:v1 {"platform":"local-ai-reviewer","head":"<full 40-character head SHA>","reason":"<why the finding is overruled>"} -->
+```
+
+Free text may follow on later lines. The override is valid only when all of
+these hold when the loop or readiness reads it:
+
+- `platform` is `local-ai-reviewer`. No other platform can be overridden, and
+  the marker never acknowledges PR-Agent verification items or a PR-Agent
+  `escalate` verdict.
+- `head` equals the current PR head. A new push re-arms the reviewer, because
+  the old marker names another head.
+- `reason` is a non-empty string. An optional `by` field must equal the
+  comment author.
+- The author is a GitHub user (not a bot or app) whose live repository
+  permission is `admin`, `maintain` or `write`.
+
+The marker must open the comment, so a summary or document that quotes it does
+not count. When several valid markers name the head, the newest wins.
+
+Agents never post this marker, even when they run on the owner's token. It is
+the human's decision, and the loop reads it without ever writing it.
+
+With a valid override, the loop does not run `local-ai-reviewer` on that head
+and reports it as `RESULT=skipped`, `REASON=human_override`, plus
+`REVIEWED_HEAD`, `HUMAN_OVERRIDE_BY`, `HUMAN_OVERRIDE_HEAD`,
+`HUMAN_OVERRIDE_REASON` and `HUMAN_OVERRIDE_JSON`. That covers both the
+platform dispatch and the second local pass, including after a failed local
+review on the head (`LOCAL_SECOND_PASS_REASON=human_override`). A skip does not
+turn a clean aggregate into a failure.
+
+Audit trail: the ledger record for `local-ai-reviewer` carries
+`raw_reason: "human_override"` and a `human_override` object (who, head,
+reason, comment). The summary comment adds a **Human override:** section
+naming the platform, head, author and reason.
+
+Readiness does not trust that record on its own. `apply-readiness-labels.sh`
+(the ledger adapter) and `item-completion-self-check.sh`
+(`pull_request.local_reviewer_head`) accept a `skipped` / `human_override`
+record only when it names the current head **and** a valid live marker still
+exists for that head. A removed marker, a revoked permission or a new head
+refuses as before. Any other `skipped` reason, such as
+`LOCAL_AI_REVIEWER_DISABLED=1` (`disabled_by_config`), still refuses readiness.
+
+If PR-Agent verification needs a local-ai-reviewer pass and cannot get one,
+because the reviewer is not configured, is disabled, or already failed on the
+head without `--retry-local-review-head`, the PR-Agent platform escalates
+with `REASON=pr_agent_verification_requires_local_reviewer` and a
+`HUMAN_ACTION` line, not `pr_agent_ambiguous_review` (which means PR-Agent
+output could not be classified). This path is latent while
+`apply-readiness-labels.sh --inspect-pr-agent` reports
+`verification_only: false` (since #2069), and the override does not satisfy it.
+
+### Human exception for failing readiness checks (#197)
+
+Sometimes a human accepts that a check stays red on a head, for example a
+review check that fails with "changes too large" on a template sync. Without a
+recorded decision, `apply-readiness-labels.sh` refuses readiness with
+`REASON=ci-failing`, and the labels have to be added by hand. Instead, a human
+with write access records the exception as a PR conversation comment whose
+**first line** is the marker:
+
+```text
+<!-- readiness-check-exception:v1 {"head":"<full 40-character head SHA>","checks":["<exact check name>","<exact check name>"],"reason":"<why the red checks are accepted>"} -->
+```
+
+Free text may follow on later lines. The exception counts only when all of
+these hold when readiness reads it:
+
+- `head` equals the current PR head. A new push voids the exception, because
+  the marker names another head.
+- `checks` is a list of exact check names, as the PR's checks list
+  shows them, after trimming surrounding whitespace. There are no patterns,
+  and a check without a name can never be covered.
+- `reason` is a non-empty string. An optional `by` field must equal the
+  comment author.
+- The author is a GitHub user (not a bot or app) whose live repository
+  permission is `admin`, `maintain` or `write`.
+
+The marker must be on the comment's first line, with nothing but spaces or
+tabs before it and no leading blank lines. As with the override above, agents
+never post it. The check binds to the comment's original author: an edit by someone
+else does not change who the exception is attributed to.
+
+`apply-readiness-labels.sh` reads the exceptions only when non-reviewer checks
+are failing, and only those checks can be excepted. Every failing check must be
+named by a valid exception for the current head, and exceptions from several
+humans can be combined. Anything else keeps `REASON=ci-failing`. That includes
+an exception for another head or another check, an author without permission,
+and a comment or permission read that fails. A permission read that returns
+HTTP 404 means the author is not a collaborator: only that author's
+exceptions are dropped. Any other failed read withholds readiness, even when
+another author's exception would cover every red check. Pending checks and reviewer
+checks are never excepted. The final pre-apply revalidation reads the
+exceptions again, so a check that turns red later and is not named refuses
+with `reviewer-state-changed`.
+
+Whenever failing checks were evaluated, the verdict adds
+`CHECK_EXCEPTION_STATUS` (`covered`, `partial`, `none` or `unreadable`),
+`EXCEPTED_CHECK_COUNT`, `EXCEPTED_CHECKS` and `CHECK_EXCEPTIONS_JSON`, which
+lists who accepted which checks, on which head, why, and in which comment.
+With `--json`, the same data is in `checkExceptionStatus`,
+`exceptedCheckCount` and `checkExceptions`. `FAILING_CHECK_COUNT` still
+reports the raw number of red checks. When an excepted PR is recorded in the
+PR disposition ledger, pass the `CHECK_EXCEPTIONS_JSON` array as
+`verification.check_exceptions` to `run-epic-audit-trail.sh`. The ledger
+then shows a **Human check exceptions** list under Verification Evidence.
+
+The exception only affects readiness labels. It does not grant merge
+authority, and it does not change the checks themselves, so branch protection
+and the delegated merge gates still decide on their own evidence.
+
+### Human waiver of a codex-github reviewer that never ran (#193)
+
+A machine-local `.ai-dev-workflow.local.yaml` may narrow the reviewers that run
+on that machine, for example `review.on_draft.runner: [claude]`. The CI
+Reviewer-loop completion guard still reads the base branch policy and expects
+`codex-github`, so `apply-readiness-labels.sh` refuses
+`REASON=reviewer-check-absent` and the readiness labels have to be added by
+hand. A human with write access records the waiver for one head as a PR
+conversation comment whose **first line** is the marker:
+
+```text
+<!-- reviewer-waiver:v1 {"platform":"codex-github","head":"<full 40-character head SHA>","reason":"<why codex-github did not run>"} -->
+```
+
+Free text may follow on later lines. The waiver counts only when all of these
+hold when readiness reads it:
+
+- `platform` is `codex-github`. No other platform can be waived.
+- `head` equals the current PR head. A new push voids the waiver, because the
+  marker names another head.
+- `reason` is a non-empty string. An optional `by` field must equal the comment
+  author.
+- The author is a GitHub user (not a bot or app) whose live repository
+  permission is `admin`, `maintain` or `write`.
+
+The marker must be on the comment's first line, with nothing but spaces or tabs
+before it. Agents never post it.
+
+The waiver comment itself must also sit in the current head occupancy: its
+GitHub comment id must be one of the issue comments the server-ordered timeline
+records after the head last became the PR head. A waiver written during an
+earlier occupancy of the same SHA (a force-push A -> B -> A) does not count
+again, and a head with no recorded transition accepts no waiver at all (the
+refusal stays `reviewer-check-absent`). The same occupancy set bounds the
+unavailability notice below.
+
+The waiver stands in only for a reviewer that never ran: no codex-github review
+and no clean root verdict on the head. It never overrides a blocking verdict,
+an unavailability notice, an open finding, or any other reviewer. A valid waiver still
+runs the same finding scan as every other evidence path: Codex inline comments,
+reviews and unresolved, non-outdated review threads on the head keep
+`REASON=blocking-findings` (a dismissed review does not hide them), and a
+failed thread read escalates instead of granting the waiver. An unavailability notice
+counts only when GitHub recorded it during the current head's occupancy (after
+the server-ordered timeline shows the head became the PR head). A notice from
+an earlier head does not block the current head. When the timeline records no
+head transition for the head, every notice counts (fail closed). A permission read that returns
+HTTP 404 drops only that author; any other failed read, an unreadable comment
+read, another head or another platform keeps `reviewer-check-absent`. The
+pre-apply revalidation reads the waiver again.
+
+The occupancy timeline is read from GitHub GraphQL and fails closed. These
+conditions escalate (no label, exit 2) and never read as an empty timeline:
+
+- `codex-occupancy-timeline-fetch-failed`: the GraphQL call fails or returns
+  nothing.
+- `codex-occupancy-timeline-parse-failed`: the response carries GraphQL
+  `errors`, a null `pullRequest`, a page whose timeline nodes are not an array,
+  no pages at all, or an `IssueComment` / `PullRequestReview` node without a
+  `databaseId`. A missing id is never defaulted to 0, so it cannot match a
+  comment id.
+
+The same read backs the other occupancy-bounded paths in
+`apply-readiness-labels.sh`: the codex-github completion-evidence check and the
+greptile trigger check (`@greptile review` must sit in the current occupancy).
+The shape guard therefore applies to them too: an unreadable timeline now
+escalates there with the same two codes instead of being treated as an empty
+occupancy set and refused as absent evidence.
+
+With a valid waiver the verdict reports `REVIEWER_REPORT=codex-github:waived`
+plus `REVIEWER_WAIVER_PLATFORM` and `REVIEWER_WAIVER_JSON` (who, head, reason
+and comment). With `--json` the same data is in `reviewerWaiverPlatform` and
+`reviewerWaiver`. The waiver only affects readiness labels: it grants no merge
+authority, and branch protection and the delegated merge gates still decide on
+their own evidence.
+
+### Published evidence and verification
+
+The local reviewer receives the complete PR body and every issue-comment page
+as untrusted review context, including prior review history. Missing proof stays
+pending until the reviewer inspects it. Publishing a comment, an unrelated clean
+review, or requesting a retry cannot resolve a finding.
+
+`review-evidence-context.py` defines the shared snapshot and explicit-proof
+predicate used by the loop and readiness. Relevant body/comment edits, deletion,
+request changes and head changes invalidate evidence-dependent replay. Exact
+workflow bookkeeping headings are excluded from the fingerprint to avoid a
+summary invalidating itself; those comments cannot be proof sources. API or
+pagination failure leaves context unavailable.
+
+Ticket-analysis exception (#2064, #2154): recognized, structurally valid
+PR-Agent ticket analysis (Fully compliant, Partially compliant, Not compliant,
+PR Code Verified) is informational. A verification request confined to that
+validated section needs no local ticket proof and does not require a
+`review_evidence_verification.v1` record; `apply-readiness-labels.sh
+--inspect-pr-agent` reports `verification_only: false` for it, as
+[`integrations/pr-agent.md`](../integrations/pr-agent.md) describes. Unknown
+status, malformed, duplicate, empty or truncated ticket analysis still
+escalates as `pr_agent_ambiguous_review`; the exception never certifies that an
+epic is complete.
+
+For any other PR-Agent verification request, the configured local reviewer must
+verify every requested item against eligible body/comment sources. Its clean
+ordinary/strict review and `review_evidence_verification.v1` proof must match
+the repository/PR/head snapshot and selected authenticated request. Only
+compact proof metadata is persisted in the existing trusted reviewer-loop
+ledger. Readiness independently checks current context and trusted author/write
+permission. Independent code/security findings, human decisions, malformed or
+unknown statuses remain blocking, as do verification requests, unavailable or
+malformed evidence outside the validated ticket-analysis section.
 
 ### Local blocker confirmation
 
@@ -507,6 +826,261 @@ explicit selection is an instruction to run those reviewers), in `--compare`
 runs, when the ledger for this PR is unreadable, when the loop cannot read its
 own head, and when `PR_REVIEW_LOOP_DISABLE_STAGE_SKIP=1` is set.
 
+### Reviewer wait budgets and outcome classes (#1789)
+
+This section is the canonical statement of how long `pr-review-loop.sh` waits
+for each reviewer platform, what it reports when a wait runs out, and how
+those outcomes combine. The per-platform integration guides describe each
+platform's own signals and link back here.
+
+#### Outcome classes
+
+Every platform outcome falls into one of three classes:
+
+| Class | Loop result | Meaning |
+| --- | --- | --- |
+| **Verdict received** | `clean`, `needs_fixes`, `needs_rerun` | The platform answered for the current revision |
+| **No verdict yet** | `waiting_on_reviewer` with `REASON=reviewer-no-verdict-yet` (or Codex GitHub's `codex-github-review-pending` / `codex-github-reaction-without-review`) | The platform's wait budget ran out with no verdict and no failure evidence for the current revision. This is not a failure: no `reviewer-failed` label, no escalation, no fixer |
+| **Reviewer failed** | `escalate` | Positive failure evidence: the reviewer errored, its own run concluded with a failure-type value, it returned output the loop cannot read, or it reported a failure the loop cannot classify |
+
+A No verdict yet platform prints `NO_VERDICT_YET=1`,
+`WAIT_EXPIRED_DETAIL=<detail>` (for example `check_not_completed`,
+`review_not_submitted`, `no_acknowledgement`, `run_not_completed`, or
+`stopped_at_budget`), `PENDING_REVIEWER=<platform>`, and
+`PENDING_REVIEW_HEAD_SHA=<sha>`, and the loop exits 4.
+
+**Kept skips.** Four expired waits stay non-blocking skips so the run keeps
+its existing progression: Devin `no_check_run`, CodeRabbit `no_review`,
+CodeRabbit CLI `timeout`, and PR-Agent `no_review`. They keep
+`RESULT=skipped` and their reason, add `NO_VERDICT_YET=1` and
+`DISPLAY_RESULT=no verdict yet (non-blocking skip: <reason>)`, and never apply
+`reviewer-failed`. No other skip is a kept skip.
+
+**Skips that carry failure evidence.** A non-blocking skip whose reason is
+`unavailable`, `thread-check-failed`, `forbidden`, `unauthorized`, or one of
+the CodeRabbit CLI reasons `no_output`, `invalid_json`, `ambiguous_output`,
+`cli_failed` stays `skipped` (it does not stop the run), but it applies
+`reviewer-failed`.
+
+**Availability outcomes are unchanged.** `rate_limited`,
+`rate_limit_max_retries`, `codex-github-usage-limit`,
+`codex-github-account-not-connected`, `bugbot-usage-limit`, and
+`quota_exhausted` keep their results, reasons, exit codes, and label
+behavior. A platform that reports itself unavailable keeps its existing
+handling.
+
+**A reviewer's own failed run is a failure.** A check run on the current head
+that completed with `failure`, `timed_out`, `cancelled`, `action_required`,
+`startup_failure`, or `stale`, a commit status in `failure` or `error`, or a
+dispatched workflow run whose conclusion is not `success` is failure evidence
+unless a verdict bound to the current head exists (bound findings give
+`needs_fixes`; a bound completion review keeps its verdict). The renamed and
+new failure reasons are `bugbot-run-timed-out`,
+`claude_code_action_run_failed`, `devin_run_failed`,
+`coderabbit_status_failed`, and `pr_agent_run_failed`. A failure-type status
+whose description is a rate or review-limit notice keeps the rate-limit
+handling.
+
+**A refused polling read is a failure.** When GitHub refuses a polling read
+with an authorization or permission error (HTTP 401 or 403, `Bad
+credentials`, `Resource not accessible`, `Forbidden`, `Unauthorized`), the
+platform ends at once with `RESULT=escalate`,
+`REASON=<platform>-read-denied`, and `READ_DENIED_DETAIL=<gh error line>`,
+and the loop applies `reviewer-failed`. It is never No verdict yet or a kept
+skip. The reasons are `copilot-read-denied` (reviews read),
+`greptile-read-denied` (trigger-comment reactions read),
+`devin-read-denied` (reviews, check runs, and statuses reads), and
+`coderabbit-read-denied` (bound reviews, CodeRabbit status, and activity
+comment reads). An HTTP 403 whose text is a rate limit (primary or secondary)
+is not a refusal. That error, and any other failed read such as a 5xx or a
+network error, keeps polling, and budget expiry stays No verdict yet. Ronda
+and Bugbot already escalate `fetch-failed` on any failed check-run read. The
+Claude companion reports a refused run read as `unavailable` (exit 3).
+PR-Agent and Devin keep the rule that a failed read leaves the last
+successful read in force: Devin retains each endpoint's check-run and status
+counts, so an observed failure signal or a once-seen check is never forgotten
+because a later poll read failed.
+
+#### Built-in wait budgets
+
+| Platform | Built-in default (seconds) |
+| --- | --- |
+| `bugbot` | 2400 |
+| `codex-github` | 1800 |
+| `greptile`, `devin`, `coderabbit`, `coderabbit-cli`, `local-ai-reviewer`, `pr-agent`, `claude-code-action`, `copilot`, `haystack`, `ronda` | 1200 |
+| `devin` on `spec/*` or `implementation-plan/*` | `PR_REVIEW_LOOP_DOC_MAX_WAIT` (default 180) |
+
+Devin is the only platform that does not review documentation branches, so
+it is the only platform whose default is shortened there. Every other
+platform, including Bugbot and `local-ai-reviewer`, keeps its own default on
+`spec/*` and `implementation-plan/*` branches.
+
+Bugbot's 2400 s budget bounds its whole wait. Its one-shot #1390 re-trigger
+fires at `budget - min(600, floor(budget / 2))` seconds, 1800 s for the
+default, so a Bugbot run that answers within 25 minutes of the request is
+always observed before any re-trigger.
+
+#### Configuring budgets
+
+Each platform's budget is resolved in this order, and the run prints the
+result once as
+`PLATFORM_WAIT_BUDGETS=<platform>:<seconds>:<source>[:<adjustment>],…`:
+
+1. `--max-wait <seconds>` — a one-run override for every platform (source
+   `override`). It must be a whole number of seconds from 1 to 999999;
+   anything else is refused with exit 64 before any review request is posted.
+   No adjustment ever changes an override.
+2. A configured value (source `configured`) under `review.wait_budgets` in
+   `.ai-dev-workflow.yaml`:
+
+   ```yaml
+   review:
+     wait_budgets:
+       bugbot: 2700
+       local-ai-reviewer: 1500
+   ```
+
+   Values are whole seconds from 1 to 999999. An invalid value prints a `WARN`
+   and the platform uses its built-in default. A key that is not a supported
+   platform name, or a `wait_budgets` value that is not a block mapping, is
+   warned about and ignored. `CODEX_GITHUB_MAX_WAIT`, when set, is Codex
+   GitHub's configured value and wins over the YAML key. A
+   `claude-code-action` value above 3600 (the companion's own maximum) warns
+   and falls back to the default.
+3. The built-in default above (source `default`).
+
+Adjustments: `documentation_branch` shortens only Devin's built-in default on
+documentation branches. `large_diff` lengthens a configured or default budget
+below `LARGE_DIFF_MAX_WAIT` (default 2400) to that value when the PR's
+changed-files count exceeds `LARGE_DIFF_THRESHOLD` (default 50) on a
+non-documentation branch; it never shortens a budget.
+
+The poll interval is `--poll-interval` when given; otherwise
+`CODEX_GITHUB_POLL_INTERVAL` (default 60) for `codex-github` only, 30 s on
+documentation branches, and 120 s elsewhere, reduced when needed to stay
+below the platform's budget.
+
+**Worst-case run time.** Platforms run one after another, so a run's
+worst-case wait is the sum of the budgets of the platforms it evaluates, and
+the automatic re-wait below can repeat that once for the same revision.
+Size an outer caller timeout from that sum.
+
+#### Precedence across platforms
+
+When a run produces outcomes from several platforms, the overall result is
+the best-ranked one:
+
+1. Reviewer failed (`escalate`, or any result the loop does not recognize)
+2. Findings (`needs_fixes`, `needs_rerun`)
+3. No verdict yet (`waiting_on_reviewer`)
+4. Clean, or a skip (including the kept skips)
+
+Ties go to the earliest platform in evaluation order, and that platform's
+output becomes the run's output. A normal run already stops at the first
+outcome ranked 1–3. A `--compare` run evaluates every platform and applies
+this order instead of "first blocking platform governs". Loop-level
+escalations (cycle caps, `ledger_persist_failed`, thread-audit failures, PR
+ownership, the expensive-reviewer deferral cap, the second local pass) are
+applied after platform aggregation and keep precedence over every platform
+outcome.
+
+#### The `reviewer-failed` label rule
+
+After the platform loop, every run that evaluated reviewers reconciles the
+`reviewer-failed` label from that run alone: the label is required when any
+platform carries failure evidence (an `escalate` other than `rate_limited`,
+or a skip whose reason carries failure evidence) or the aggregate result
+itself requires it, and removed otherwise. This includes runs whose
+platforms were all replayed from the ledger (#1692), so a later clean run on
+the same revision removes the label. `needs_fixes`, `waiting_on_reviewer`,
+and the kept skips never apply it. A failed add or remove prints a `WARN` and
+does not change the result. Runs that stop before evaluating reviewers (lock
+contention, PR ownership refusals, `truncated_run`,
+`execution_budget_misconfigured`) leave the label unchanged.
+
+#### Automatic re-wait
+
+On a `waiting_on_reviewer` result whose reason is `reviewer-no-verdict-yet`
+or one of the two Codex wait reasons, the loop prints
+`NO_VERDICT_REWAIT=<value>`:
+
+| Value | Meaning |
+| --- | --- |
+| `available` | First waiting result for this `PR_REVIEW_LOOP_RUN_ID` and head, and its summary comment (with the ledger entry) was persisted. The runner may re-run Step 7 once, immediately, with the same run id |
+| `used` | This invocation was that re-wait. The runner stops as **Waiting on reviewer** |
+| `untracked` | The bound cannot be enforced: `PR_REVIEW_LOOP_RUN_ID` is unset, the head is unknown, the ledger is unreadable, or the summary could not be persisted. The runner stops without re-waiting |
+
+The re-wait never posts a duplicate request. In re-wait mode each platform
+adopts the request the earlier invocation recorded for the same run and
+head: Bugbot posts nothing and skips its #1390 re-trigger; Greptile polls the
+recorded trigger comment (with a `WARN` and a new post only when that
+comment is empty or unreadable); PR-Agent treats the recorded request as
+pending; CodeRabbit posts no silent-non-trigger re-trigger; Codex GitHub runs
+with `--max-retriggers 0`; Claude Code Action polls the recorded workflow run
+(`--adopt-run-id` / `--adopt-requested-at`). When nothing was recorded, the
+platform logs `INFO: no recorded outstanding request for <platform> on <head>; requesting a review`
+and requests normally. A re-wait entry never counts toward `max_cycles` or
+`max_total_cycles`. A push between runs makes the next run a fresh run for
+the new head, with its own unspent re-wait. Protocol 91 Step 7 defines the
+runner rows.
+
+#### Timing and waiting keys
+
+For every dispatched platform `<n>` the run prints:
+
+| Key | Value |
+| --- | --- |
+| `PLATFORM_<n>_OUTCOME_CLASS` | `verdict_received`, `no_verdict_yet`, `reviewer_failed`, `existing_handling`, `skipped_failure_evidence`, or `skipped` |
+| `PLATFORM_<n>_WAIT_BUDGET_SECONDS` / `_WAIT_BUDGET_SOURCE` / `_WAIT_BUDGET_ADJUSTMENT` | The resolved budget, `override`/`configured`/`default`, and `none`/`documentation_branch`/`large_diff` |
+| `PLATFORM_<n>_REQUESTED_AT` / `_REQUESTED_AT_SOURCE` | The review request time (`request`) when the platform posted or adopted one, else the wait start (`wait_start`) |
+| `PLATFORM_<n>_REQUEST_REF` | The request's comment or workflow run id, when the platform printed one |
+| `PLATFORM_<n>_LATENCY_SECONDS` | For a verdict, a failure, or existing handling |
+| `PLATFORM_<n>_WAITED_SECONDS` | For No verdict yet |
+| `PLATFORM_<n>_ELAPSED_SECONDS` | For a skip |
+| `PLATFORM_<n>_VERDICT_REUSED=1` | For a #1692 replay; no budget, request, or seconds key is printed |
+
+Latency is measured to the poll that observed the verdict. The summary
+comment carries the same values in a **Reviewer timing** section, and each
+ledger `platform_results[]` record carries them as additive keys
+(`outcome_class`, `wait_budget_seconds`, `wait_budget_source`,
+`wait_budget_adjustment`, `requested_at`, `requested_at_source`,
+`request_ref`, `elapsed_seconds`, `elapsed_kind`, `reused`); the ledger schema
+string is unchanged.
+
+A waiting result with a No verdict yet reason also prints
+`PENDING_REVIEWER`, `PENDING_REVIEW_HEAD_SHA`,
+`PENDING_REVIEW_REQUESTED_AT` and `PENDING_REVIEW_WAITED_SECONDS` (when
+recorded), and `NO_FAILURE_DETECTED`. `NO_FAILURE_DETECTED=1` means no
+platform in this run carried failure evidence. `NO_FAILURE_DETECTED=0` means
+at least one did (for example a CodeRabbit CLI `no_output` skip evaluated
+before the waiting platform); the run then applies `reviewer-failed` and
+prints `FAILED_PEER_PLATFORMS=<comma-separated platforms>` when it can name
+them. The summary result line says "no reviewer failure was detected" only
+when `NO_FAILURE_DETECTED=1`; otherwise it names each failed peer and its
+reason and says `reviewer-failed` was applied.
+
+#### Current-revision binding
+
+A verdict, finding, or completion signal counts for the loop head `H` only
+through one of these bindings; anything else is ignored, so the platform
+keeps polling and ends in No verdict yet (or its kept skip), never in a
+verdict for another revision:
+
+| Evidence kind | Bound to `H` by |
+| --- | --- |
+| Check runs and commit statuses | being read from `commits/H/check-runs` or `commits/H/statuses` |
+| Workflow runs the loop dispatches (Claude Code Action) | the run id returned by this invocation's dispatch, or the run id recorded for `H` by an earlier invocation |
+| Pull request reviews | `commit_id == H` |
+| Pull request review comments | `original_commit_id == H` (GitHub moves `commit_id` to the newest head while the commented line is unchanged) |
+| Issue comments and reactions | being the answer to a request recorded for `H` (posted by this invocation after it read `H`, or recorded for `H` in the ledger); PR-Agent's summary comment by its own head-marker and run-binding rules |
+
+A timestamp compared with the head commit's committer time never binds
+evidence to `H`. Platform state notices (paused, disabled, usage-limit, and
+rate-limit comments) are availability reports, not verdicts, and keep their
+existing reads. Unresolved review threads are not a verdict for any revision:
+an older revision's unresolved thread still blocks a clean aggregate through
+the thread audit. Each integration guide describes its platform's binding.
+
 ### Pre-flight: check for existing unresolved review findings
 
 Before running any scripts, inspect the PR's current review state:
@@ -579,9 +1153,9 @@ If the SHA is **not found**, the agent must **not** record it as the resolved co
 
 **Escalation**: If `git commit` fails (e.g., pre-commit hook rejection or empty diff), investigate and resolve the failure before marking any finding resolved. Do not fabricate a SHA or skip the commit step.
 
-#### Stale review after timeout
+#### Stale review after a waiting stop
 
-Also handle the case where a platform posted blocking findings after a previous run timed out and the agent moved on: if those findings are still unresolved per the rules above, address them before re-running the scripts. Apply the **Inline fix rule below first** when all findings are mechanical (single file, fully described, ≤ 5 lines); fall back to dispatching a fixer sub-agent only when the inline rule does not apply. In either case, wait for the push to land before running the scripts again — do not re-trigger the reviewer loop against stale findings.
+Also handle the case where a platform posted blocking findings after a previous run stopped as Waiting on reviewer (No verdict yet) and the agent moved on: if those findings are still unresolved per the rules above, address them before re-running the scripts. Apply the **Inline fix rule below first** when all findings are mechanical (single file, fully described, ≤ 5 lines); fall back to dispatching a fixer sub-agent only when the inline rule does not apply. In either case, wait for the push to land before running the scripts again — do not re-trigger the reviewer loop against stale findings.
 
 ### Inline fix rule (attempt before sub-agent dispatch)
 
@@ -928,6 +1502,9 @@ what to check when diagnosing a stalled loop.
 CodeRabbit posts a "Reviews paused" issue comment on the PR and does not post a new review.
 The push appears to complete normally but no review follows.
 
+In this section `max_wait` is CodeRabbit's own wait budget (1200 s by default;
+see "Reviewer wait budgets and outcome classes" above).
+
 **Script behavior**: After half the max-wait window has elapsed with no activity
 (`elapsed >= max_wait / 2`), `pr-review-loop.sh` checks for a "Reviews paused" issue
 comment from `coderabbitai[bot]` posted after the current HEAD's `since_iso` timestamp. If
@@ -937,7 +1514,10 @@ timer to give the resumed review a full polling window.
 
 **Trigger condition**: Only attempted once per HEAD cycle (`coderabbit_retrigger_attempted`
 flag). If CodeRabbit remains unresponsive after the retrigger and the max-wait window
-elapses, the loop times out and exits `escalate`.
+elapses, the result is No verdict yet: `waiting_on_reviewer` /
+`reviewer-no-verdict-yet` (detail `review_not_submitted`) when CodeRabbit showed
+activity, or the kept `skipped` / `no_review` skip when it showed none. Neither
+escalates or applies `reviewer-failed` (#1789).
 
 #### Pattern 2: Silent non-trigger
 
@@ -950,31 +1530,35 @@ activity, no "Reviews paused" comment, and no rate-limit comment, `pr-review-loo
 `@coderabbitai review` to force a fresh review. The `coderabbit_no_trigger_retriggers`
 counter is incremented; `CODERABBIT_RATE_LIMIT_MAX_RETRIES` is the combined cap for total
 retrigger attempts across both this mechanism and the rate-limit retry path. The elapsed
-timer resets after posting so the triggered review has a full polling window.
+timer resets after posting so the triggered review has a full polling window. In the
+automatic re-wait (#1789), a request recorded by the earlier invocation is still
+outstanding, so this re-trigger is not posted.
 
 **Default timeout (issue #1433)**: reduced from a fixed 600 s to a computed default via
 `coderabbit_no_trigger_timeout_default` in `pr-review-loop.sh`, following this effective-timeout
-rule based on the invocation's `--max-wait`:
+rule based on CodeRabbit's resolved wait budget (`max_wait`):
 
-| `--max-wait`          | Effective `CODERABBIT_NO_TRIGGER_TIMEOUT` default                                                                             |
+| CodeRabbit wait budget | Effective `CODERABBIT_NO_TRIGGER_TIMEOUT` default                                                                             |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| >= 360 s (e.g. the 1200 s script default, or the 2400 s large-diff default) | 180 s — the hardcoded default; the half-`max_wait` cap does not bind.                                    |
-| 60 s – 359 s            | `floor(max_wait / 2)` — the cap binds and is always less than `max_wait`, guaranteeing room for a subsequent poll cycle before the outer timeout. |
-| < 60 s (e.g. the 180 s spec/\*/implementation-plan/\* doc-branch default) | `max(30 s, floor(max_wait / 2))` — a 30 s floor takes precedence over the halved cap; for `max_wait` at or below ~30 s this can leave little or no room before the outer timeout, but this repo never configures `--max-wait` below 180 s, so this is a defensive edge case rather than a realistic operating point. |
+| >= 360 s (e.g. the 1200 s built-in default, or the 2400 s large-diff budget) | 180 s — the hardcoded default; the half-`max_wait` cap does not bind.                                    |
+| 60 s – 359 s            | `floor(max_wait / 2)` — the cap binds and is always less than `max_wait`, guaranteeing room for a subsequent poll cycle before the budget ends. |
+| < 60 s (only from an explicit `--max-wait` or `review.wait_budgets.coderabbit` value) | `max(30 s, floor(max_wait / 2))` — a 30 s floor takes precedence over the halved cap; for `max_wait` at or below ~30 s this can leave little or no room before the budget ends, so this is a defensive edge case rather than a realistic operating point. CodeRabbit keeps its 1200 s default on documentation branches. |
 
 An explicit `CODERABBIT_NO_TRIGGER_TIMEOUT` env var override is honored as-is (uncapped);
 `coderabbit_resolve_no_trigger_timeout` validates it and falls back to the computed default
 (with a `WARN` message) only when the override is not a positive integer.
 
 **Trigger condition**: Allowed up to `CODERABBIT_RATE_LIMIT_MAX_RETRIES` times total. If
-the cap is reached and CodeRabbit still has not responded, the loop exits `escalate`.
+the cap is reached and CodeRabbit still has not responded by the end of its budget, the
+result is No verdict yet (the kept `no_review` skip when CodeRabbit showed no activity),
+not an escalation. The rate-limit path's own `rate_limit_max_retries` outcome is unchanged.
 
 #### Diagnosing a stalled loop (manual polling)
 
 When an agent is polling manually — or when `pr-review-loop.sh` has been running for more
 than the effective `CODERABBIT_NO_TRIGGER_TIMEOUT` window with no CodeRabbit activity (180 s
-on the default 1200 s `--max-wait` invocation; see the effective-timeout table above for
-other `--max-wait` values) — check these markers before escalating:
+with CodeRabbit's default 1200 s budget; see the effective-timeout table above for
+other budgets) — check these markers before concluding anything:
 
 1. **Check for a "Reviews paused" comment**: run:
 
@@ -997,14 +1581,23 @@ other `--max-wait` values) — check these markers before escalating:
 
 #### When to escalate vs. wait
 
-Do **not** escalate while the script is still within its wait window or while an
-auto-retrigger was just posted. Escalate only when **both** of the following are true:
+A CodeRabbit wait that runs out with no review is **No verdict yet**, not a failure
+(#1789). Do **not** escalate while the script is still within its wait window or while an
+auto-retrigger was just posted, and do not escalate on a No verdict yet result:
 
-- The script has posted `@coderabbitai review` (auto-retrigger for either pattern), AND
-- A full `max_wait` window has elapsed after the retrigger with still no CodeRabbit review.
+- When the script reports `waiting_on_reviewer` / `reviewer-no-verdict-yet` with
+  `NO_VERDICT_REWAIT=available`, the runner re-runs Step 7 once on the same revision
+  (Protocol 91 Step 7); the re-run adopts the recorded request and posts no new one.
+- When it reports `NO_VERDICT_REWAIT=used` or `untracked`, stop as **Waiting on
+  reviewer** and name CodeRabbit, the revision, the request time, and the waited seconds.
+  The human action is to re-run the loop later on the same revision, or to investigate
+  CodeRabbit if it still has not answered.
+- Escalate only on failure evidence: a CodeRabbit `failure` or `error` status on the
+  current head (`coderabbit_status_failed`), the skip banner, or another `escalate`
+  result the script reports.
 
-If you are running the script, it handles escalation automatically. If you are polling
-manually, apply this rule before concluding the loop is stuck and escalating to human.
+If you are polling manually, apply the same rule: a quiet CodeRabbit after the retrigger and
+a full budget is a waiting stop, not an escalation.
 
 ### CodeRabbit summary comment update-in-place pattern
 
@@ -1044,11 +1637,12 @@ For each PR: run Step 7a first. Step 7a runs **all** configured runner
 reviewers sequentially (per the `review.on_draft.runner` list in
 `.ai-dev-workflow.yaml`, with `.ai-dev-workflow.local.yaml` local overrides
 taking precedence). All runner reviewers must APPROVE before proceeding. Then
-run the draft GitHub reviewer gate (`pr-review-loop.sh --draft-github-only`) for
-`review.on_draft.github`. Once Step 7a and the draft GitHub gate are clean, run
-`gh pr ready <pr_number>` to convert the draft PR to non-draft, then run Step 7
-to completion for `review.on_ready.github`, then Step 7b (regression label,
-implementation PRs only), then Step 8. Dispatch fixers and re-run as specified
+run Protocol 91's **ready-transition preflight**, which records and validates the
+draft GitHub reviewer gate (`pr-review-loop.sh --draft-github-only`) for
+`review.on_draft.github`. With `review.on_ready.github` configured, only the full
+loop converts the PR to ready after fresh draft-gate evidence; do not run
+`gh pr ready` manually after Step 7a. Run Step 7 to completion, then Step 7b
+(regression label, implementation PRs only), then Step 8. Dispatch fixers and re-run as specified
 in 91 until the PR is clean and ready for human review or escalated. After Step
 8 returns `green`, run Step 8a via
 `scripts/development-workflow/pr-label-readiness-checklist.sh` (label readiness
@@ -1142,7 +1736,7 @@ The sequence after each fixer push is:
 
 ### Stuck-loop detection and escalation
 
-The automated reviewer loop can become stuck if findings are not being resolved or if the same issues keep reappearing. Complement the per-platform timeouts in `pr-review-loop.sh` (20 min) with these higher-level heuristics to detect when a fix-review cycle is not making progress:
+The automated reviewer loop can become stuck if findings are not being resolved or if the same issues keep reappearing. Complement the per-platform wait budgets in `pr-review-loop.sh` (see "Reviewer wait budgets and outcome classes" above: 2400 s for Bugbot, 1800 s for Codex GitHub, 1200 s for the others, plus one automatic re-wait per revision) with these higher-level heuristics to detect when a fix-review cycle is not making progress:
 
 #### Detection rules
 
@@ -1425,7 +2019,7 @@ waiver was recorded.
 
 ### Advisory finding dispositions (post-clean)
 
-When `pr-review-loop.sh` exits `clean` and the output contains a non-empty `ADVISORY_LABELS` value (advisory findings from any configured platform), the runner must document the disposition of each advisory finding and update the summary comment before marking the PR ready. This closes the gap between "we saw this finding" and "here is why it was or was not addressed."
+When `pr-review-loop.sh` exits `clean` and the output contains a non-empty `ADVISORY_LABELS` value (advisory findings from any configured platform), the runner must document the disposition of each advisory finding in a new cumulative summary comment before marking the PR ready. This closes the gap between "we saw this finding" and "here is why it was or was not addressed."
 
 #### When this step triggers
 
@@ -1441,25 +2035,21 @@ Any clean exit where the script output includes one or more advisory label entri
    - **Deferred** — the finding will be tracked separately. Note the issue or backlog reference.
    - **Rejected** — the finding is a false positive. Explain why (e.g., "regex verified correct via manual test — pattern correctly excludes `[bot]`-suffixed logins").
 
-3. **Update the Automated Reviewer Loop Summary comment** to append an "Advisory dispositions" subsection immediately after the advisory findings list:
+3. **Prepare a new cumulative Automated Reviewer Loop Summary comment** containing an "Advisory dispositions" subsection immediately after the advisory findings list:
 
    ```
    **Advisory dispositions:**
    - *Finding Name*: [Addressed in `<sha>` | Accepted | Deferred | Rejected] — one-line reason.
    ```
 
-4. **Edit the comment in place** using `gh api PATCH`:
-
-   ```bash
-   # Find the summary comment ID (last match in case of multiple).
-   # Use the same multi-marker pattern as Step 8c to cover all accepted summary forms.
-   comment_id=$(gh api repos/{owner}/{repo}/issues/{pr_number}/comments \
-     --jq '[.[] | select(.body | test("Automated Reviewer Loop Summary|Reviewer Loop Summary|No blocking PR feedback"))] | last | .id')
-
-   # Patch with the updated body (include dispositions section at the end, before the script footer)
-   gh api repos/{owner}/{repo}/issues/comments/$comment_id \
-     -X PATCH -f body="<updated body>"
-   ```
+4. **Create a new comment and verify it independently**. Preserve the original
+   comments and history entries. Use the reconciled cumulative history from
+   `reviewer_loop_history_select_latest_summary_record`, add the dispositions
+   to the new summary body, and publish through `reviewer_loop_history_publish`
+   with repository, PR number, and the complete body file. The helper performs
+   one POST and a separate GET of the returned comment ID, requiring the exact
+   expected body. Failed or uncertain writes/readbacks stop readiness; never
+   retry an uncertain POST or PATCH an earlier comment.
 
 This step is mandatory when advisory findings are present. A summary comment that only lists finding names and links without dispositions leaves human reviewers and future retrospectives without visibility into whether findings were considered and why.
 
@@ -1627,7 +2217,8 @@ Follow the "PR feedback tracking and comments" subsection of Step 7 in `91-orche
   `architecture_decision`, the reply points to Protocol 91 and the canonical
   page for the full escalation report — this reply-level declaration is never
   a lighter substitute for that full report.
-- When the loop terminates with `clean`, `needs_fixes`, or `escalate`, **`pr-review-loop.sh` automatically posts or updates the "Automated Reviewer Loop Summary" comment** — you do not need to post it manually for those exits. On `needs_fixes`, the script updates the existing summary in place so active findings are visible while the fixer loop continues. The script-posted comment satisfies the Step 8c `hasReviewSummary` check.
+- When the loop terminates with `clean`, `needs_fixes`, or `escalate`, **`pr-review-loop.sh` automatically creates a new cumulative "Automated Reviewer Loop Summary" comment** — you do not need to post it manually for those exits. On `needs_fixes`, the new summary includes the active findings while all earlier comments remain unchanged. The script-posted comment satisfies the Step 8c `hasReviewSummary` check.
+- **Immutable cumulative persistence (#2061):** normal, release-guard and explicit retry-reservation summaries create new comments only, with independent exact-body readback. Read all comment pages, recognize only an opening summary heading plus the script footer (quoted markers are not summaries), and reconcile every history block before counting or appending. Preserve original entry objects and their maximum multiplicity across cumulative snapshots; copied prefixes must not multiply cycles. Historical qualifying `(head_sha, result)` deduplication remains unchanged. Each distinct retry UUID is spent once even when reservation/completion appears in several snapshots; conflicting UUID bindings remain unavailable. Any malformed or unavailable history block makes accounting unavailable, without dropping valid earlier entries or falling back to zero. A failed or uncertain write/readback stops dispatch/readiness and is never automatically retried. A later read reconciles any remotely persisted uncertain reservation before another attempt. Reconciled historical objects provide accounting evidence, not new review authority: explicit verification must be present in the latest trusted summary's newly appended entry; copying an older claim never promotes its trust. If a complete cumulative record exceeds the service limit, stop without truncating history.
 - If the result is `skipped` (no platforms configured), do not post a summary comment.
 
 ### Review comments audit (post-clean gate)
@@ -1663,8 +2254,9 @@ This prevents declaring a PR "clean" while substantive reviewer findings remain 
 
 After processing the requested PR(s), report:
 
-- **Ready for human review**: PR link, branch, and that the internal review gate, every configured automated reviewer, and CI are all clean (or skipped). For spec and plan PRs, mention that the `Document Quality Gate` log is present. Confirm that `gh pr ready` was run (after Step 7a APPROVED, before Step 7) to convert the draft PR to non-draft.
-- **Escalated**: PR link, reason (no progress over consecutive cycles, finding reappeared after fix, max cycles, timeout, or review platform escalate).
+- **Ready for human review**: PR link, branch, and that the internal review gate, every configured automated reviewer, and CI are all clean (or skipped). For spec and plan PRs, mention that the `Document Quality Gate` log is present. Confirm that Protocol 91’s ready-transition preflight passed after Step 7a APPROVED and that the full loop owned conversion when ready-phase reviewers were configured.
+- **Escalated**: PR link, reason (no progress over consecutive cycles, finding reappeared after fix, max cycles, or a review platform escalate such as Reviewer failed).
+- **Waiting on reviewer**: PR link, the pending platform (`PENDING_REVIEWER`), the revision (`PENDING_REVIEW_HEAD_SHA`), the request time and waited seconds, and the failure statement from `NO_FAILURE_DETECTED` / `FAILED_PEER_PLATFORMS` (see Protocol 91 Step 7). A No verdict yet stop is not an escalation; the human action is to re-run the loop later on the same revision, or to investigate the platform if it still has not answered.
 - **Skipped**: If no review platform is configured, or a configured platform is
   currently unsupported, unavailable, unauthenticated, rate-limited under
   warning policy, or otherwise skipped, note that in the result for the listed

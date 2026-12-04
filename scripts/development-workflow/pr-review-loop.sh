@@ -8,6 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/development-workflow/workflow-lib.sh
 source "$SCRIPT_DIR/workflow-lib.sh"
+
 # shellcheck source=scripts/development-workflow/codex-github-evidence-lib.sh
 source "$SCRIPT_DIR/codex-github-evidence-lib.sh"
 
@@ -41,10 +42,10 @@ _RESULT_EMITTED=0
 # the single choke point every RESULT line already passes through is what makes
 # this cover all ~100 emission sites without annotating each one.
 print_kv() {
+  workflow_diagnostic_kv "$1" "$2" || return 2
   if [ "$1" = "RESULT" ]; then
     _RESULT_EMITTED=1
   fi
-  printf '%s=%s\n' "$1" "$2"
 }
 
 # _emit_truncation_guard <exit-status>
@@ -63,11 +64,11 @@ _emit_truncation_guard() {
   print_kv REASON truncated_run
   print_kv TRUNCATED 1
   print_kv TRUNCATED_EXIT_STATUS "$status"
-  echo "ERROR: pr-review-loop.sh exited without reaching a verdict (status ${status})." >&2
-  echo "  This run was truncated — treat it as NOT reviewed, not as clean." >&2
-  echo "  Common cause: an outer 'timeout' shorter than a single rate-limit wait." >&2
-  echo "  See PR_REVIEW_LOOP_EXECUTION_BUDGET in this script's header for the" >&2
-  echo "  wall clock a caller must allow." >&2
+  workflow_diagnostic "ERROR: pr-review-loop.sh exited without reaching a verdict (status ${status})." >&2
+  workflow_diagnostic "  This run was truncated — treat it as NOT reviewed, not as clean." >&2
+  workflow_diagnostic "  Common cause: an outer 'timeout' shorter than a single rate-limit wait." >&2
+  workflow_diagnostic "  See PR_REVIEW_LOOP_EXECUTION_BUDGET in this script's header for the" >&2
+  workflow_diagnostic "  wall clock a caller must allow." >&2
   # A truncated run must never look successful, whatever killed it.
   if [ "$status" -eq 0 ]; then
     status=2
@@ -144,17 +145,15 @@ _check_execution_budget() {
   local max_budget=604800       # one week of wall clock
   local bound_error=""
   if [ "${#retries}" -gt 10 ] || [ "$(( 10#$retries ))" -gt "$max_retries" ]; then
-    bound_error="CODERABBIT_RATE_LIMIT_MAX_RETRIES=$retries exceeds the maximum of $max_retries"
+    bound_error="configuration validation error; key=CODERABBIT_RATE_LIMIT_MAX_RETRIES"
   elif [ "${#wait_s}" -gt 10 ] || [ "$(( 10#$wait_s ))" -gt "$max_wait" ]; then
-    bound_error="CODERABBIT_RATE_LIMIT_WAIT=$wait_s exceeds the maximum of $max_wait"
+    bound_error="configuration validation error; key=CODERABBIT_RATE_LIMIT_WAIT"
   elif [ "${#budget}" -gt 10 ] || [ "$(( 10#$budget ))" -gt "$max_budget" ]; then
-    bound_error="PR_REVIEW_LOOP_EXECUTION_BUDGET=$budget exceeds the maximum of $max_budget"
+    bound_error="configuration validation error; key=PR_REVIEW_LOOP_EXECUTION_BUDGET"
   fi
   if [ -n "$bound_error" ]; then
     print_kv BUDGET_INVARIANT violated
-    echo "ERROR: $bound_error." >&2
-    echo "  Values beyond these bounds overflow 64-bit arithmetic and would make" >&2
-    echo "  the budget comparison meaningless." >&2
+    workflow_diagnostic "ERROR: $bound_error." >&2
     print_kv RESULT escalate
     print_kv REASON execution_budget_misconfigured
     return 1
@@ -173,11 +172,7 @@ _check_execution_budget() {
 
   if [ "$worst" -ge "$budget" ]; then
     print_kv BUDGET_INVARIANT violated
-    echo "ERROR: worst-case rate-limit wait (${retries} x ${wait_s}s = ${worst}s) is not less than" >&2
-    echo "  the execution budget (${budget}s). A rate-limited PR could not finish waiting" >&2
-    echo "  inside the budget this run declares, so it would be truncated rather than" >&2
-    echo "  reviewed. Raise PR_REVIEW_LOOP_EXECUTION_BUDGET, or lower" >&2
-    echo "  CODERABBIT_RATE_LIMIT_MAX_RETRIES / CODERABBIT_RATE_LIMIT_WAIT." >&2
+    workflow_diagnostic "ERROR: configuration validation error; key=PR_REVIEW_LOOP_EXECUTION_BUDGET" >&2
     print_kv RESULT escalate
     print_kv REASON execution_budget_misconfigured
     return 1
@@ -223,6 +218,19 @@ _check_execution_budget() {
 # must stay an alternation valid in both Oniguruma and POSIX ERE, with no anchors
 # and no backslash escapes that differ between the two.
 CODERABBIT_SKIP_BANNER_RE='skip review by coderabbit|> *#{1,6} *review skipped|auto reviews are disabled'
+
+# CodeRabbit's refusal to review: it answers a `@coderabbitai review` trigger with
+# "Action not completed — Already reviewed the last commit. Use `@coderabbitai
+# full review` to rerun a review of the entire changeset" (#1591). The claim can
+# be false — it was measured refusing a head it had never reviewed — so the
+# comment is neither review activity nor proof the head was reviewed.
+#
+# Matched on the VISIBLE sentence, never the wrapper: "Action not completed" is
+# shared with the quota refusal ("Review rate limited"), which is a different
+# state with a different remedy, and the HTML marker CodeRabbit stamps on
+# command replies is present on accepted commands too. The body wraps mid-
+# sentence, so the gaps are [[:space:]]+ (valid in Oniguruma, the jq engine).
+CODERABBIT_ALREADY_REVIEWED_RE='already[[:space:]]+reviewed[[:space:]]+the[[:space:]]+last[[:space:]]+commit'
 
 # ---------------------------------------------------------------------------
 # Lock key resolution (repository-scoped single-instance lock)
@@ -398,7 +406,7 @@ _resolve_lock_repo_key() {
 # _is_trusted_workflow_branch <branch> — true for branches that belong to one
 # workflow item and can vouch for a PR number: the workflow prefixes known to
 # branch_prefix (spec, implementation-plan, feature, refactor, fix, hotfix,
-# release) plus backport/* and develop-<slug> graduation branches. develop,
+# release, backport) plus develop-<slug> graduation branches. develop,
 # main, and anything else are shared or unknown and return false (#1444).
 _is_trusted_workflow_branch() {
   case "$1" in
@@ -454,7 +462,7 @@ if [ "${1:-}" = "unlock" ]; then
     case "$1" in
       --repo|--product-repo)
         if [ -z "${2:-}" ]; then
-          echo "$1 requires a value." >&2
+          workflow_diagnostic "$1 requires a value." >&2
           exit 64
         fi
         _UNLOCK_REPO_SELECTOR="$2"
@@ -462,20 +470,20 @@ if [ "${1:-}" = "unlock" ]; then
         ;;
       --repo-root)
         if [ -z "${2:-}" ]; then
-          echo "$1 requires a value." >&2
+          workflow_diagnostic "$1 requires a value." >&2
           exit 64
         fi
         _UNLOCK_REPO_ROOT="$2"
         shift 2
         ;;
       -*)
-        echo "Unknown option for unlock: $1" >&2
-        echo "Usage: $0 unlock <pr-number> [--repo owner/repo|product-name] [--product-repo name] [--repo-root path]" >&2
+        workflow_diagnostic "Unknown option for unlock: $1" >&2
+        workflow_diagnostic "Usage: $0 unlock <pr-number> [--repo owner/repo|product-name] [--product-repo name] [--repo-root path]" >&2
         exit 64
         ;;
       *)
         if [ -n "$_UNLOCK_PR" ]; then
-          echo "Only one PR number may be provided." >&2
+          workflow_diagnostic "Only one PR number may be provided." >&2
           exit 64
         fi
         _UNLOCK_PR="$1"
@@ -484,7 +492,7 @@ if [ "${1:-}" = "unlock" ]; then
     esac
   done
   if [ -z "$_UNLOCK_PR" ]; then
-    echo "Usage: $0 unlock <pr-number> [--repo owner/repo|product-name] [--product-repo name] [--repo-root path]" >&2
+    workflow_diagnostic "Usage: $0 unlock <pr-number> [--repo owner/repo|product-name] [--product-repo name] [--repo-root path]" >&2
     exit 64
   fi
   _UNLOCK_REPO_KEY="$(_resolve_lock_repo_key "$_UNLOCK_REPO_SELECTOR" "$_UNLOCK_REPO_ROOT")"
@@ -495,19 +503,19 @@ if [ "${1:-}" = "unlock" ]; then
   _UNLOCK_CMD=""
   if [ -d "$_UNLOCK_LOCK_DIR" ]; then
     if ! _UNLOCK_PID="$(cat "$_UNLOCK_LOCK_DIR/pid" 2>/dev/null)"; then
-      echo "ERROR: could not read lock PID from $_UNLOCK_LOCK_DIR/pid — cannot verify ownership." >&2
-      echo "  If you are certain no process holds this lock, remove it manually: rm -rf $_UNLOCK_LOCK_DIR" >&2
+      workflow_diagnostic "ERROR: could not read lock PID from $_UNLOCK_LOCK_DIR/pid — cannot verify ownership." >&2
+      workflow_diagnostic "  If you are certain no process holds this lock, remove it manually: rm -rf $_UNLOCK_LOCK_DIR" >&2
       exit 1
     fi
     if ! _UNLOCK_CMD="$(cat "$_UNLOCK_LOCK_DIR/cmd" 2>/dev/null)"; then
-      echo "ERROR: could not read lock cmd from $_UNLOCK_LOCK_DIR/cmd — cannot verify ownership." >&2
-      echo "  If you are certain no process holds this lock, remove it manually: rm -rf $_UNLOCK_LOCK_DIR" >&2
+      workflow_diagnostic "ERROR: could not read lock cmd from $_UNLOCK_LOCK_DIR/cmd — cannot verify ownership." >&2
+      workflow_diagnostic "  If you are certain no process holds this lock, remove it manually: rm -rf $_UNLOCK_LOCK_DIR" >&2
       exit 1
     fi
   fi
   if [ -n "$_UNLOCK_PID" ] && kill -0 "$_UNLOCK_PID" 2>/dev/null && [ "$_UNLOCK_CMD" = "$(basename "$0")" ]; then
-    echo "ERROR: A live pr-review-loop.sh process (PID $_UNLOCK_PID) currently holds the lock for ${_UNLOCK_REPO_KEY} PR #${_UNLOCK_PR}. Not removing a live lock." >&2
-    echo "  Wait for the process to finish, or send it SIGTERM to stop it gracefully." >&2
+    workflow_diagnostic "ERROR: A live pr-review-loop.sh process (PID $_UNLOCK_PID) currently holds the lock for ${_UNLOCK_REPO_KEY} PR #${_UNLOCK_PR}. Not removing a live lock." >&2
+    workflow_diagnostic "  Wait for the process to finish, or send it SIGTERM to stop it gracefully." >&2
     exit 1
   fi
   if [ -d "$_UNLOCK_LOCK_DIR" ]; then
@@ -593,11 +601,11 @@ else
   _LOCK_PID="$(cat "$_LOCK_DIR/pid" 2>/dev/null || true)"
   _LOCK_CMD="$(cat "$_LOCK_DIR/cmd" 2>/dev/null || true)"
   if [ -n "$_LOCK_PID" ] && kill -0 "$_LOCK_PID" 2>/dev/null && [ "$_LOCK_CMD" = "$(basename "$0")" ]; then
-    echo "ERROR: pr-review-loop.sh is already running for ${_LOCK_REPO_KEY} PR #${_PR_ARG:-unknown} (PID $_LOCK_PID). Exiting to prevent parallel execution." >&2
-    echo "  Lock file: $_LOCK_DIR" >&2
-    echo "  If the process is dead (stale lock from a crash), recover with:" >&2
-    echo "    $_UNLOCK_COMMAND" >&2
-    echo "  Or manually: rm -rf $_LOCK_DIR" >&2
+    workflow_diagnostic "ERROR: pr-review-loop.sh is already running for ${_LOCK_REPO_KEY} PR #${_PR_ARG:-unknown} (PID $_LOCK_PID). Exiting to prevent parallel execution." >&2
+    workflow_diagnostic "  Lock file: $_LOCK_DIR" >&2
+    workflow_diagnostic "  If the process is dead (stale lock from a crash), recover with:" >&2
+    workflow_diagnostic "    $_UNLOCK_COMMAND" >&2
+    workflow_diagnostic "  Or manually: rm -rf $_LOCK_DIR" >&2
     print_kv RESULT escalate
     print_kv REASON lock_contention
     print_kv LOCK_DIR "$_LOCK_DIR"
@@ -617,11 +625,11 @@ else
     printf '%s\n' "$(basename "$0")" > "$_LOCK_DIR/cmd"
     _OWN_LOCK=1
   else
-    echo "ERROR: pr-review-loop.sh is already running for ${_LOCK_REPO_KEY} PR #${_PR_ARG:-unknown} (concurrent startup race). Exiting to prevent parallel execution." >&2
-    echo "  Lock file: $_LOCK_DIR" >&2
-    echo "  If the process is dead (stale lock from a crash), recover with:" >&2
-    echo "    $_UNLOCK_COMMAND" >&2
-    echo "  Or manually: rm -rf $_LOCK_DIR" >&2
+    workflow_diagnostic "ERROR: pr-review-loop.sh is already running for ${_LOCK_REPO_KEY} PR #${_PR_ARG:-unknown} (concurrent startup race). Exiting to prevent parallel execution." >&2
+    workflow_diagnostic "  Lock file: $_LOCK_DIR" >&2
+    workflow_diagnostic "  If the process is dead (stale lock from a crash), recover with:" >&2
+    workflow_diagnostic "    $_UNLOCK_COMMAND" >&2
+    workflow_diagnostic "  Or manually: rm -rf $_LOCK_DIR" >&2
     print_kv RESULT escalate
     print_kv REASON lock_contention
     print_kv LOCK_DIR "$_LOCK_DIR"
@@ -671,14 +679,17 @@ _interruptible_sleep() {
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/development-workflow/pr-review-loop.sh <pr-number> [--branch name] [--repo owner/repo|product-name] [--product-repo name] [--repo-root path] [--platform greptile] [--platform greptile,devin,pr-agent,coderabbit,coderabbit-cli,local-ai-reviewer,codex-github,claude-code-action,copilot,haystack,bugbot,ronda] [--ready-phase haystack] [--phase-after-clean haystack] [--draft-github-only] [--pre-after-clean-only] [--poll-interval seconds] [--max-wait seconds] [--pre-trigger-wait seconds] [--post-final-summary] [--compare]
+Usage: ./scripts/development-workflow/pr-review-loop.sh <pr-number> [--branch name] [--repo owner/repo|product-name] [--product-repo name] [--repo-root path] [--platform greptile] [--platform greptile,devin,pr-agent,coderabbit,coderabbit-cli,local-ai-reviewer,codex-github,claude-code-action,copilot,haystack,bugbot,ronda] [--ready-phase haystack] [--phase-after-clean haystack] [--draft-github-only] [--pre-after-clean-only] [--poll-interval seconds] [--max-wait seconds] [--pre-trigger-wait seconds] [--post-final-summary] [--retry-local-review-head sha] [--compare]
        ./scripts/development-workflow/pr-review-loop.sh unlock <pr-number> [--repo owner/repo|product-name] [--product-repo name] [--repo-root path]
 
 Runs the automated PR review loop for one or more platforms in sequence. Before
 triggering a new review, each platform checks for existing blocking findings. If
 any platform reports blocking findings, the script stops immediately and exits 1.
-If a platform times out or escalates, the script exits 2. If all configured
-platforms are clean or skipped, the script exits 0. If a second instance is
+If a platform's wait budget runs out with no verdict and no failure evidence
+(No verdict yet), the script stops with RESULT=waiting_on_reviewer and exits 4;
+that is not a failure. If a platform reports failure evidence or escalates
+(Reviewer failed), the script exits 2. If all configured platforms are clean or
+skipped, the script exits 0. If a second instance is
 detected for the same PR number in the same repository, the script emits
 RESULT=escalate with REASON=lock_contention and exits 75 (EX_TEMPFAIL).
 
@@ -711,12 +722,30 @@ Subcommands:
   "Automated Reviewer Loop Summary" comment on every needs_fixes exit, not only
   final/max-cycle exits. Existing callers may keep passing this flag.
 
+--retry-local-review-head <full-lowercase-sha>:
+  Explicitly retry a failed local second pass for this exact PR head after
+  repairing the checkout (use an isolated worktree on the PR branch and pass
+  --branch and --repo-root). Example:
+    pr-review-loop.sh 123 --branch fix/123-example --repo-root /path/to/worktree \
+      --retry-local-review-head <full-40-character-head-sha>
+  Known infrastructure failures and recorded local findings qualify. Publish
+  relevant proof before retrying evidence-only findings; they remain pending
+  until the configured reviewer verifies it. Each explicit invocation reserves
+  a unique attempt before dispatch and spends one slot on both cycle axes,
+  including interrupted reservations. Historical entries keep their previous
+  accounting. The retry verifies the reviewed/live head and current evidence.
+  It never marks a failure clean or clears review threads. A failed retry remains blocked by default;
+  another attempt requires another explicit invocation after repair.
+
 --compare:
   Run all configured platforms to completion regardless of individual verdicts
   (disables the short-circuit on the first blocking platform). After all platforms
-  run, the overall exit code and RESULT are identical to what normal mode would
-  produce: the first platform that would have blocked in config order governs.
-  Per-platform verdicts are emitted as COMPARE_VERDICT_<n>_PLATFORM /
+  run, the overall exit code and RESULT follow the cross-platform precedence:
+  a failed reviewer (escalate) first, then findings (needs_fixes/needs_rerun),
+  then No verdict yet (waiting_on_reviewer), then clean or skipped; ties go to
+  the earliest platform in evaluation order, whose output becomes the overall
+  output. Loop-level escalations (cycle caps, ledger persistence, thread audit)
+  still apply afterwards. Per-platform verdicts are emitted as COMPARE_VERDICT_<n>_PLATFORM /
   COMPARE_VERDICT_<n>_RESULT key=value lines, and one row is appended to
   docs/workflow/retro-metrics-platforms.md. Intended for platform evaluation only —
   not for normal orchestration where early exit is desired.
@@ -746,28 +775,82 @@ Platform selection (in priority order):
      at the repo root
   3. Legacy review.platforms / review.phase_after_clean compatibility mapping
 
+Per-platform wait budgets:
+  Each platform waits for its own budget, resolved in this order:
+    1. --max-wait <seconds> — one-run override for every platform; must be a
+       whole number of seconds from 1 to 999999, otherwise the run is refused
+       (exit 64) before any review request is posted.
+    2. review.wait_budgets.<platform> in .ai-dev-workflow.yaml (whole seconds,
+       1-999999; an invalid value warns and falls back to the default). For
+       codex-github, CODEX_GITHUB_MAX_WAIT takes precedence over the YAML value.
+       A claude-code-action value above 3600 warns and falls back to the
+       default (the companion's own maximum).
+    3. The built-in default: bugbot 2400 s, codex-github 1800 s, every other
+       platform 1200 s.
+  The resolved budgets are printed once as
+  PLATFORM_WAIT_BUDGETS=<platform>:<seconds>:<source>[:<adjustment>],…
+  with source override|configured|default and adjustment
+  documentation_branch|large_diff. Platforms run one after another, so a run's
+  worst-case wait is the sum of its platforms' budgets (plus one automatic
+  re-wait by the runner). The canonical statement of budgets, outcome classes,
+  precedence, the re-wait, and the reviewer-failed label rule is "Reviewer wait
+  budgets and outcome classes" in
+  docs/workflow/development-workflow/protocols/93-automated-reviewer-loop-protocol.md.
+
+Outcome classes (issue #1789):
+  Verdict received  clean, needs_fixes, needs_rerun.
+  No verdict yet    the budget ran out with no verdict and no failure evidence:
+                    RESULT=waiting_on_reviewer REASON=reviewer-no-verdict-yet
+                    (exit 4), or Codex GitHub's codex-github-review-pending /
+                    codex-github-reaction-without-review. Never applies
+                    reviewer-failed. Four expired waits stay non-blocking kept
+                    skips with NO_VERDICT_YET=1: devin no_check_run, coderabbit
+                    no_review, coderabbit-cli timeout, pr-agent no_review.
+  Reviewer failed   RESULT=escalate, including a reviewer's own failed or
+                    timed-out run (bugbot-run-timed-out,
+                    claude_code_action_run_failed, devin_run_failed,
+                    coderabbit_status_failed, pr_agent_run_failed).
+  Precedence across platforms (--compare): Reviewer failed, then findings, then
+  No verdict yet, then clean/skipped; ties go to the earliest platform.
+  reviewer-failed is reconciled after every run that evaluated reviewers: added
+  when any platform in this run carries failure evidence (an escalate other
+  than rate_limited, or a skip with reason unavailable, thread-check-failed,
+  forbidden, unauthorized, no_output, invalid_json, ambiguous_output, or
+  cli_failed), removed otherwise — including runs that replay a recorded clean
+  verdict.
+  Evidence counts for the current head only when it is bound to it: check runs
+  and statuses read from commits/<head>, reviews with commit_id == head, review
+  comments with original_commit_id == head, issue comments that answer a
+  request recorded for the head (PR-Agent: its head marker or binding run).
+
 Branch-type-aware default timeout:
   On spec/* and implementation-plan/* branches, Devin has no trigger condition and
-  exits immediately with REASON=no_check_run. To avoid wasting the full 20-minute
-  default wait budget on these branches, the script automatically reduces
-  --max-wait to PR_REVIEW_LOOP_DOC_MAX_WAIT seconds (default: 180) and
-  --poll-interval to 30 s when the branch matches spec/* or
-  implementation-plan/* and the caller did not pass the respective flag
-  explicitly. poll_interval is also reduced when needed so it stays below
-  max_wait — the per-loop timeout check requires elapsed >= max_wait, which can
-  only fire after at least one poll_interval has elapsed. Pass --max-wait and/or
-  --poll-interval explicitly to override either value.
+  exits immediately with REASON=no_check_run. Devin is the only platform that does
+  not review these branches, so only Devin's built-in default is reduced to
+  PR_REVIEW_LOOP_DOC_MAX_WAIT seconds (default: 180) there; a configured Devin
+  value or --max-wait is never reduced, and every other platform keeps its own
+  budget on these branches.
+
+Poll interval:
+  --poll-interval when given; otherwise CODEX_GITHUB_POLL_INTERVAL (default
+  60 s) for codex-github only, 30 s for other platforms on spec/* and
+  implementation-plan/* branches, and 120 s elsewhere. The interval is reduced
+  when needed so it stays below the platform's budget — the per-loop timeout
+  check requires elapsed >= budget, which can only fire after at least one poll
+  interval has elapsed.
 
 Large-diff poll-window extension:
   CodeRabbit takes significantly longer to post its review on PRs with a large
   number of changed files (e.g., release PRs or sync-template PRs). When the
-  caller did not pass --max-wait explicitly, the script fetches the PR's changed-
-  files count and extends max_wait when it exceeds a threshold.
+  caller did not pass --max-wait explicitly and the branch is not spec/* or
+  implementation-plan/*, the script fetches the PR's changed-files count and,
+  when it exceeds a threshold, lengthens every platform budget below
+  LARGE_DIFF_MAX_WAIT to that value (it never shortens a budget).
 
   Environment variables (both optional):
     LARGE_DIFF_THRESHOLD  — changed-files count above which the extension applies
                             (default: 50; must be a positive integer)
-    LARGE_DIFF_MAX_WAIT   — extended max_wait in seconds for large-diff PRs
+    LARGE_DIFF_MAX_WAIT   — extended wait budget in seconds for large-diff PRs
                             (default: 2400, i.e. 40 minutes; must be a positive integer)
 
   The extension is suppressed when --max-wait is passed explicitly. The emitted
@@ -811,7 +894,37 @@ Outputs stable key=value lines including:
     or GH_REPO count as explicit. Origins are compared, not checkouts: pass
     --repo-root so local work also runs in the item checkout.
   CHANGED_FILES_COUNT=<n> (PR's changed-files count, or -1 when the fetch failed)
-  LARGE_DIFF_EXTENDED=1 (present and set to 1 when max_wait was extended for a large-diff PR)
+  LARGE_DIFF_EXTENDED=1 (present and set to 1 when at least one platform budget was extended for a large-diff PR)
+  PLATFORM_WAIT_BUDGETS=<platform>:<seconds>:<source>[:<adjustment>],… (per-platform wait budgets)
+  Per dispatched platform <n> (issue #1789):
+    PLATFORM_<n>_OUTCOME_CLASS=verdict_received|no_verdict_yet|reviewer_failed|existing_handling|skipped_failure_evidence|skipped
+    PLATFORM_<n>_WAIT_BUDGET_SECONDS / _WAIT_BUDGET_SOURCE (override|configured|default)
+      / _WAIT_BUDGET_ADJUSTMENT (none|documentation_branch|large_diff)
+    PLATFORM_<n>_REQUESTED_AT=<iso8601> / PLATFORM_<n>_REQUESTED_AT_SOURCE=request|wait_start
+    PLATFORM_<n>_REQUEST_REF=<comment or workflow run id> (only when the platform recorded one)
+    PLATFORM_<n>_LATENCY_SECONDS (verdict, failure, existing handling)
+      | PLATFORM_<n>_WAITED_SECONDS (No verdict yet) | PLATFORM_<n>_ELAPSED_SECONDS (skip)
+    PLATFORM_<n>_VERDICT_REUSED=1 (a #1692 replay; no budget, request, or seconds key)
+    The summary comment's "Reviewer timing" section and the ledger's
+    platform_results[] records carry the same values (additive keys).
+  RESULT=waiting_on_reviewer REASON=reviewer-no-verdict-yet (exit 4; No verdict yet)
+    NO_VERDICT_YET=1 and WAIT_EXPIRED_DETAIL=<detail> in the platform output
+      (kept skips print NO_VERDICT_YET=1 and
+      DISPLAY_RESULT=no verdict yet (non-blocking skip: <reason>) instead)
+    With a waiting result whose reason is reviewer-no-verdict-yet,
+    codex-github-review-pending, or codex-github-reaction-without-review:
+    NO_VERDICT_REWAIT=available|used|untracked (available: the runner may re-run
+      the loop once, immediately, with the same PR_REVIEW_LOOP_RUN_ID; used: that
+      re-wait already ran; untracked: no stable run id, unknown head, unreadable
+      ledger, or the summary could not be persisted — stop without re-waiting)
+    PENDING_REVIEWER=<platform>  PENDING_REVIEW_HEAD_SHA=<sha>
+    PENDING_REVIEW_REQUESTED_AT=<iso8601> / PENDING_REVIEW_WAITED_SECONDS=<n> (when recorded)
+    NO_FAILURE_DETECTED=1|0 (0 when any platform in this run carried failure
+      evidence; reviewer-failed is then applied)
+    FAILED_PEER_PLATFORMS=<comma-separated platforms> (only when NO_FAILURE_DETECTED=0
+      and the platforms can be named)
+    A re-wait run adopts the request the earlier run recorded for the same run id
+    and head and posts no duplicate review request.
   REASON=late_review_threads (when post-clean recheck finds new unresolved threads)
   COMPARE_MODE=1 (when --compare is active)
   COMPARE_VERDICT_<n>_PLATFORM / COMPARE_VERDICT_<n>_RESULT (when --compare is active)
@@ -831,14 +944,33 @@ Outputs stable key=value lines including:
   PHASE_AFTER_CLEAN_SKIP_REASON=<result> (emitted when the phase never starts)
   PHASE_AFTER_CLEAN_NET_NEW_BLOCKER=0|1 (compatibility alias for READY_PHASE_NET_NEW_BLOCKER)
   LOCAL_SECOND_PASS=0|1 (1 when a second local pass ran before the ready-phase gate)
-  LOCAL_SECOND_PASS_REASON=not_required|head_changed|prior_findings|no_evidence|no_local_reviewer|failed_for_head|head_moved_during_pass|local_pass_unavailable
+  LOCAL_SECOND_PASS_REASON=not_required|head_changed|prior_findings|no_evidence|no_local_reviewer|failed_for_head|review_inputs_changed|infrastructure_retry|head_moved_during_pass|local_pass_unavailable|human_override
     (head_moved_during_pass: live PR head != loop_head_sha on a proceed path,
     including not_required/no_local_reviewer when no pass ran, and after a
-    clean pass; aggregate REASON remains head_moved_during_run)
+    clean pass; aggregate REASON remains head_moved_during_run;
+    failed_for_head: a failed review on this head refuses while the head and
+    the review inputs are unchanged (#1853);
+    review_inputs_changed: every needs_fixes failure on this head reviewed a
+    different PR body/comment evidence snapshot, so the head is re-reviewed;
+    infrastructure_retry: the one bounded retry after a timeout/crash on this head;
+    human_override: a valid human override for this head stood in for the pass)
   LOCAL_BLOCKER_CONFIRMATION=0|1 (1 when a local-ai-reviewer needs_fixes verdict
     required a same-head confirmation pass before it could block the loop)
   LOCAL_BLOCKER_CONFIRMATION_REASON=not_required|confirmed|local_finding_unconfirmed|local_blocker_confirmation_unavailable|head_moved_during_pass
   LOCAL_BLOCKER_CONFIRMATION_RESULT=<result> (emitted when a confirmation pass ran)
+  Human override of local-ai-reviewer (#2116): when a PR comment opens with
+    <!-- reviewer-loop-human-override:v1 {"platform":"local-ai-reviewer","head":"<sha>","reason":"<why>"} -->
+    and its author is a live write/maintain/admin User, local-ai-reviewer is not
+    run on that head and reports, per platform:
+    RESULT=skipped REASON=human_override REVIEWED_HEAD=<head>
+    HUMAN_OVERRIDE_BY=<login> HUMAN_OVERRIDE_HEAD=<head> HUMAN_OVERRIDE_REASON=<reason>
+    HUMAN_OVERRIDE_JSON=<object>; the ledger record carries human_override and
+    the summary comment lists it. A marker for another head has no effect.
+  PR-Agent verification that needs local-ai-reviewer but cannot get it (not
+    configured, disabled, failed on the head without an explicit retry):
+    RESULT=escalate REASON=pr_agent_verification_requires_local_reviewer
+    HUMAN_ACTION=<what to do> (a human override does not acknowledge PR-Agent
+    verification items)
   POST_CLEAN_RECHECK=0|1 (1 when the post-clean settle-and-recheck ran)
   POST_CLEAN_RECHECK_SKIP_REASON=<reason> (present only when POST_CLEAN_RECHECK=0: not_clean,
     compare_mode, skip_env, no_thread_posting_platforms, or no_pr_number — so a caller can tell
@@ -887,7 +1019,7 @@ Outputs stable key=value lines including:
                   Resets to 0 at each orchestration-run boundary (i.e. whenever RUN_ID changes).
                   Never reset by a HEAD SHA change alone — see max_cycles below.)
   MAX_CYCLES=<n> (the configured PER-RUN cycle cap; default 10, see PR_REVIEW_LOOP_MAX_CYCLES below)
-  TOTAL_CYCLE_COUNT=<n> (LIFETIME ceiling count — the same distinct-HEAD-SHA fixer-dispatch count as
+  TOTAL_CYCLE_COUNT=<n> (LIFETIME ceiling count — historical deduplicated fixer cycles plus distinct reserved retry attempts, as
                   CYCLE_COUNT, but across the PR's ENTIRE review-loop lifetime regardless of RUN_ID;
                   never resets. -1 when the ledger could not be read reliably (always -1 exactly when
                   CYCLE_COUNT is also -1 — both come from the same ledger read).)
@@ -913,8 +1045,7 @@ Outputs stable key=value lines including:
                   disabling both cap backstops indefinitely for this PR.)
   REASON=ledger_persist_failed (RESULT=escalate, exit 2; emitted when this cycle's own
                   reviewer_loop_history.v1 ledger entry could not be reliably written — either
-                  because both the PATCH to the existing summary comment and the create-fallback
-                  failed, OR because the pre-write READ of the existing comment failed (which makes
+                  because comment creation or independent readback failed, OR because the pre-write READ of the existing comment failed (which makes
                   the write fall back to an "unavailable" stub that silently drops this cycle's entry
                   even when the stub itself is posted successfully) — while this cycle's own result
                   was needs_fixes or needs_rerun. Without this check, the caller would dispatch a
@@ -930,7 +1061,8 @@ Outputs stable key=value lines including:
   EXPENSIVE_GATE_PLATFORM / EXPENSIVE_GATE_RESULT / EXPENSIVE_GATE_REASON / EXPENSIVE_GATE_HEAD
   EXPENSIVE_GATE_DEFERRALS / EXPENSIVE_GATE_MAX_DEFERRALS
                   Emitted per expensive platform (currently codex-github) immediately before dispatch.
-                  RESULT is dispatched|deferred|forced|deferral_cap. Conditions are evaluated in order:
+                  RESULT is dispatched|deferred|forced|deferral_cap|config_error. Conditions are
+                  evaluated in order:
                   (1) local-ai-reviewer configured and current-head clean evidence,
                   (2) every preceding peer (same-bucket non-expensive + earlier buckets) has
                   acceptable evidence (clean, or skipped with allow-listed reason),
@@ -946,11 +1078,17 @@ Outputs stable key=value lines including:
                   gate still runs again immediately before run_platform_review. Deferrals are bounded
                   by PR_REVIEW_LOOP_MAX_EXPENSIVE_DEFERRALS
                   (default 3, head-scoped occurrence count); at the cap the loop escalates.
-  EXPENSIVE_GATE_ESCALATION=expensive_gate_deferral_cap|expensive_gate_deferral_budget_unreadable
-                  Emitted ONLY when EXPENSIVE_GATE_RESULT=deferral_cap — exhausted budget vs
-                  unreadable ledger. Absent otherwise.
+                  When local-ai-reviewer is absent from the configured platform lists
+                  (EXPENSIVE_GATE_REASON=local_reviewer_not_configured), condition (1) can never
+                  be met: the gate returns RESULT=config_error and the loop escalates at once
+                  without deferring or spending deferral budget (issue #1817).
+  EXPENSIVE_GATE_ESCALATION=expensive_gate_deferral_cap|expensive_gate_deferral_budget_unreadable|
+                            expensive_gate_local_reviewer_not_configured
+                  Emitted ONLY when EXPENSIVE_GATE_RESULT=deferral_cap (exhausted budget vs
+                  unreadable ledger) or config_error (local reviewer not configured). Absent otherwise.
   REASON=expensive_gate_deferred (RESULT=needs_fixes; expensive reviewer held back)
   REASON=expensive_gate_deferral_cap|expensive_gate_deferral_budget_unreadable (RESULT=escalate)
+  REASON=expensive_gate_local_reviewer_not_configured (RESULT=escalate; configuration error)
   STAGE_SKIP_ENABLED=0|1
   STAGE_SKIP_DISABLED_REASON=disabled_by_env|compare_mode|explicit_platform_selection|head_unknown|history_unavailable
   STAGE_SKIPPED_PLATFORMS=<comma-separated platforms>
@@ -1035,7 +1173,8 @@ Environment variables:
   PR_REVIEW_LOOP_FORCE_EXPENSIVE_REVIEWERS=1
                                      Bypass the expensive-reviewer gate for manual escalation. The gate still
                                      evaluates and emits EXPENSIVE_GATE_* with RESULT=forced and the reason it
-                                     would have deferred; justify use in the PR.
+                                     would have deferred (including local_reviewer_not_configured); justify use
+                                     in the PR.
   PR_REVIEW_LOOP_EXPENSIVE_OVERRIDE_JUSTIFICATION=<text>
                                      Required non-empty justification when PR_REVIEW_LOOP_FORCE_EXPENSIVE_REVIEWERS=1.
                                      Posted idempotently to the PR under <!-- expensive-review-override -->.
@@ -1246,7 +1385,7 @@ expensive_gate_resolve_max_deferrals() {
     source="default"
   fi
   if ! [[ "$configured" =~ ^[1-9][0-9]{0,5}$ ]]; then
-    echo "WARN: PR_REVIEW_LOOP_MAX_EXPENSIVE_DEFERRALS value '$configured' (source: $source) is not a positive integer within the supported range (1-999999); defaulting to 3" >&2
+    workflow_diagnostic "WARN: configuration validation error; key=PR_REVIEW_LOOP_MAX_EXPENSIVE_DEFERRALS" >&2
     configured=3
   fi
   printf '%s\n' "$configured"
@@ -1277,13 +1416,15 @@ expensive_gate_local_ai_configured() {
       fi
     done
   else
+    local resolved_configured_platforms
+    resolved_configured_platforms="$(reviewer_loop_repo_configured_platforms)" || return 2
     while IFS= read -r configured_line; do
       configured_line="$(trim "$configured_line")"
       if [ "$configured_line" = "local-ai-reviewer" ]; then
         printf '1\n'
         return 0
       fi
-    done < <(reviewer_loop_repo_configured_platforms)
+    done <<< "$resolved_configured_platforms"
   fi
   printf '0\n'
 }
@@ -1345,14 +1486,14 @@ reviewer_loop_local_platform_record_for_head() {
   if ! declare -p platform_result_records >/dev/null 2>&1; then
     return 1
   fi
-  for record in "${platform_result_records[@]}"; do
+  for record in ${platform_result_records[@]+"${platform_result_records[@]}"}; do
     platform="$(printf '%s' "$record" | jq -r '.platform // ""' 2>/dev/null)" || platform=""
     [ "$platform" = "local-ai-reviewer" ] || continue
     result="$(printf '%s' "$record" | jq -r '.result // ""' 2>/dev/null)" || result=""
     reason="$(printf '%s' "$record" | jq -r '.reason // ""' 2>/dev/null)" || reason=""
     reviewed_head=""
     if declare -p platform_reviewed_heads >/dev/null 2>&1; then
-      for entry in "${platform_reviewed_heads[@]}"; do
+      for entry in ${platform_reviewed_heads[@]+"${platform_reviewed_heads[@]}"}; do
         if [ "${entry%%:*}" = "local-ai-reviewer" ]; then
           reviewed_head="${entry#*:}"
           break
@@ -1777,6 +1918,21 @@ expensive_gate_unresolved_threads_status() {
 # Does NOT call pr-ci-loop.sh. Collapses statusCheckRollup duplicates to the
 # latest entry per check key (normalize_status_check_rollup, workflow-lib.sh) before
 # excluding reviewer-owned names and classifying.
+#
+# Also excludes the `Reviewer-loop completion guard (#<pr>)` commit status
+# (posted by .github/workflows/pr-policy.yml; issue #1879): only a
+# StatusContext whose context is exactly that PR-scoped format, so a check
+# that merely starts with the same words is still evaluated. That
+# status reports THIS loop's own last summary result: it stays `failure` until
+# a clean summary is posted, and a clean summary needs this gate to pass
+# first. Counting it as a baseline check deadlocks the expensive reviewer
+# after any non-clean run, so it is not a baseline check here.
+#
+# The `policy` CheckRun of the `PR policy` workflow (issue #151) is excluded
+# for the same reason: it is the job that posts that status and exits
+# non-zero when the latest summary is not clean, so it stays red until a
+# clean summary exists. pr-ci-loop.sh still counts it.
+EXPENSIVE_GATE_COMPLETION_GUARD_REGEX='^Reviewer-loop completion guard \(#[0-9]+\)$'
 expensive_gate_baseline_checks_status() {
   local pr_number_arg="$1"
   local payload=""
@@ -1799,7 +1955,7 @@ expensive_gate_baseline_checks_status() {
   fi
 
   live_head="$(printf '%s\n' "$payload" | jq -r '.headRefOid // ""' 2>/dev/null)" || live_head=""
-  reviewer_names="$(configured_reviewer_check_names_json "")" || reviewer_names='[]'
+  reviewer_names="$(configured_reviewer_check_names_json "")" || return 2
 
   if ! normalized_json="$(
     printf '%s\n' "$payload" | normalize_status_check_rollup 2>/dev/null
@@ -1809,12 +1965,23 @@ expensive_gate_baseline_checks_status() {
   fi
 
   if ! baseline_json="$(
-    printf '%s\n' "$normalized_json" | jq --argjson reviewer_names "$reviewer_names" '
+    printf '%s\n' "$normalized_json" | jq \
+      --argjson reviewer_names "$reviewer_names" \
+      --arg guard_regex "$EXPENSIVE_GATE_COMPLETION_GUARD_REGEX" "$CONFIGURED_REVIEWER_CHECK_JQ"'
       [
         .[]
         | select(
             (.name // .context // .workflowName // "unknown") as $check_name
-            | ($reviewer_names | index($check_name) | not)
+            | (configured_reviewer_check($reviewer_names) | not)
+              and (
+                ((.__typename // "") == "StatusContext"
+                  and ($check_name | test($guard_regex))) | not
+              )
+              and (
+                ((.__typename // "") == "CheckRun"
+                  and ($check_name == "policy")
+                  and ((.workflowName // "") == "PR policy")) | not
+              )
           )
       ]
     ' 2>/dev/null
@@ -1834,8 +2001,8 @@ expensive_gate_baseline_checks_status() {
           ) then
         "pending"
       elif any(
-            ((.conclusion // "") != "" and (.conclusion // "" | ascii_upcase) as $c
-              | ($c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL" and $c != "NONE"))
+            ((.conclusion // "" | ascii_upcase) as $c
+              | ($c != "" and $c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL" and $c != "NONE"))
             or ((.state // "" | ascii_upcase) as $s
               | ($s == "FAILURE" or $s == "ERROR"))
           ) then
@@ -1895,7 +2062,7 @@ expensive_gate_deferral_count() {
 
   json="$(printf '%s\n' "$body" | reviewer_loop_history_extract_latest_json)"
   if [ -z "$json" ]; then
-    if printf '%s\n' "$body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; then
+    if grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$body"; then
       printf '%s\n' '-1'
     else
       printf '0\n'
@@ -1931,7 +2098,8 @@ expensive_gate_deferral_count() {
 
 # expensive_reviewer_gate <pr_number> <platform> <head_sha> [peer_scope]
 #
-# Returns 0 to dispatch, 1 to defer/escalate. Emits EXPENSIVE_GATE_* keys.
+# Returns 0 to dispatch, 1 to defer/escalate, 2 on failed configuration lookup
+# before evidence/force policy. Emits EXPENSIVE_GATE_* keys for valid inputs.
 # Stops at the first unmet condition so the reason names a single cause.
 # peer_scope: full (default) | earlier_buckets (ready-phase preflight).
 expensive_reviewer_gate() {
@@ -1946,7 +2114,7 @@ expensive_reviewer_gate() {
   local result_clean=""
   local peer_reason=""
   local threads_status="" threads_count="" threads_head=""
-  local checks_state="" checks_head=""
+  local checks_state="" checks_head="" checks_snapshot=""
   local gate_result=""
   local escalation=""
 
@@ -1955,7 +2123,7 @@ expensive_reviewer_gate() {
   expensive_gate_last_reason=""
   expensive_gate_last_result=""
 
-  configured="$(expensive_gate_local_ai_configured)"
+  configured="$(expensive_gate_local_ai_configured)" || return 2
   head_current="$(expensive_gate_local_ai_head_current "$head_sha")"
   local local_outcome_class="" infra_deferrals=""
   result_clean="$(expensive_gate_local_ai_result_clean)"
@@ -2036,7 +2204,8 @@ expensive_reviewer_gate() {
   fi
 
   if [ -z "$reason" ]; then
-    read -r checks_state checks_head < <(expensive_gate_baseline_checks_status "$pr_number_arg" "$head_sha") || true
+    checks_snapshot="$(expensive_gate_baseline_checks_status "$pr_number_arg" "$head_sha")" || return 2
+    read -r checks_state checks_head <<< "$checks_snapshot" || true
     if [ -z "${checks_state:-}" ] || [ "$checks_state" = "unavailable" ]; then
       reason="evidence_unavailable_checks"
     elif [ -z "${checks_head:-}" ] || [ "$checks_head" != "$head_sha" ]; then
@@ -2078,6 +2247,19 @@ expensive_reviewer_gate() {
       reviewer_loop_post_expensive_override_justification "${pr_number:-}" \
         "${PR_REVIEW_LOOP_EXPENSIVE_OVERRIDE_JUSTIFICATION}"
       return 0
+    fi
+    # Issue #1817: a missing local-ai-reviewer is a repository configuration
+    # error, not a PR defect. No retry can satisfy condition 1, so deferring
+    # would only report needs_fixes with zero findings until the deferral cap.
+    # Escalate at once with a distinct reason and spend no deferral budget.
+    if [ "$reason" = "local_reviewer_not_configured" ]; then
+      gate_result="config_error"
+      escalation="expensive_gate_local_reviewer_not_configured"
+      expensive_gate_last_result="$gate_result"
+      expensive_gate_last_reason="$reason"
+      print_kv EXPENSIVE_GATE_RESULT config_error
+      print_kv EXPENSIVE_GATE_ESCALATION "$escalation"
+      return 1
     fi
     if [ "$deferrals" = "-1" ]; then
       gate_result="deferral_cap"
@@ -2158,19 +2340,15 @@ emit_review_lifecycle_duplicate_warnings() {
   local duplicates
   local duplicate
 
-  [ -f "$config_file" ] || return 0
-
-  duplicates="$(
-    {
-      workflow_config_review_on_draft_runner "$config_file"
-      workflow_config_review_on_draft_github "$config_file"
-      workflow_config_review_on_ready_github "$config_file"
-    } | sort | uniq -d
-  )" || return 0
+  local runners draft ready
+  runners="$(workflow_config_review_on_draft_runner "$config_file")" || return 2
+  draft="$(workflow_config_review_on_draft_github "$config_file")" || return 2
+  ready="$(workflow_config_review_on_ready_github "$config_file")" || return 2
+  duplicates="$(printf '%s\n' "$runners" "$draft" "$ready" | sed '/^$/d' | sort | uniq -d)" || return 2
 
   while IFS= read -r duplicate; do
     [ -z "$duplicate" ] && continue
-    printf 'WARN: review lifecycle config lists reviewer "%s" in more than one bucket; each reviewer should appear only once across on_draft.runner, on_draft.github, and on_ready.github.\n' "$duplicate" >&2
+    printf 'WARN: configuration validation error; key=review\n' | workflow_redact_text >&2
   done <<_REVIEW_DUPLICATE_LINES_
 $duplicates
 _REVIEW_DUPLICATE_LINES_
@@ -2211,7 +2389,7 @@ emit_prefixed_platform_output() {
         continue
         ;;
     esac
-    printf 'PLATFORM_%s_%s=%s\n' "$index" "$key" "$value"
+    print_kv "PLATFORM_${index}_${key}" "$value" || return 2
   done <<< "$kv_output"
 }
 
@@ -2227,7 +2405,7 @@ run_greptile_review() {
   local repo
   local review_comment_id=""
   local review_window_start=""
-  local recent_trigger_comment
+  local recent_trigger_comment=""
   local existing_thumbs_up
   local head_sha=""
   local since_iso=""
@@ -2249,72 +2427,134 @@ run_greptile_review() {
   local comment_count=0
   local index=1
   local blocking_json=""
+  local greptile_read_err_file=""
 
-  trap 'rm -f "${existing_blocking_file:-}" "${blocking_lines_file:-}"' RETURN
+  trap 'rm -f "${existing_blocking_file:-}" "${blocking_lines_file:-}" "${greptile_read_err_file:-}"' RETURN
 
   require_gh
   cd_workflow_repo_root
   repo="$(repo_slug)"
 
   if [ -z "$trigger_author_login" ]; then
-    trigger_author_login="$(gh api user --jq '.login')"
+    trigger_author_login="$(workflow_command_with_safe_stderr gh api user --jq '.login')"
   fi
 
-  recent_trigger_comment="$(
-    gh api "repos/$repo/issues/$pr_number/comments" --paginate \
-      | jq --arg author "$trigger_author_login" \
-          --arg trigger "$trigger_comment" \
-          --argjson max_wait "$max_wait" \
-          '
-            .[]
-            | select(
-                .user.login == $author and
-                .body == $trigger and
-                ((now - (.created_at | fromdateiso8601)) <= $max_wait)
-              )
-            | {id, created_at}
-          ' \
-      | jq -s 'sort_by(.created_at) | last // empty'
-  )"
+  # #1789 (plan D15 greptile row): the head every piece of evidence is bound
+  # to — the loop head, or the PR head read here (as before) when the loop has
+  # none. With neither, nothing can be bound: escalate before posting.
+  head_sha="${loop_head_sha:-}"
+  if reviewer_loop_head_is_unknown_or_invalid "$head_sha"; then
+    if ! head_sha="$(gh api "repos/$repo/pulls/$pr_number" --jq '.head.sha' 2>/dev/null)"; then
+      # A failed read leaves no head to bind to: the escalation below.
+      head_sha=""
+    fi
+  fi
+  if [ -z "$head_sha" ] || [ "$head_sha" = "null" ]; then
+    print_kv RESULT escalate
+    print_kv REASON head-sha-unavailable
+    print_kv PLATFORM "$platform"
+    print_kv PR_NUMBER "$pr_number"
+    print_kv BRANCH "$branch_name"
+    print_kv REVIEW_COMMENT_ID ""
+    print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+    return 2
+  fi
+
+  # #1789 (plan D11 Greptile row): in re-wait mode, reuse the recorded trigger
+  # comment regardless of the reuse window when its reactions can be read; a
+  # bot thumbs-up on it is that request's answer. An empty ref or an
+  # unreadable comment is no observable outstanding request: post as fresh.
+  local greptile_adopted=0
+  if reviewer_loop_rewait_adopts_recorded_request; then
+    local _gr_reactions=""
+    if [ -n "$reviewer_loop_recorded_request_ref" ] \
+        && _gr_reactions="$(gh api "repos/$repo/issues/comments/$reviewer_loop_recorded_request_ref/reactions" 2>/dev/null)" \
+        && printf '%s' "$_gr_reactions" | jq -e 'type == "array"' >/dev/null 2>&1; then
+      greptile_adopted=1
+      review_comment_id="$reviewer_loop_recorded_request_ref"
+      review_window_start="${reviewer_loop_recorded_requested_at:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
+      workflow_diagnostic "INFO: re-wait: adopting the recorded greptile request ${review_comment_id}; not posting a new trigger" >&2
+      print_review_request_keys "$reviewer_loop_recorded_requested_at" "$reviewer_loop_recorded_request_ref"
+    else
+      workflow_diagnostic "WARN: recorded greptile request ${reviewer_loop_recorded_request_ref:-<empty>} on ${loop_head_sha:-the current head} is not readable; requesting a review" >&2
+    fi
+  else
+    reviewer_loop_rewait_log_no_recorded_request "$platform" "${loop_head_sha:-}"
+  fi
+
+  # #1789 (plan D15 greptile row): outside re-wait mode an age-window trigger
+  # is reused only when its id is a request recorded for this head
+  # (reviewer_loop_head_request_refs, from reviewer_loop_head_recorded_request_refs).
+  # A trigger posted while a previous head was the PR head is never reused, so
+  # its late thumbs-up and comments cannot become this head's verdict.
+  if [ "$greptile_adopted" -eq 0 ]; then
+    local _gr_head_refs_json="[]"
+    _gr_head_refs_json="$(printf '%s\n' "${reviewer_loop_head_request_refs:-}" | jq -R 'select(. != "")' | jq -sc '.' 2>/dev/null)" || _gr_head_refs_json="[]"
+    [ -n "$_gr_head_refs_json" ] || _gr_head_refs_json="[]"
+    recent_trigger_comment="$(
+      workflow_command_with_safe_stderr gh api "repos/$repo/issues/$pr_number/comments" --paginate \
+        | jq --arg author "$trigger_author_login" \
+            --arg trigger "$trigger_comment" \
+            --argjson max_wait "$max_wait" \
+            --argjson head_refs "$_gr_head_refs_json" \
+            '
+              .[]
+              | select(
+                  .user.login == $author and
+                  .body == $trigger and
+                  ((now - (.created_at | fromdateiso8601)) <= $max_wait) and
+                  ((.id | tostring) as $id | any($head_refs[]; . == $id))
+                )
+              | {id, created_at}
+            ' \
+        | jq -s 'sort_by(.created_at) | last // empty'
+    )"
+  fi
 
   if [ -n "$recent_trigger_comment" ]; then
     review_comment_id="$(printf '%s\n' "$recent_trigger_comment" | jq -r '.id')"
     review_window_start="$(printf '%s\n' "$recent_trigger_comment" | jq -r '.created_at')"
     existing_thumbs_up="$(
-      gh api "repos/$repo/issues/comments/$review_comment_id/reactions" \
+      workflow_command_with_safe_stderr gh api "repos/$repo/issues/comments/$review_comment_id/reactions" \
         | jq --arg bot "$bot_login" '[.[] | select(.content == "+1" and .user.login == $bot)] | length'
     )"
     if [ "$existing_thumbs_up" -gt 0 ]; then
       review_comment_id=""
       review_window_start=""
+    else
+      # #1789 (plan D12/D15): a reused trigger recorded for this head is this
+      # invocation's request — record its server time and id.
+      workflow_diagnostic "INFO: reusing the greptile trigger ${review_comment_id} recorded for ${head_sha}; not posting a new trigger" >&2
+      print_review_request_keys "$review_window_start" "$review_comment_id"
     fi
   fi
 
   if [ -z "$review_comment_id" ]; then
-    head_sha="$(gh api "repos/$repo/pulls/$pr_number" --jq '.head.sha')"
-    if [ -n "$head_sha" ]; then
-      since_iso="$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.committer.date // empty')"
-    fi
+    since_iso="$(workflow_command_with_safe_stderr gh api "repos/$repo/commits/$head_sha" --jq '.commit.committer.date // empty')"
     if [ -z "$since_iso" ]; then
       since_iso="$(date -u -v-24H +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -d '24 hours ago' +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo '1970-01-01T00:00:00Z')"
     fi
 
+    # #1789 (plan D15 greptile row): pre-trigger findings must also be bound
+    # to the head — review comments by original_commit_id, reviews by
+    # commit_id — not only created after the head commit's committer time.
     existing_comments="$(
-      gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
-        | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+      workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
+        | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
             .[]
-            | select(.user.login == $bot and .created_at > $since)
+            | select(.user.login == $bot and .created_at > $since and bound_review_comment($head))
             | { path, line: (.line // .original_line // 0), body: (.body // ""), commit_id: (.commit_id // "") }
             | @json
           '
     )"
     existing_reviews="$(
-      gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
-        | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+      workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
+        | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
             .[]
             | select(
                 .user.login == $bot and
                 .submitted_at > $since and
+                bound_review($head) and
                 .state == "CHANGES_REQUESTED"
               )
             | { path: "", line: 0, body: (.body // "CHANGES_REQUESTED review without body"), commit_id: (.commit_id // .commitId // "") }
@@ -2358,7 +2598,7 @@ run_greptile_review() {
         [ -z "${blocking_json:-}" ] && continue
         print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
         print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-        print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+        workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
         index=$((index + 1))
       done < "$existing_blocking_file"
       reviewer_loop_print_reviewed_head_from_json_lines < "$existing_blocking_file"
@@ -2368,21 +2608,41 @@ run_greptile_review() {
 
     rm -f "$existing_blocking_file"
     review_window_start="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-    review_comment_id="$(gh api "repos/$repo/issues/$pr_number/comments" --method POST --raw-field body="$trigger_comment" --jq '.id')"
+    local _gr_post_json=""
+    _gr_post_json="$(workflow_command_with_safe_stderr gh api "repos/$repo/issues/$pr_number/comments" --method POST --raw-field body="$trigger_comment")" || _gr_post_json=""
+    review_comment_id="$(printf '%s' "$_gr_post_json" | jq -r 'if type == "object" then (.id // empty | tostring) else empty end' 2>/dev/null)" || review_comment_id=""
+    if [ -n "$review_comment_id" ]; then
+      # #1789 (plan D12): the request this invocation posted — the trigger
+      # comment's server created_at and id.
+      print_review_request_keys \
+        "$(printf '%s' "$_gr_post_json" | jq -r '.created_at // empty' 2>/dev/null || true)" \
+        "$review_comment_id"
+    fi
   fi
 
   if [ -z "$review_comment_id" ]; then
-    echo "Failed to determine review comment ID for PR #$pr_number." >&2
+    workflow_diagnostic "Failed to determine review comment ID for PR #$pr_number." >&2
     return 2
   fi
 
   blocking_lines_file="$(mktemp)"
+  # #1789 (spec BR 2): the reactions poll read's stderr is captured so a
+  # 401/403 refusal ends the wait as greptile-read-denied instead of No
+  # verdict yet. Removed by the RETURN trap above.
+  local greptile_read_denied_detail=""
+  greptile_read_err_file="$(reviewer_loop_gh_read_err_file)"
 
   while :; do
     thumbs_up="$(
-      gh api "repos/$repo/issues/comments/$review_comment_id/reactions" \
+      gh api "repos/$repo/issues/comments/$review_comment_id/reactions" 2>"${greptile_read_err_file:-/dev/null}" \
         | jq --arg bot "$bot_login" '[.[] | select(.content == "+1" and .user.login == $bot)] | length'
     )"
+    if greptile_read_denied_detail="$(reviewer_loop_gh_read_denied "$greptile_read_err_file")"; then
+      rm -f "$blocking_lines_file"
+      print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$greptile_read_denied_detail"
+      print_kv REVIEW_COMMENT_ID "$review_comment_id"
+      return 2
+    fi
 
     if [ "$thumbs_up" -gt 0 ]; then
       break
@@ -2390,25 +2650,28 @@ run_greptile_review() {
 
     if [ "$elapsed" -ge "$max_wait" ]; then
       rm -f "$blocking_lines_file"
-      print_kv RESULT escalate
-      print_kv REASON timeout
+      # #1789 (plan D8 Greptile row): no bot thumbs-up by budget end is
+      # neither a verdict nor failure evidence — No verdict yet.
+      print_no_verdict_yet "$platform" no_acknowledgement "$head_sha" ""
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
       print_kv REVIEW_COMMENT_ID "$review_comment_id"
       print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
-      return 2
+      return 4
     fi
 
     _interruptible_sleep "$poll_interval"
     elapsed=$((elapsed + poll_interval))
   done
 
+  # #1789 (plan D15 greptile row): findings after the thumbs-up count only when
+  # bound to the head, in addition to the request-time filter.
   comments="$(
-    gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$review_window_start" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$review_window_start" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
         .[]
-        | select(.user.login == $bot and .created_at > $since)
+        | select(.user.login == $bot and .created_at > $since and bound_review_comment($head))
         | {
             path,
             line: (.line // .original_line // 0),
@@ -2420,12 +2683,13 @@ run_greptile_review() {
   )"
 
   blocking_reviews="$(
-    gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$review_window_start" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$review_window_start" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
         .[]
         | select(
             .user.login == $bot and
             .submitted_at > $since and
+            bound_review($head) and
             .state == "CHANGES_REQUESTED"
           )
         | {
@@ -2474,7 +2738,7 @@ run_greptile_review() {
       [ -z "${blocking_json:-}" ] && continue
       print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
       print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-      print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+      workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
       index=$((index + 1))
     done < "$blocking_lines_file"
     reviewer_loop_print_reviewed_head_from_json_lines < "$blocking_lines_file"
@@ -2580,6 +2844,12 @@ EOF
   case "$max_retriggers" in
     ''|*[!0-9]*) max_retriggers=1 ;;
   esac
+  # #1789 (plan D5, D11): in re-wait mode the companion must not post any new
+  # trigger — --max-retriggers 0 also disables its async-arrival trigger, and
+  # its own duplicate guard keeps the outstanding current-head trigger.
+  if [ "${reviewer_loop_rewait_mode:-0}" -eq 1 ]; then
+    max_retriggers=0
+  fi
 
   # Keep polling interval bounded by the wait budget to avoid zero-poll attempts
   # when a caller provides poll_interval > max_wait.
@@ -2602,6 +2872,9 @@ EOF
   script_output="$("$reviewer_script" "${reviewer_args[@]}" 2>&1)"
   script_exit=$?
   set -e
+  # #1789 (plan D12): forward the companion's request time (its TRIGGER_TIME)
+  # on every arm.
+  print_review_request_keys "$(kv_value REVIEW_REQUESTED_AT "$script_output")" ""
 
   case "$script_exit" in
     0)
@@ -2836,13 +3109,44 @@ run_claude_code_action_review() {
   if [ "$effective_poll_interval" -gt "$max_wait" ]; then
     effective_poll_interval="$max_wait"
   fi
+  local claude_args=(
+    "$pr_number" "$owner" "$repo_name"
+    --bot-login "$bot_login"
+    --poll-interval "$effective_poll_interval"
+    --max-wait "$max_wait"
+  )
+  # #1789 (plan D11 Claude row): in re-wait mode, hand the recorded run to the
+  # companion to adopt. An accepted fresh dispatch always yields a run id, so a
+  # recorded requested_at with an empty request_ref is not an outstanding run:
+  # pass neither flag and let the companion dispatch.
+  if reviewer_loop_rewait_adopts_recorded_request \
+      && [ -n "$reviewer_loop_recorded_request_ref" ] \
+      && [ -n "$reviewer_loop_recorded_requested_at" ]; then
+    claude_args+=(
+      --adopt-run-id "$reviewer_loop_recorded_request_ref"
+      --adopt-requested-at "$reviewer_loop_recorded_requested_at"
+    )
+  else
+    reviewer_loop_rewait_log_no_recorded_request "$platform" "${loop_head_sha:-}"
+  fi
+  # #1789 (plan D15 claude-code-action row): bind counted reviews to the loop
+  # head — the companion then counts a bot review only when its commit_id is
+  # that head. With no valid loop head the flag is omitted and the companion
+  # keeps its time-bounded count (it rejects a malformed --head-sha).
+  if ! reviewer_loop_head_is_unknown_or_invalid "${loop_head_sha:-}"; then
+    claude_args+=(--head-sha "$loop_head_sha")
+  fi
+  # #1789 (plan D12): capture the companion's stdout (stderr stays discarded)
+  # so its REVIEW_REQUESTED_AT / REVIEW_REQUEST_REF reach the ledger; without
+  # them no Claude request is recorded and every re-wait would re-dispatch.
+  local script_output=""
   set +e
-  "$reviewer_script" "$pr_number" "$owner" "$repo_name" \
-    --bot-login "$bot_login" \
-    --poll-interval "$effective_poll_interval" \
-    --max-wait "$max_wait" >/dev/null 2>&1
+  script_output="$("$reviewer_script" ${claude_args[@]+"${claude_args[@]}"} 2>/dev/null)"
   script_exit=$?
   set -e
+  print_review_request_keys \
+    "$(kv_value REVIEW_REQUESTED_AT "$script_output")" \
+    "$(kv_value REVIEW_REQUEST_REF "$script_output")"
 
   case "$script_exit" in
     0)
@@ -2882,13 +3186,25 @@ run_claude_code_action_review() {
       return 1
       ;;
     2)
+      # #1789 (plan D8 Claude row): the companion exits 2 for a completed run
+      # whose conclusion is not success (and for argument validation), never
+      # for an expired wait. Failure evidence.
       print_kv RESULT escalate
-      print_kv REASON timeout
+      print_kv REASON claude_code_action_run_failed
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
       print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
       return 2
+      ;;
+    4)
+      # #1789 (plan D8 Claude row): no run completed within the budget.
+      print_no_verdict_yet "$platform" run_not_completed "${loop_head_sha:-}" ""
+      print_kv PLATFORM "$platform"
+      print_kv PR_NUMBER "$pr_number"
+      print_kv BRANCH "$branch_name"
+      print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+      return 4
       ;;
     *)
       print_kv RESULT escalate
@@ -2908,7 +3224,9 @@ run_copilot_review() {
   # review state to the standard exit-code contract:
   #   0 → RESULT=clean      (APPROVED or COMMENTED only)
   #   1 → RESULT=needs_fixes (CHANGES_REQUESTED)
-  #   2 → RESULT=escalate   (timeout or Copilot feature unavailable)
+  #   2 → RESULT=escalate   (Copilot feature unavailable, head SHA unavailable)
+  #   4 → RESULT=waiting_on_reviewer (no review on the head within the budget;
+  #       REASON=reviewer-no-verdict-yet, #1789)
   #
   # Env var override:
   #   COPILOT_BOT_LOGIN  — override the default bot login
@@ -2951,6 +3269,8 @@ run_copilot_review() {
 
   # Step 1: Request Copilot as a reviewer (idempotent — GitHub silently
   # deduplicates reviewer requests if Copilot is already requested).
+  local copilot_requested_at
+  copilot_requested_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
   set +e
   gh api "repos/$owner/$repo_name/pulls/$pr_number/requested_reviewers" \
     --method POST \
@@ -2968,6 +3288,9 @@ run_copilot_review() {
     print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
     return 2
   fi
+  # #1789 (plan D12): the time of the reviewer request (the request API
+  # returns no comment, so no request ref).
+  print_review_request_keys "$copilot_requested_at" ""
 
   # Step 2: Poll the pull-request reviews endpoint until Copilot posts a review.
   local effective_poll_interval="$poll_interval"
@@ -2975,6 +3298,12 @@ run_copilot_review() {
     effective_poll_interval="$max_wait"
   fi
   [ "$effective_poll_interval" -le 0 ] && effective_poll_interval=1
+
+  # #1789 (spec BR 2): the reviews poll read's stderr is captured so a 401/403
+  # refusal ends the wait as copilot-read-denied instead of No verdict yet.
+  local copilot_read_err_file="" copilot_read_denied_detail=""
+  copilot_read_err_file="$(reviewer_loop_gh_read_err_file)"
+  trap 'rm -f "${copilot_read_err_file:-}"' RETURN
 
   while [ "$elapsed" -lt "$max_wait" ]; do
     # Re-fetch the HEAD SHA on each iteration so that if a new commit is pushed
@@ -2985,15 +3314,19 @@ run_copilot_review() {
     _sha_rc=$?
     set -e
     if [ "$_sha_rc" -ne 0 ] || [ -z "$current_sha" ]; then
-      echo "WARN: could not refresh HEAD SHA for PR $pr_number (exit $_sha_rc) — falling back to initial SHA $head_sha" >&2
+      workflow_diagnostic "WARN: could not refresh HEAD SHA for PR $pr_number (exit $_sha_rc) — falling back to initial SHA $head_sha" >&2
       current_sha="$head_sha"
     fi
     unset _sha_rc
     set +e
-    review_state="$(gh api --paginate "repos/$owner/$repo_name/pulls/$pr_number/reviews" 2>/dev/null \
+    review_state="$(gh api --paginate "repos/$owner/$repo_name/pulls/$pr_number/reviews" 2>"${copilot_read_err_file:-/dev/null}" \
       | jq -rs --arg login "$bot_login" --arg sha "$current_sha" \
         '[ .[] | .[] | select(.user.login == $login and .commit_id == $sha) ] | last | .state // empty')"
     set -e
+    if copilot_read_denied_detail="$(reviewer_loop_gh_read_denied "$copilot_read_err_file")"; then
+      print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$copilot_read_denied_detail"
+      return 2
+    fi
 
     case "$review_state" in
       APPROVED)
@@ -3060,7 +3393,7 @@ run_copilot_review() {
         # review_state is empty — gh api or jq failed under set +e.
         # Log a warning so the failure is visible; continue polling rather
         # than escalating on a single transient error.
-        echo "WARN: review state API call returned empty for PR $pr_number SHA $current_sha — retrying in ${effective_poll_interval}s" >&2
+        workflow_diagnostic "WARN: review state API call returned empty for PR $pr_number SHA $current_sha — retrying in ${effective_poll_interval}s" >&2
         ;;
     esac
 
@@ -3068,14 +3401,14 @@ run_copilot_review() {
     elapsed=$(( elapsed + effective_poll_interval ))
   done
 
-  # Timeout — no review posted within max_wait.
-  print_kv RESULT escalate
-  print_kv REASON timeout
+  # #1789 (plan D8 Copilot row): no review bound to the head within the
+  # budget — No verdict yet, never a failure.
+  print_no_verdict_yet "$platform" review_not_submitted "${current_sha:-$head_sha}" ""
   print_kv PLATFORM "$platform"
   print_kv PR_NUMBER "$pr_number"
   print_kv BRANCH "$branch_name"
   print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
-  return 2
+  return 4
 }
 
 run_ronda_review() {
@@ -3114,8 +3447,10 @@ run_ronda_review() {
   #   2 → RESULT=escalate    (conclusion=success with a missing, duplicated,
   #                           or unparseable severity line; conclusion=failure
   #                           — a pass failure, not a code finding; any other
-  #                           terminal conclusion; timeout;
+  #                           terminal conclusion;
   #                           head-sha-unavailable; fetch-failed)
+  #   4 → RESULT=waiting_on_reviewer (no completed check run within the budget;
+  #                           REASON=reviewer-no-verdict-yet, #1789)
   #
   # Env var overrides:
   #   RONDA_CHECK_NAME  — override check-run name (default: "Ronda review")
@@ -3167,7 +3502,7 @@ run_ronda_review() {
     _sha_rc=$?
     set -e
     if [ "$_sha_rc" -ne 0 ] || [ -z "$current_sha" ]; then
-      echo "WARN: run_ronda_review: could not refresh HEAD SHA for PR $pr_number (exit $_sha_rc) — falling back to initial SHA $head_sha" >&2
+      workflow_diagnostic "WARN: run_ronda_review: could not refresh HEAD SHA for PR $pr_number (exit $_sha_rc) — falling back to initial SHA $head_sha" >&2
       current_sha="$head_sha"
     fi
 
@@ -3186,7 +3521,7 @@ run_ronda_review() {
     fetch_rc=$?
     set -e
     if [ "$fetch_rc" -ne 0 ]; then
-      echo "WARN: run_ronda_review: check-run fetch/parse failed for PR #$pr_number (SHA=$current_sha)" >&2
+      workflow_diagnostic "WARN: run_ronda_review: check-run fetch/parse failed for PR #$pr_number (SHA=$current_sha)" >&2
       print_kv RESULT escalate
       print_kv REASON fetch-failed
       print_kv PLATFORM "$platform"
@@ -3247,7 +3582,7 @@ run_ronda_review() {
           severity_line_count="$(printf '%s\n' "$severity_lines" | wc -l | tr -d ' ')"
         fi
         if [ "$candidate_count" -ne 1 ] || [ "$severity_line_count" -ne 1 ]; then
-          echo "WARN: run_ronda_review: check run concluded success but its summary has $candidate_count severity line candidate(s), $severity_line_count well-formed (expected exactly 1 of each) for PR #$pr_number (SHA=$current_sha)" >&2
+          workflow_diagnostic "WARN: run_ronda_review: check run concluded success but its summary has $candidate_count severity line candidate(s), $severity_line_count well-formed (expected exactly 1 of each) for PR #$pr_number (SHA=$current_sha)" >&2
           print_kv RESULT escalate
           print_kv REASON ronda_severity_unparseable
           print_kv REVIEWED_HEAD "$current_sha"
@@ -3298,8 +3633,9 @@ run_ronda_review() {
         # length-capped so it cannot break the key=value output contract.
         local ronda_title
         ronda_title="$(printf '%s' "$fetch_output" | jq -r '.output.title // ""' 2>/dev/null)" || ronda_title=""
+        ronda_title="$(printf '%s' "$ronda_title" | workflow_redact_text)" || return 2
         ronda_title="$(printf '%s' "$ronda_title" | tr '\r\n' '  ' | cut -c1-200)"
-        echo "WARN: run_ronda_review: Ronda pass failed for PR #$pr_number (SHA=$current_sha): ${ronda_title:-<no title>}" >&2
+        workflow_diagnostic "WARN: run_ronda_review: Ronda pass failed for PR #$pr_number (SHA=$current_sha): ${ronda_title:-<no title>}" >&2
         print_kv RESULT escalate
         print_kv REASON ronda_pass_failed
         print_kv RONDA_CHECK_TITLE "$ronda_title"
@@ -3315,7 +3651,7 @@ run_ronda_review() {
         # neutral, cancelled, skipped, timed_out, stale) — Ronda's contract
         # emits only success/failure, so fail closed rather than guess
         # whether it means clean or blocking.
-        echo "WARN: run_ronda_review: unexpected check-run conclusion '$conclusion' for PR #$pr_number (SHA=$current_sha)" >&2
+        workflow_diagnostic "WARN: run_ronda_review: unexpected check-run conclusion '$conclusion' for PR #$pr_number (SHA=$current_sha)" >&2
         print_kv RESULT escalate
         print_kv REASON ronda_unexpected_conclusion
         print_kv PLATFORM "$platform"
@@ -3327,21 +3663,21 @@ run_ronda_review() {
     esac
   done
 
-  # Timeout — no completed check run observed within max_wait.
-  print_kv RESULT escalate
-  print_kv REASON timeout
+  # #1789 (plan D8 Ronda row): no completed check run on the head within the
+  # budget — No verdict yet. A completed failure keeps ronda_pass_failed above.
+  print_no_verdict_yet "$platform" check_not_completed "${current_sha:-$head_sha}" ""
   print_kv PLATFORM "$platform"
   print_kv PR_NUMBER "$pr_number"
   print_kv BRANCH "$branch_name"
   print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
-  return 2
+  return 4
 }
 
 bugbot_return_disabled() {
   local pr_number="$1"
   local branch_name="$2"
 
-  echo "INFO: Bugbot is disabled for this repository. Enable Bugbot for this repository in the Cursor dashboard, then rerun the reviewer loop." >&2
+  workflow_diagnostic "INFO: Bugbot is disabled for this repository. Enable Bugbot for this repository in the Cursor dashboard, then rerun the reviewer loop." >&2
   print_kv RESULT escalate
   print_kv REASON bugbot-disabled
   print_kv PLATFORM bugbot
@@ -3358,7 +3694,7 @@ bugbot_return_usage_limit() {
   local pr_number="$1"
   local branch_name="$2"
 
-  echo "INFO: Bugbot could not run because the Cursor usage or spend limit was reached. Raise the limit or wait for quota reset, then rerun the reviewer loop." >&2
+  workflow_diagnostic "INFO: Bugbot could not run because the Cursor usage or spend limit was reached. Raise the limit or wait for quota reset, then rerun the reviewer loop." >&2
   print_kv RESULT escalate
   print_kv REASON bugbot-usage-limit
   print_kv PLATFORM bugbot
@@ -3373,14 +3709,14 @@ bugbot_return_usage_limit() {
 
 bugbot_return_explicit_skip() {
   if [ "$#" -ne 2 ]; then
-    echo "ERROR: bugbot_return_explicit_skip requires exactly 2 arguments." >&2
+    workflow_diagnostic "ERROR: bugbot_return_explicit_skip requires exactly 2 arguments." >&2
     return 1
   fi
 
   local pr_number="$1"
   local branch_name="$2"
 
-  echo "WARN: Bugbot explicitly skipped this PR. Treating the skip as a non-blocking warning; no Bugbot review findings were produced." >&2
+  workflow_diagnostic "WARN: Bugbot explicitly skipped this PR. Treating the skip as a non-blocking warning; no Bugbot review findings were produced." >&2
   print_kv RESULT skipped
   print_kv REASON explicit-skip
   print_kv PLATFORM bugbot
@@ -3461,7 +3797,7 @@ bugbot_escalate_for_unavailable_issue_comments() {
   _comments_rc=$?
   set -e
   if [ "$_comments_rc" -ne 0 ]; then
-    echo "WARN: run_bugbot_review: ${context} issue-comment fetch failed for PR #$pr_number" >&2
+    workflow_diagnostic "WARN: run_bugbot_review: ${context} issue-comment fetch failed for PR #$pr_number" >&2
     print_kv RESULT escalate
     print_kv REASON fetch-failed
     print_kv PLATFORM bugbot
@@ -3581,7 +3917,7 @@ bugbot_escalate_if_disabled_without_check_run() {
   _preflight_rc=$?
   set -e
   if [ "$_preflight_rc" -eq 2 ]; then
-    echo "WARN: run_bugbot_review: check-run count fetch failed during disabled preflight for PR #$pr_number" >&2
+    workflow_diagnostic "WARN: run_bugbot_review: check-run count fetch failed during disabled preflight for PR #$pr_number" >&2
     print_kv RESULT escalate
     print_kv REASON fetch-failed
     print_kv PLATFORM bugbot
@@ -3625,10 +3961,16 @@ run_bugbot_review() {
   #   1 → RESULT=needs_fixes (conclusion=failure/action_required, neutral with
   #                           retrievable findings, or existing blocking
   #                           cursor[bot] findings on current head)
-  #   2 → RESULT=escalate   (timeout, unavailable, head-sha-unavailable, or a
-  #                           neutral conclusion whose verdict could not be
-  #                           established — see REASON=bugbot-unverified-verdict
-  #                           and REASON=bugbot-findings-not-retrievable)
+  #   2 → RESULT=escalate   (Bugbot's own timed_out run as
+  #                           REASON=bugbot-run-timed-out, head-sha-unavailable,
+  #                           fetch/trigger failures, or a neutral conclusion
+  #                           whose verdict could not be established — see
+  #                           REASON=bugbot-unverified-verdict and
+  #                           REASON=bugbot-findings-not-retrievable)
+  #   4 → RESULT=waiting_on_reviewer (#1789: the budget ran out with no
+  #                           completed run on the head; REASON=
+  #                           reviewer-no-verdict-yet, WAIT_EXPIRED_DETAIL
+  #                           check_not_completed or check_not_started)
   #
   # Env var overrides:
   #   BUGBOT_BOT_LOGIN        — override bot login (default: "cursor[bot]")
@@ -3693,7 +4035,7 @@ run_bugbot_review() {
 
   # Resolve the commit timestamp to scope findings to this HEAD.
   if ! since_iso="$(bugbot_since_iso_for_sha "$repo" "$head_sha")"; then
-    echo "WARN: run_bugbot_review: could not resolve commit timestamp for PR #$pr_number (SHA=$head_sha) — returning unavailable" >&2
+    workflow_diagnostic "WARN: run_bugbot_review: could not resolve commit timestamp for PR #$pr_number (SHA=$head_sha) — returning unavailable" >&2
     print_kv RESULT escalate
     print_kv REASON fetch-failed
     print_kv PLATFORM "$platform"
@@ -3709,6 +4051,9 @@ run_bugbot_review() {
   # --- Phase 1: Check for existing blocking cursor[bot] findings on current HEAD ---
   # If blocking findings already exist (e.g. from a previous trigger in the same
   # review cycle) return needs_fixes immediately without re-triggering.
+  # #1789 (plan D15 bugbot row): this and the three later review-comment
+  # filters bind a comment by original_commit_id; GitHub moves commit_id to the
+  # newest head while the commented line is unchanged. Reviews keep commit_id.
   set +e
   local _existing_comments_rc=0
   local _existing_reviews_rc=0
@@ -3716,7 +4061,7 @@ run_bugbot_review() {
     gh api "repos/$repo/pulls/$pr_number/comments" --paginate 2>/dev/null \
       | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg sha "$head_sha" '
           .[]
-          | select((.user.login == $bot or .user.login == ($bot + "[bot]")) and .created_at > $since and .commit_id == $sha and .in_reply_to_id == null)
+          | select((.user.login == $bot or .user.login == ($bot + "[bot]")) and .created_at > $since and .original_commit_id == $sha and .in_reply_to_id == null)
           | { path, line: (.line // .original_line // 0), body: (.body // ""), commit_id: (.commit_id // "") }
           | @json
         ' 2>/dev/null
@@ -3742,7 +4087,7 @@ run_bugbot_review() {
   _existing_reviews_rc=$?
   set -e
   if [ "$_existing_comments_rc" -ne 0 ] || [ "$_existing_reviews_rc" -ne 0 ]; then
-    echo "WARN: run_bugbot_review: existing finding fetch/parse failed for PR #$pr_number — returning unavailable" >&2
+    workflow_diagnostic "WARN: run_bugbot_review: existing finding fetch/parse failed for PR #$pr_number — returning unavailable" >&2
     print_kv RESULT escalate
     print_kv REASON fetch-failed
     print_kv PLATFORM "$platform"
@@ -3769,7 +4114,7 @@ run_bugbot_review() {
       set -e
       if [ "$_bb_disabled_rc" -eq 2 ]; then
         rm -f "$existing_blocking_file"
-        echo "WARN: run_bugbot_review: check-run count fetch failed during disabled preflight for PR #$pr_number" >&2
+        workflow_diagnostic "WARN: run_bugbot_review: check-run count fetch failed during disabled preflight for PR #$pr_number" >&2
         print_kv RESULT escalate
         print_kv REASON fetch-failed
         print_kv PLATFORM "$platform"
@@ -3820,7 +4165,7 @@ run_bugbot_review() {
       set -e
       if [ "$_bb_disabled_review_rc" -eq 2 ]; then
         rm -f "$existing_blocking_file"
-        echo "WARN: run_bugbot_review: check-run count fetch failed during disabled preflight for PR #$pr_number" >&2
+        workflow_diagnostic "WARN: run_bugbot_review: check-run count fetch failed during disabled preflight for PR #$pr_number" >&2
         print_kv RESULT escalate
         print_kv REASON fetch-failed
         print_kv PLATFORM "$platform"
@@ -3874,7 +4219,7 @@ run_bugbot_review() {
       [ -z "${blocking_json:-}" ] && continue
       print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
       print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-      print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+      workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
       index=$((index + 1))
     done < "$existing_blocking_file"
     rm -f "$existing_blocking_file"
@@ -3903,7 +4248,7 @@ run_bugbot_review() {
   _bb_run_count_rc=$?
   set -e
   if [ "$_bb_run_count_rc" -ne 0 ] || [ -z "$_bb_run_count" ]; then
-    echo "WARN: run_bugbot_review: check-run fetch/parse failed for PR #$pr_number (SHA=$head_sha) — returning unavailable" >&2
+    workflow_diagnostic "WARN: run_bugbot_review: check-run fetch/parse failed for PR #$pr_number (SHA=$head_sha) — returning unavailable" >&2
     print_kv RESULT escalate
     print_kv REASON fetch-failed
     print_kv PLATFORM "$platform"
@@ -3917,6 +4262,19 @@ run_bugbot_review() {
   fi
   _bb_run_count="${_bb_run_count:-0}"
 
+  # #1789 (plan D11 Bugbot row): in re-wait mode the recorded request is the
+  # outstanding one, whether or not its ref is empty or the comment still
+  # exists — the verdict is read from current-head check runs, not from the
+  # trigger comment. Do not post; carry the recorded request forward (D12).
+  local bugbot_adopted=0
+  if reviewer_loop_rewait_adopts_recorded_request; then
+    bugbot_adopted=1
+    workflow_diagnostic "INFO: re-wait: adopting the recorded bugbot request ${reviewer_loop_recorded_request_ref:-<no ref>} (requested ${reviewer_loop_recorded_requested_at:-at an unknown time}); not posting a new trigger" >&2
+    print_review_request_keys "$reviewer_loop_recorded_requested_at" "$reviewer_loop_recorded_request_ref"
+  else
+    reviewer_loop_rewait_log_no_recorded_request "$platform" "$head_sha"
+  fi
+
   if [ "$_bb_run_count" -eq 0 ]; then
     set +e
     bugbot_escalate_if_disabled_without_check_run \
@@ -3929,14 +4287,24 @@ run_bugbot_review() {
     if [ "$_bb_disabled_rc" -eq "$BUGBOT_HANDLED_SKIP_RC" ]; then
       return 0
     fi
-    # No Cursor Bugbot check run for this head — post the trigger comment.
-    set +e
-    gh api "repos/$repo/issues/$pr_number/comments" --method POST \
-      --raw-field body="$trigger_comment" > /dev/null 2>&1
-    local _bb_trigger_rc=$?
-    set -e
+    # No Cursor Bugbot check run for this head — post the trigger comment,
+    # unless re-wait mode adopted the recorded one above.
+    local _bb_trigger_rc=0 _bb_trigger_json=""
+    if [ "$bugbot_adopted" -eq 0 ]; then
+      set +e
+      _bb_trigger_json="$(gh api "repos/$repo/issues/$pr_number/comments" --method POST \
+        --raw-field body="$trigger_comment" 2>/dev/null)"
+      _bb_trigger_rc=$?
+      set -e
+      if [ "$_bb_trigger_rc" -eq 0 ]; then
+        # #1789 (plan D12): the trigger comment's server created_at and id.
+        print_review_request_keys \
+          "$(printf '%s' "$_bb_trigger_json" | jq -r 'if type == "object" then (.created_at // empty) else empty end' 2>/dev/null || true)" \
+          "$(printf '%s' "$_bb_trigger_json" | jq -r 'if type == "object" then (.id // empty | tostring) else empty end' 2>/dev/null || true)"
+      fi
+    fi
     if [ "$_bb_trigger_rc" -ne 0 ]; then
-      echo "WARN: run_bugbot_review: trigger comment post failed for PR #$pr_number" >&2
+      workflow_diagnostic "WARN: run_bugbot_review: trigger comment post failed for PR #$pr_number" >&2
       print_kv RESULT escalate
       print_kv REASON trigger-failed
       print_kv PLATFORM "$platform"
@@ -3951,13 +4319,47 @@ run_bugbot_review() {
   fi
 
   # --- Phase 3: Poll the "Cursor Bugbot" check run on the current head SHA ---
-  # Wrapped in a one-shot retry (issue #1390): Bugbot intermittently leaves its
-  # check run unfinished, and a single re-trigger with the trigger comment has
-  # been observed to recover it every time. A timeout is not a finding, so
-  # retry once before declaring the reviewer unavailable.
+  # One-shot re-trigger (issue #1390): Bugbot intermittently leaves its check
+  # run unfinished, and a single re-trigger with the trigger comment has been
+  # observed to recover it every time. #1789 (plan D3): the budget bounds the
+  # whole wait, both attempts included, and the re-trigger fires once the
+  # elapsed counter reaches budget - min(600, floor(budget / 2)) (1800 s for
+  # the 2400 s default), so a verdict arriving up to 1500 s after the request
+  # is always observed before any re-trigger.
   local bugbot_retry_attempted=0
-  while :; do
+  local bugbot_retrigger_margin bugbot_retrigger_at
+  bugbot_retrigger_margin=$(( max_wait / 2 ))
+  [ "$bugbot_retrigger_margin" -gt 600 ] && bugbot_retrigger_margin=600
+  bugbot_retrigger_at=$(( max_wait - bugbot_retrigger_margin ))
+  # #1789 (plan D3, D11): the #1390 re-trigger is skipped in re-wait mode — the
+  # re-wait never posts a new request while one is outstanding.
+  if [ "${reviewer_loop_rewait_mode:-0}" -eq 1 ]; then
+    bugbot_retry_attempted=1
+  fi
   while [ "$elapsed" -lt "$max_wait" ]; do
+    if [ "$bugbot_retry_attempted" -eq 0 ] && [ "$elapsed" -gt 0 ] \
+        && [ "$elapsed" -ge "$bugbot_retrigger_at" ]; then
+      bugbot_retry_attempted=1
+      workflow_diagnostic "INFO: run_bugbot_review: Bugbot produced no completed check run within ${elapsed}s of a ${max_wait}s budget for PR #$pr_number — re-triggering once" >&2
+      set +e
+      gh api "repos/$repo/issues/$pr_number/comments" --method POST \
+        --raw-field body="$trigger_comment" > /dev/null 2>&1
+      local _bb_retry_rc=$?
+      set -e
+      if [ "$_bb_retry_rc" -ne 0 ]; then
+        workflow_diagnostic "WARN: run_bugbot_review: retry trigger comment post failed for PR #$pr_number" >&2
+        print_kv RESULT escalate
+        print_kv REASON trigger-failed
+        print_kv PLATFORM "$platform"
+        print_kv PR_NUMBER "$pr_number"
+        print_kv BRANCH "$branch_name"
+        print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+        print_kv COMMENT_COUNT 0
+        print_kv BLOCKING_COUNT 0
+        print_kv SUGGESTION_COUNT 0
+        return 2
+      fi
+    fi
     # Re-resolve head SHA each iteration so a mid-review push retargets the filter.
     set +e
     local _current_sha
@@ -3965,13 +4367,13 @@ run_bugbot_review() {
     local _sha_rc=$?
     set -e
     if [ "$_sha_rc" -ne 0 ] || [ -z "$_current_sha" ]; then
-      echo "WARN: run_bugbot_review: could not refresh HEAD SHA for PR $pr_number — falling back to $head_sha" >&2
+      workflow_diagnostic "WARN: run_bugbot_review: could not refresh HEAD SHA for PR $pr_number — falling back to $head_sha" >&2
       _current_sha="$head_sha"
     fi
     unset _sha_rc
     local _current_since_iso
     if ! _current_since_iso="$(bugbot_since_iso_for_sha "$repo" "$_current_sha")"; then
-      echo "WARN: run_bugbot_review: could not resolve commit timestamp for PR #$pr_number (SHA=$_current_sha) — returning unavailable" >&2
+      workflow_diagnostic "WARN: run_bugbot_review: could not resolve commit timestamp for PR #$pr_number (SHA=$_current_sha) — returning unavailable" >&2
       print_kv RESULT escalate
       print_kv REASON fetch-failed
       print_kv PLATFORM "$platform"
@@ -4006,7 +4408,7 @@ run_bugbot_review() {
     _fetch_rc=$?
     set -e
     if [ "$_fetch_rc" -ne 0 ] || [ -z "$_fetch_output" ]; then
-      echo "WARN: run_bugbot_review: check-run fetch/parse failed for PR #$pr_number (SHA=$_current_sha) — returning unavailable" >&2
+      workflow_diagnostic "WARN: run_bugbot_review: check-run fetch/parse failed for PR #$pr_number (SHA=$_current_sha) — returning unavailable" >&2
       print_kv RESULT escalate
       print_kv REASON fetch-failed
       print_kv PLATFORM "$platform"
@@ -4059,7 +4461,7 @@ run_bugbot_review() {
 	            gh api "repos/$repo/pulls/$pr_number/comments" --paginate 2>/dev/null \
 	              | jq -r --arg bot "$bot_login" --arg since "$_current_since_iso" --arg sha "$_current_sha" '
 	                  .[]
-	                  | select((.user.login == $bot or .user.login == ($bot + "[bot]")) and .created_at > $since and .commit_id == $sha and .in_reply_to_id == null)
+	                  | select((.user.login == $bot or .user.login == ($bot + "[bot]")) and .created_at > $since and .original_commit_id == $sha and .in_reply_to_id == null)
 	                  | { path, line: (.line // .original_line // 0), body: (.body // ""), commit_id: (.commit_id // "") }
                   | @json
                 ' 2>/dev/null
@@ -4067,7 +4469,7 @@ run_bugbot_review() {
           _clean_comments_rc=$?
           set -e
           if [ "$_clean_comments_rc" -ne 0 ]; then
-            echo "WARN: run_bugbot_review: success-path comment fetch/parse failed for PR #$pr_number — returning unavailable" >&2
+            workflow_diagnostic "WARN: run_bugbot_review: success-path comment fetch/parse failed for PR #$pr_number — returning unavailable" >&2
             print_kv RESULT escalate
             print_kv REASON fetch-failed
             print_kv PLATFORM "$platform"
@@ -4112,7 +4514,7 @@ run_bugbot_review() {
               [ -z "${blocking_json:-}" ] && continue
               print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
               print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-              print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+              workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
               index=$((index + 1))
             done < "$blocking_lines_file"
             rm -f "$blocking_lines_file"
@@ -4150,7 +4552,7 @@ run_bugbot_review() {
 	            gh api "repos/$repo/pulls/$pr_number/comments" --paginate 2>/dev/null \
 	              | jq -r --arg bot "$bot_login" --arg since "$_current_since_iso" --arg sha "$_current_sha" '
 	                  .[]
-	                  | select((.user.login == $bot or .user.login == ($bot + "[bot]")) and .created_at > $since and .commit_id == $sha and .in_reply_to_id == null)
+	                  | select((.user.login == $bot or .user.login == ($bot + "[bot]")) and .created_at > $since and .original_commit_id == $sha and .in_reply_to_id == null)
 	                  | { path, line: (.line // .original_line // 0), body: (.body // ""), commit_id: (.commit_id // "") }
                   | @json
                 ' 2>/dev/null
@@ -4176,7 +4578,7 @@ run_bugbot_review() {
           _blocking_reviews_rc=$?
           set -e
           if [ "$_blocking_comments_rc" -ne 0 ] || [ "$_blocking_reviews_rc" -ne 0 ]; then
-            echo "WARN: run_bugbot_review: blocking finding fetch/parse failed for PR #$pr_number — returning unavailable" >&2
+            workflow_diagnostic "WARN: run_bugbot_review: blocking finding fetch/parse failed for PR #$pr_number — returning unavailable" >&2
             print_kv RESULT escalate
             print_kv REASON fetch-failed
             print_kv PLATFORM "$platform"
@@ -4233,7 +4635,7 @@ run_bugbot_review() {
             if [ "$_rv_state" = "COMMENTED" ]; then
               if [ "$inline_count" -gt 0 ]; then
                 : # umbrella COMMENTED for inline findings — blocking
-              elif printf '%s\n' "$body" | grep -q "BUGBOT_REVIEW\|BUGBOT_BUG_ID\|LOCATIONS"; then
+              elif grep -q "BUGBOT_REVIEW\|BUGBOT_BUG_ID\|LOCATIONS" <<< "$body"; then
                 : # body carries Bugbot finding markers — blocking
               else
                 suggestion_count=$((suggestion_count + 1))
@@ -4273,7 +4675,7 @@ run_bugbot_review() {
             [ -z "${blocking_json:-}" ] && continue
             print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
             print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-            print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+            workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
             index=$((index + 1))
           done < "$blocking_lines_file"
           rm -f "$blocking_lines_file"
@@ -4328,7 +4730,7 @@ run_bugbot_review() {
             gh api "repos/$repo/pulls/$pr_number/comments" --paginate 2>/dev/null \
               | jq -r --arg bot "$bot_login" --arg since "$_current_since_iso" --arg sha "$_current_sha" '
                   .[]
-                  | select((.user.login == $bot or .user.login == ($bot + "[bot]")) and .created_at > $since and .commit_id == $sha and .in_reply_to_id == null)
+                  | select((.user.login == $bot or .user.login == ($bot + "[bot]")) and .created_at > $since and .original_commit_id == $sha and .in_reply_to_id == null)
                   | { path, line: (.line // .original_line // 0), body: (.body // ""), commit_id: (.commit_id // "") }
                   | @json
                 ' 2>/dev/null
@@ -4354,7 +4756,7 @@ run_bugbot_review() {
           _neutral_reviews_rc=$?
           set -e
           if [ "$_neutral_comments_rc" -ne 0 ] || [ "$_neutral_reviews_rc" -ne 0 ]; then
-            echo "WARN: run_bugbot_review: neutral-conclusion finding fetch/parse failed for PR #$pr_number — returning unavailable" >&2
+            workflow_diagnostic "WARN: run_bugbot_review: neutral-conclusion finding fetch/parse failed for PR #$pr_number — returning unavailable" >&2
             print_kv RESULT escalate
             print_kv REASON fetch-failed
             print_kv PLATFORM "$platform"
@@ -4408,7 +4810,7 @@ run_bugbot_review() {
             if [ "$_nrv_state" = "COMMENTED" ]; then
               if [ "$neutral_inline_count" -gt 0 ]; then
                 : # umbrella COMMENTED for inline findings — blocking
-              elif printf '%s\n' "$body" | grep -q "BUGBOT_REVIEW\|BUGBOT_BUG_ID\|LOCATIONS"; then
+              elif grep -q "BUGBOT_REVIEW\|BUGBOT_BUG_ID\|LOCATIONS" <<< "$body"; then
                 : # body carries Bugbot finding markers — blocking
               else
                 suggestion_count=$((suggestion_count + 1))
@@ -4442,7 +4844,7 @@ run_bugbot_review() {
               [ -z "${blocking_json:-}" ] && continue
               print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
               print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-              print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+              workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
               index=$((index + 1))
             done < "$blocking_lines_file"
             rm -f "$blocking_lines_file"
@@ -4455,7 +4857,7 @@ run_bugbot_review() {
           # for the head: an explicit zero is a pass, a positive count whose
           # findings did not surface, and anything unparseable, are not.
           if [ -n "$_bb_summary_count" ] && [ "$_bb_summary_count" -gt 0 ]; then
-            echo "WARN: run_bugbot_review: check run concluded '$conclusion' for PR #$pr_number reporting $_bb_summary_count finding(s), but none were retrievable — escalating" >&2
+            workflow_diagnostic "WARN: run_bugbot_review: check run concluded '$conclusion' for PR #$pr_number reporting $_bb_summary_count finding(s), but none were retrievable — escalating" >&2
             print_kv RESULT escalate
             print_kv REASON bugbot-findings-not-retrievable
             print_kv PLATFORM "$platform"
@@ -4469,7 +4871,7 @@ run_bugbot_review() {
           fi
 
           if [ "$_bb_summary_count" != "0" ]; then
-            echo "WARN: run_bugbot_review: check run concluded '$conclusion' for PR #$pr_number with no recognisable no-issues summary — escalating rather than reporting clean" >&2
+            workflow_diagnostic "WARN: run_bugbot_review: check run concluded '$conclusion' for PR #$pr_number with no recognisable no-issues summary — escalating rather than reporting clean" >&2
             print_kv RESULT escalate
             print_kv REASON bugbot-unverified-verdict
             print_kv PLATFORM "$platform"
@@ -4496,9 +4898,10 @@ run_bugbot_review() {
           ;;
 
         timed_out)
-          # Bugbot's own internal timeout.
+          # Bugbot's own run reported it timed out: failure evidence for the
+          # head (#1789, plan D8), distinct from the loop's own wait budget.
           print_kv RESULT escalate
-          print_kv REASON timeout
+          print_kv REASON bugbot-run-timed-out
           print_kv PLATFORM "$platform"
           print_kv PR_NUMBER "$pr_number"
           print_kv BRANCH "$branch_name"
@@ -4539,66 +4942,19 @@ run_bugbot_review() {
     elapsed=$(( elapsed + poll_interval ))
   done
 
-    # Poll budget exhausted for this attempt. Retry once with the trigger comment
-    # before declaring the reviewer failed (issue #1390): an unfinished Bugbot run
-    # is a timeout, not a finding, and the stale reviewer-failed label it produces
-    # reads like one.
-    if [ "$bugbot_retry_attempted" -eq 0 ]; then
-      bugbot_retry_attempted=1
-      echo "INFO: run_bugbot_review: Bugbot produced no completed check run within ${max_wait}s for PR #$pr_number — re-triggering once" >&2
-      set +e
-      gh api "repos/$repo/issues/$pr_number/comments" --method POST \
-        --raw-field body="$trigger_comment" > /dev/null 2>&1
-      local _bb_retry_rc=$?
-      set -e
-      if [ "$_bb_retry_rc" -ne 0 ]; then
-        echo "WARN: run_bugbot_review: retry trigger comment post failed for PR #$pr_number" >&2
-        print_kv RESULT escalate
-        print_kv REASON trigger-failed
-        print_kv PLATFORM "$platform"
-        print_kv PR_NUMBER "$pr_number"
-        print_kv BRANCH "$branch_name"
-        print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
-        print_kv COMMENT_COUNT 0
-        print_kv BLOCKING_COUNT 0
-        print_kv SUGGESTION_COUNT 0
-        return 2
-      fi
-      elapsed=0
-      check_appeared=0
-      status_val=""
-      conclusion=""
-      continue
-    fi
-    break
-  done
-
-  # Poll budget exhausted across both attempts.  Distinguish timeout (run
-  # appeared) from unavailable (no Cursor Bugbot check run ever appeared —
-  # Cursor app likely not installed). Either way, never report as clean (AC-5).
-  if [ "$check_appeared" -eq 0 ]; then
-    print_kv RESULT escalate
-    print_kv REASON unavailable
-    print_kv PLATFORM "$platform"
-    print_kv PR_NUMBER "$pr_number"
-    print_kv BRANCH "$branch_name"
-    print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
-    print_kv COMMENT_COUNT 0
-    print_kv BLOCKING_COUNT 0
-    print_kv SUGGESTION_COUNT 0
-    return 2
-  fi
-
-  print_kv RESULT escalate
-  print_kv REASON timeout
+  # #1789 (plan D8 Bugbot row): the budget ran out across both attempts with
+  # no completed run on the head. Neither a verdict nor failure evidence, so
+  # never clean (AC-5) and never a failed reviewer: No verdict yet, with the
+  # detail telling a run that appeared but never completed from no run ever
+  # appearing. Bugbot's own failure-type conclusions are handled above.
+  local _bb_wait_detail=check_not_completed
+  [ "$check_appeared" -eq 0 ] && _bb_wait_detail=check_not_started
+  print_no_verdict_yet "$platform" "$_bb_wait_detail" "${_current_sha:-$head_sha}" ""
   print_kv PLATFORM "$platform"
   print_kv PR_NUMBER "$pr_number"
   print_kv BRANCH "$branch_name"
   print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
-  print_kv COMMENT_COUNT 0
-  print_kv BLOCKING_COUNT 0
-  print_kv SUGGESTION_COUNT 0
-  return 2
+  return 4
 }
 
 run_haystack_review() {
@@ -4611,9 +4967,13 @@ run_haystack_review() {
   # Exit code mapping from haystack-reviewer.sh:
   #   0 → RESULT=clean    (no blocking findings)
   #   1 → RESULT=needs_fixes (one or more blocking findings)
-  #   2 → RESULT=escalate; REASON forwarded from companion script:
-  #         REASON=timeout         — per-call OS timeout exhausted budget
-  #         REASON=pending_timeout — analysis stayed pending past timeout budget
+  #   2 → REASON forwarded from companion script (#1789, plan D8):
+  #         REASON=timeout, REASON=pending_timeout, or REASON=pending_check_run
+  #           with HAYSTACK_BUDGET_EXPIRED=1 — the wait budget ran out with no
+  #           verdict: RESULT=waiting_on_reviewer / reviewer-no-verdict-yet
+  #           (WAIT_EXPIRED_DETAIL = the companion reason), return 4
+  #         REASON=check_run_<conclusion>, or pending_check_run without the
+  #           key — RESULT=escalate (failure evidence), return 2
   #   3 → RESULT=skipped; REASON and DISPLAY_RESULT forwarded
   #         (unavailable, unauthorized, forbidden,
   #          analysis_skipped_file_limit, …)
@@ -4647,7 +5007,7 @@ run_haystack_review() {
   _draft_rc=$?
   set -e
   if [ "$_draft_rc" -ne 0 ] || [ -z "$is_draft" ]; then
-    echo "WARN: could not determine draft state for PR #$pr_number before Haystack review" >&2
+    workflow_diagnostic "WARN: could not determine draft state for PR #$pr_number before Haystack review" >&2
     print_kv RESULT escalate
     print_kv REASON draft-state-unavailable
     print_kv PLATFORM "$platform"
@@ -4660,7 +5020,7 @@ run_haystack_review() {
     return 2
   fi
   if [ "$is_draft" = "true" ]; then
-    echo "INFO: PR #$pr_number is draft — Haystack does not review draft PRs; mark ready with gh pr ready $pr_number before rerunning" >&2
+    workflow_diagnostic "INFO: PR #$pr_number is draft — Haystack does not review draft PRs; mark ready with gh pr ready $pr_number before rerunning" >&2
     print_kv RESULT skipped
     print_kv REASON pr-is-draft
     print_kv PLATFORM "$platform"
@@ -4693,8 +5053,8 @@ run_haystack_review() {
   # callers can determine why a result was returned (e.g. status=pending, unavailable,
   # auth failure, CLI not installed).
   if [ -s "$haystack_stderr_file" ]; then
-    echo "INFO: haystack-reviewer.sh stderr:" >&2
-    cat "$haystack_stderr_file" >&2
+    workflow_diagnostic "INFO: haystack-reviewer.sh stderr:" >&2
+    workflow_redact_file "$haystack_stderr_file" >&2
   fi
   rm -f "$haystack_stderr_file"
 
@@ -4742,8 +5102,40 @@ run_haystack_review() {
     2)
       # Forward the REASON from the companion script (timeout or pending_timeout).
       local haystack_reason
+      local haystack_reported_reason
       haystack_reason="$(printf '%s\n' "$script_output" | grep '^REASON=' | cut -d= -f2 | head -n 1)"
+      haystack_reported_reason="$haystack_reason"
       haystack_reason="${haystack_reason:-timeout}"  # default to timeout if missing
+      # #1789 (plan D8 Haystack row): the companion's budget-expiry reasons
+      # are No verdict yet, with the companion reason as detail. A pending
+      # check run counts only when the companion marked it as observed after
+      # the budget ran out (HAYSTACK_BUDGET_EXPIRED=1). check_run_<conclusion>
+      # (the platform's own run timed out, was cancelled, ...) and a
+      # pending_check_run without the key stay escalate. A missing REASON is
+      # not a reported budget expiry and keeps escalate.
+      local haystack_no_verdict=0
+      case "$haystack_reported_reason" in
+        timeout|pending_timeout)
+          haystack_no_verdict=1
+          ;;
+        pending_check_run)
+          if [ "$(kv_value_default HAYSTACK_BUDGET_EXPIRED "$script_output" 0)" = "1" ]; then
+            haystack_no_verdict=1
+          fi
+          ;;
+      esac
+      if [ "$haystack_no_verdict" -eq 1 ]; then
+        local haystack_pending_head
+        haystack_pending_head="$(kv_value_default REVIEWED_HEAD "$script_output" "")"
+        [ -n "$haystack_pending_head" ] || haystack_pending_head="${loop_head_sha:-}"
+        print_no_verdict_yet "$platform" "$haystack_reported_reason" "$haystack_pending_head" ""
+        print_kv PLATFORM "$platform"
+        print_kv PR_NUMBER "$pr_number"
+        print_kv BRANCH "$branch_name"
+        print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+        print_kv REVIEWED_HEAD "$(kv_value_default REVIEWED_HEAD "$script_output" "")"
+        return 4
+      fi
       print_kv RESULT escalate
       print_kv REASON "$haystack_reason"
       print_kv PLATFORM "$platform"
@@ -4796,7 +5188,7 @@ run_coderabbit_cli_review() {
   require_gh
   reviewer_script="$(workflow_repo_root)/scripts/development-workflow/coderabbit-cli-reviewer.sh"
   review_repo_root="${repo_root:-$(workflow_repo_root)}"
-  cd "$review_repo_root"
+  workflow_command_with_safe_stderr cd "$review_repo_root"
 
   local owner repo_name repo
   repo="$(repo_slug)"
@@ -4818,8 +5210,8 @@ run_coderabbit_cli_review() {
   set -e
 
   if [ -s "$coderabbit_cli_stderr_file" ]; then
-    echo "INFO: coderabbit-cli-reviewer.sh stderr:" >&2
-    cat "$coderabbit_cli_stderr_file" >&2
+    workflow_diagnostic "INFO: coderabbit-cli-reviewer.sh stderr:" >&2
+    workflow_redact_file "$coderabbit_cli_stderr_file" >&2
   fi
   rm -f "$coderabbit_cli_stderr_file"
 
@@ -4892,7 +5284,15 @@ run_coderabbit_cli_review() {
       coderabbit_cli_display_result="$(kv_value_default DISPLAY_RESULT "$script_output" "")"
       print_kv RESULT skipped
       print_kv REASON "$coderabbit_cli_reason"
-      [ -n "$coderabbit_cli_display_result" ] && print_kv DISPLAY_RESULT "$coderabbit_cli_display_result"
+      if [ "$coderabbit_cli_reason" = "timeout" ]; then
+        # #1789 (plan D8): the companion emits `timeout` only when its
+        # watchdog stopped a CLI still running at the budget. That expired
+        # wait stays a non-blocking skip but is reported as No verdict yet,
+        # never as failure evidence.
+        print_no_verdict_yet_kept_skip_keys "$coderabbit_cli_reason"
+      elif [ -n "$coderabbit_cli_display_result" ]; then
+        print_kv DISPLAY_RESULT "$coderabbit_cli_display_result"
+      fi
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
@@ -5092,7 +5492,7 @@ run_local_ai_reviewer_review() {
   require_gh
   reviewer_script="$(workflow_repo_root)/scripts/development-workflow/local-ai-reviewer.sh"
   review_repo_root="${repo_root:-$(workflow_repo_root)}"
-  cd "$review_repo_root"
+  workflow_command_with_safe_stderr cd "$review_repo_root"
 
   local owner repo_name repo
   repo="$(repo_slug)"
@@ -5104,21 +5504,44 @@ run_local_ai_reviewer_review() {
   local_ai_stderr_file="$(mktemp)"
   trap 'rm -f "${local_ai_stderr_file:-}"' RETURN
 
-  set +e
-  if [ -n "$local_ai_config_file" ] && [ -f "$local_ai_config_file" ]; then
-    script_output="$(AI_DEV_WORKFLOW_CONFIG_FILE="$local_ai_config_file" "$reviewer_script" "$pr_number" "$owner" "$repo_name" --timeout "$max_wait" --repo-root "$review_repo_root" 2>"$local_ai_stderr_file")"
-  else
-    script_output="$("$reviewer_script" "$pr_number" "$owner" "$repo_name" --timeout "$max_wait" --repo-root "$review_repo_root" 2>"$local_ai_stderr_file")"
-  fi
-  script_exit=$?
-  set -e
+  # Evidence drift is not a code finding. Allow one fresh assessment within
+  # the original wait budget, without replaying the obsolete clean or retrying
+  # actual findings, provider errors, or an uncertain remote submission.
+  local evidence_attempt=0 evidence_started evidence_remaining
+  evidence_started="$(date +%s)"
+  evidence_remaining="$max_wait"
+  while :; do
+    set +e
+    if [ -n "$local_ai_config_file" ] && [ -f "$local_ai_config_file" ]; then
+      script_output="$(AI_DEV_WORKFLOW_CONFIG_FILE="$local_ai_config_file" "$reviewer_script" "$pr_number" "$owner" "$repo_name" --timeout "$evidence_remaining" --repo-root "$review_repo_root" 2>"$local_ai_stderr_file")"
+    else
+      script_output="$("$reviewer_script" "$pr_number" "$owner" "$repo_name" --timeout "$evidence_remaining" --repo-root "$review_repo_root" 2>"$local_ai_stderr_file")"
+    fi
+    script_exit=$?
+    set -e
+    if [ "$script_exit" -ne 1 ] || [ "$evidence_attempt" -ge 1 ] ||
+        [ "$(kv_value_default RESULT "$script_output" "")" != needs_rerun ] ||
+        [ "$(kv_value_default REASON "$script_output" "")" != evidence_changed_during_review ]; then
+      break
+    fi
+    evidence_remaining=$((max_wait - $(date +%s) + evidence_started))
+    [ "$evidence_remaining" -gt 0 ] || break
+    evidence_attempt=$((evidence_attempt + 1))
+    if [ -s "$local_ai_stderr_file" ]; then
+      workflow_redact_file "$local_ai_stderr_file" >&2
+    fi
+    workflow_diagnostic "INFO: review evidence changed; requesting one fresh local assessment within the remaining budget" >&2
+  done
 
   if [ -s "$local_ai_stderr_file" ]; then
-    echo "INFO: local-ai-reviewer.sh stderr:" >&2
-    cat "$local_ai_stderr_file" >&2
+    workflow_diagnostic "INFO: local-ai-reviewer.sh stderr:" >&2
+    workflow_redact_file "$local_ai_stderr_file" >&2
   fi
   rm -f "$local_ai_stderr_file"
 
+  print_kv EVIDENCE_SNAPSHOT_SHA256 "$(kv_value_default EVIDENCE_SNAPSHOT_SHA256 "$script_output" "")"
+  print_kv EVIDENCE_MANIFEST_JSON "$(kv_value_default EVIDENCE_MANIFEST_JSON "$script_output" "{}")"
+  print_kv EVIDENCE_VERIFICATION_JSON "$(kv_value_default EVIDENCE_VERIFICATION_JSON "$script_output" "{}")"
   blocking_count="$(kv_value_default BLOCKING_COUNT "$script_output" 0)"
   suggestion_count="$(kv_value_default SUGGESTION_COUNT "$script_output" 0)"
   comment_count="$(kv_value_default COMMENT_COUNT "$script_output" 0)"
@@ -5200,6 +5623,24 @@ run_local_ai_reviewer_review() {
       emit_local_ai_durability_mode_keys "$script_output"
       return 2
       ;;
+    4)
+      # #1789 (plan D4/D8): the companion's watchdog stopped a reviewer that
+      # was still running at the budget. No verdict yet, not a failure.
+      local local_ai_pending_head
+      local_ai_pending_head="$(kv_value_default REVIEWED_HEAD "$script_output" "")"
+      [ -n "$local_ai_pending_head" ] || local_ai_pending_head="${loop_head_sha:-}"
+      print_no_verdict_yet "$platform" stopped_at_budget "$local_ai_pending_head" ""
+      print_kv PLATFORM "$platform"
+      print_kv PR_NUMBER "$pr_number"
+      print_kv BRANCH "$branch_name"
+      print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+      print_kv REVIEWED_HEAD "$(kv_value_default REVIEWED_HEAD "$script_output" "")"
+      print_kv GRAPH_CONTEXT "$(kv_value_default GRAPH_CONTEXT "$script_output" "")"
+      emit_local_ai_strict_spec_keys "$script_output"
+      emit_local_ai_review_stage_keys "$script_output"
+      emit_local_ai_review_doctrine_keys "$script_output"
+      return 4
+      ;;
     *)
       local local_ai_reason
       local local_ai_display_result
@@ -5224,6 +5665,53 @@ run_local_ai_reviewer_review() {
       return 0
       ;;
   esac
+}
+
+# Check evidence after all reviewers and settling, including platforms that
+# never post threads. Keep readiness's independent fingerprint check intact.
+# Mutates only the aggregate verdict; a stale platform clean is retained in the
+# ledger with its original fingerprint so replay cannot grant it fresh authority.
+reviewer_loop_final_evidence_guard() {
+  [ "$aggregate_result" = clean ] || return 0
+  [ "${compare_mode:-0}" -eq 0 ] || return 0
+  local record platform fingerprint context current repo
+  local -a fingerprints=()
+  for record in ${platform_result_records[@]+"${platform_result_records[@]}"}; do
+    platform="$(printf '%s' "$record" | jq -r '.platform // ""')" || return 2
+    case "$platform" in local-ai-reviewer|pr-agent) ;; *) continue ;; esac
+    [ "$(printf '%s' "$record" | jq -r '.result // ""')" = clean ] || continue
+    fingerprint="$(printf '%s' "$record" | jq -r '.evidence_snapshot_sha256 // ""')" || return 2
+    if [ -z "$fingerprint" ]; then
+      aggregate_result=needs_rerun
+      aggregate_reason=evidence_changed_during_review
+      return 0
+    fi
+    fingerprints+=("$fingerprint")
+  done
+  [ "${#fingerprints[@]}" -gt 0 ] || return 0
+  context="$(mktemp)" || return 2
+  repo="$(repo_slug)" || repo=""
+  if ! workflow_collect_review_evidence "$repo" "$pr_number" "$loop_head_sha" "$context"; then
+    rm -f "$context"
+    aggregate_result=escalate
+    aggregate_reason=evidence_context_unavailable
+    return 0
+  fi
+  current="$(jq -er '.snapshot_sha256 | select(type == "string" and length > 0)' "$context")" || current=""
+  rm -f "$context"
+  if [ -z "$current" ]; then
+    aggregate_result=escalate
+    aggregate_reason=evidence_context_unavailable
+    return 0
+  fi
+  for fingerprint in ${fingerprints[@]+"${fingerprints[@]}"}; do
+    if [ "$fingerprint" != "$current" ]; then
+      aggregate_result=needs_rerun
+      aggregate_reason=evidence_changed_during_review
+      workflow_diagnostic "INFO: evidence changed after review; withholding clean and requiring a fresh review" >&2
+      return 0
+    fi
+  done
 }
 
 run_devin_review() {
@@ -5256,14 +5744,15 @@ run_devin_review() {
   local index=1
   local blocking_json=""
   local stale_file=""
+  local devin_read_err_file=""
 
-  trap 'rm -f "${existing_blocking_file:-}" "${blocking_lines_file:-}" "${stale_file:-}"' RETURN
+  trap 'rm -f "${existing_blocking_file:-}" "${blocking_lines_file:-}" "${stale_file:-}" "${devin_read_err_file:-}"' RETURN
 
   require_gh
   cd_workflow_repo_root
   repo="$(repo_slug)"
 
-  head_sha="$(gh api "repos/$repo/pulls/$pr_number" --jq '.head.sha')"
+  head_sha="$(workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number" --jq '.head.sha')"
   if [ -z "$head_sha" ]; then
     print_kv RESULT escalate
     print_kv REASON "head-sha-unavailable"
@@ -5274,7 +5763,7 @@ run_devin_review() {
     print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
     return 2
   fi
-  since_iso="$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.committer.date // empty')"
+  since_iso="$(workflow_command_with_safe_stderr gh api "repos/$repo/commits/$head_sha" --jq '.commit.committer.date // empty')"
   if [ -z "$since_iso" ]; then
     since_iso="$(date -u -v-24H +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -d '24 hours ago' +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo '1970-01-01T00:00:00Z')"
   fi
@@ -5285,22 +5774,26 @@ run_devin_review() {
   unset _now_iso
 
   # --- Phase 1: Check for existing blocking findings on the current HEAD ---
+  # #1789 (plan D15 devin row): findings count only when bound to the head —
+  # review comments by original_commit_id, reviews by commit_id — in addition
+  # to the time filter.
   existing_comments="$(
-    gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
           .[]
-          | select(.user.login == $bot and .created_at > $since and .in_reply_to_id == null)
+          | select(.user.login == $bot and .created_at > $since and .in_reply_to_id == null and bound_review_comment($head))
           | { path, line: (.line // .original_line // 0), body: (.body // ""), commit_id: (.commit_id // "") }
           | @json
         '
   )"
   existing_reviews="$(
-    gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
           .[]
           | select(
               .user.login == $bot and
               .submitted_at > $since and
+              bound_review($head) and
               (
                 .state == "CHANGES_REQUESTED" or
                 .state == "COMMENTED"
@@ -5317,8 +5810,8 @@ run_devin_review() {
     [ -z "${comment_json:-}" ] && continue
     body="$(printf '%s\n' "$comment_json" | jq -r '.body')"
     [ -z "$body" ] && continue
-    if printf '%s\n' "$body" | grep -qi "No Issues Found"; then continue; fi
-    if printf '%s\n' "$body" | grep -q "^✅"; then continue; fi
+    if grep -qi "No Issues Found" <<< "$body"; then continue; fi
+    if grep -q "^✅" <<< "$body"; then continue; fi
     existing_blocking_count=$((existing_blocking_count + 1))
     printf '%s\n' "$comment_json" >> "$existing_blocking_file"
   done <<< "$existing_comments"
@@ -5330,8 +5823,8 @@ run_devin_review() {
     body="$(printf '%s\n' "$review_json" | jq -r '.body')"
     review_state="$(printf '%s\n' "$review_json" | jq -r '.state // ""')"
     [ -z "$body" ] && continue
-    if printf '%s\n' "$body" | grep -qi "No Issues Found"; then continue; fi
-    if printf '%s\n' "$body" | grep -q "^✅"; then continue; fi
+    if grep -qi "No Issues Found" <<< "$body"; then continue; fi
+    if grep -q "^✅" <<< "$body"; then continue; fi
     # For COMMENTED reviews, only treat as blocking when:
     # (a) the body starts with "**Devin Review**" (Devin uses COMMENTED instead of
     #     CHANGES_REQUESTED regardless of finding severity), OR
@@ -5339,7 +5832,7 @@ run_devin_review() {
     #     umbrella review object that accompanies those inline findings).
     # COMMENTED reviews with no inline findings are informational and not blocking.
     if [ "$review_state" = "COMMENTED" ]; then
-      if printf '%s\n' "$body" | grep -qi "^\\*\\*Devin Review\\*\\*"; then
+      if grep -qi "^\\*\\*Devin Review\\*\\*" <<< "$body"; then
         : # falls through to blocking logic below
       elif [ "$existing_inline_blocking_count" -gt 0 ]; then
         : # COMMENTED review with inline findings — treat as blocking
@@ -5366,7 +5859,7 @@ run_devin_review() {
       [ -z "${blocking_json:-}" ] && continue
       print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
       print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-      print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+      workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
       index=$((index + 1))
     done < "$existing_blocking_file"
     reviewer_loop_print_reviewed_head_from_json_lines < "$existing_blocking_file"
@@ -5390,41 +5883,84 @@ run_devin_review() {
   local since_check_completed=0
   local devin_status_count=0
   local devin_completed_status_count=0
+  # #1789 (plan D8 failure-type completion signals): whether the newest Devin
+  # check run or status on the head reports Devin's own run as failed or timed
+  # out (re-read every poll), and whether the wait ended on a check-or-status
+  # completion rather than on a completion review.
+  local devin_check_run_count=0
+  local devin_check_completed_count=0
+  local devin_failed_check_count=0
+  local devin_failed_status_count=0
+  local devin_failure_signal=0
+  local devin_ended_on_check=0
+  # #1789 (spec BR 2): the three poll reads (reviews, check runs, statuses)
+  # capture gh's stderr so a 401/403 refusal ends the wait as
+  # devin-read-denied instead of No verdict yet or the no_check_run kept skip.
+  local devin_read_denied_detail=""
+  devin_read_err_file="$(reviewer_loop_gh_read_err_file)"
 
   while :; do
-    # Check for any Devin completion review every iteration (so "No Issues Found" is detected)
+    # Check for any Devin completion review every iteration (so "No Issues Found" is detected).
+    # #1789 (plan D15 devin row): only a completion review bound to the head
+    # (commit_id == head) ends the wait; an older head's summary submitted
+    # after the committer time does not.
     devin_summary_count="$(
-      gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
-        | jq --arg bot "$bot_login" --arg since "$since_iso" '
+      gh api "repos/$repo/pulls/$pr_number/reviews" --paginate 2>"${devin_read_err_file:-/dev/null}" \
+        | jq --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
             [.[]
              | select(
                  .user.login == $bot and
                  .submitted_at > $since and
+                 bound_review($head) and
                  (.body // "" | test("\\*\\*Devin Review\\*\\*|Devin Review has completed|No Issues Found"; "i"))
                )
             ] | length
           '
     )"
+    if devin_read_denied_detail="$(reviewer_loop_gh_read_denied "$devin_read_err_file")"; then
+      print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$devin_read_denied_detail"
+      print_kv REVIEW_COMMENT_ID ""
+      return 2
+    fi
     devin_summary_count="${devin_summary_count:-0}"
     if [ "$devin_summary_count" -gt 0 ]; then
       # Summary or "No Issues Found" review — Devin is done
       break
     fi
 
-    read -r devin_any_check_count check_completed < <(
-      gh api "repos/$repo/commits/$head_sha/check-runs" --paginate \
-        | jq -s -r "$STATUS_CHECK_ROLLUP_DEDUPE_JQ"'
-            ([.[].check_runs[] | select(
-              (.app.slug == "devin-ai-integration") or
-              (.name | test("devin"; "i"))
-            )] | dedupe_status_check_rollup) as $runs
-            | ($runs | length),
-              ($runs | map(select(.status == "completed")) | length)
-            | tostring
-          ' | tr '\n' ' '; echo
-    )
-    devin_any_check_count="${devin_any_check_count:-0}"
-    check_completed="${check_completed:-0}"
+    # #1789 (plan D8 failure-type completion signals): each endpoint keeps its
+    # last SUCCESSFUL read in force. A failed read (gh exit non-zero or no
+    # output) leaves the previous check-run / status counts untouched, so an
+    # observed failure signal or a once-seen check never regresses to "no
+    # check ever seen" because of a later transient error; only a successful
+    # read supersedes it.
+    local _dv_raw="" _dv_a="" _dv_b="" _dv_c=""
+    if _dv_raw="$(gh api "repos/$repo/commits/$head_sha/check-runs" --paginate 2>"${devin_read_err_file:-/dev/null}")" \
+        && [ -n "$_dv_raw" ]; then
+      read -r _dv_a _dv_b _dv_c <<< "$(
+        printf '%s\n' "$_dv_raw" \
+          | jq -s -r "$STATUS_CHECK_ROLLUP_DEDUPE_JQ$REVIEWER_FAILED_COMPLETION_JQ"'
+              ([.[] | (if type == "object" then (.check_runs // []) else [] end)[] | select(
+                (.app.slug == "devin-ai-integration") or
+                (.name | test("devin"; "i"))
+              )] | dedupe_status_check_rollup) as $runs
+              | ($runs | length),
+                ($runs | map(select(.status == "completed")) | length),
+                ($runs | map(select(reviewer_failed_completion)) | length)
+              | tostring
+            ' 2>/dev/null | tr '\n' ' '
+      )" || true
+      if [ -n "$_dv_a" ] && [ -n "$_dv_b" ] && [ -n "$_dv_c" ]; then
+        devin_check_run_count="$_dv_a"
+        devin_check_completed_count="$_dv_b"
+        devin_failed_check_count="$_dv_c"
+      fi
+    fi
+    if devin_read_denied_detail="$(reviewer_loop_gh_read_denied "$devin_read_err_file")"; then
+      print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$devin_read_denied_detail"
+      print_kv REVIEW_COMMENT_ID ""
+      return 2
+    fi
 
     # Also count Devin status contexts (Devin sometimes signals via a GitHub Status
     # Context on the commit rather than a Check Run — both mean Devin has completed).
@@ -5436,28 +5972,38 @@ run_devin_review() {
     # when the same context transitions through multiple states (e.g. pending → success).
     # Shared dedupe (workflow-lib.sh, #1559); the REST list is newest-first, so it
     # is reversed first and a same-second tie resolves to the newer status.
-    read -r devin_status_count devin_completed_status_count < <(
-      gh api "repos/$repo/commits/$head_sha/statuses" --paginate \
-        | jq -s -r "$STATUS_CHECK_ROLLUP_DEDUPE_JQ"'
-            ( [.[].[] | select(.context | test("devin"; "i"))]
-              | reverse | dedupe_status_check_rollup | length ),
-            ( [.[].[] | select(.context | test("devin"; "i"))]
-              | reverse | dedupe_status_check_rollup
-              | map(select(.state == "success" or .state == "failure" or .state == "error"))
-              | length )
-            | tostring
-          ' | tr '\n' ' '; echo
-    )
-    devin_status_count="${devin_status_count:-0}"
-    devin_completed_status_count="${devin_completed_status_count:-0}"
-    if [ "$devin_status_count" -gt 0 ]; then
-      devin_any_check_count=$(( devin_any_check_count + devin_status_count ))
+    _dv_raw="" _dv_a="" _dv_b="" _dv_c=""
+    if _dv_raw="$(gh api "repos/$repo/commits/$head_sha/statuses" --paginate 2>"${devin_read_err_file:-/dev/null}")" \
+        && [ -n "$_dv_raw" ]; then
+      read -r _dv_a _dv_b _dv_c <<< "$(
+        printf '%s\n' "$_dv_raw" \
+          | jq -s -r "$STATUS_CHECK_ROLLUP_DEDUPE_JQ$REVIEWER_FAILED_COMPLETION_JQ"'
+              ( [.[] | (if type == "array" then . else [] end)[] | select(.context | test("devin"; "i"))]
+                | reverse | dedupe_status_check_rollup ) as $sts
+              | ($sts | length),
+                ($sts | map(select(.state == "success" or .state == "failure" or .state == "error")) | length),
+                ($sts | map(select(reviewer_failed_completion)) | length)
+              | tostring
+            ' 2>/dev/null | tr '\n' ' '
+      )" || true
+      if [ -n "$_dv_a" ] && [ -n "$_dv_b" ] && [ -n "$_dv_c" ]; then
+        devin_status_count="$_dv_a"
+        devin_completed_status_count="$_dv_b"
+        devin_failed_status_count="$_dv_c"
+      fi
     fi
-
-    # Only count status contexts in terminal states toward check_completed.
-    if [ "$devin_completed_status_count" -gt 0 ]; then
-      check_completed=$(( check_completed + devin_completed_status_count ))
+    if devin_read_denied_detail="$(reviewer_loop_gh_read_denied "$devin_read_err_file")"; then
+      print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$devin_read_denied_detail"
+      print_kv REVIEW_COMMENT_ID ""
+      return 2
     fi
+    devin_failure_signal=0
+    if [ "$devin_failed_check_count" -gt 0 ] || [ "$devin_failed_status_count" -gt 0 ]; then
+      devin_failure_signal=1
+    fi
+    # Only terminal-state status contexts count toward check_completed.
+    devin_any_check_count=$(( devin_check_run_count + devin_status_count ))
+    check_completed=$(( devin_check_completed_count + devin_completed_status_count ))
 
     if [ "$check_completed" -gt 0 ]; then
       if [ "$check_completed_at" -eq -1 ]; then
@@ -5465,11 +6011,20 @@ run_devin_review() {
       fi
       since_check_completed=$(( elapsed - check_completed_at ))
       if [ "$since_check_completed" -ge "$devin_post_check_grace" ]; then
+        devin_ended_on_check=1
         break
       fi
     fi
 
     if [ "$elapsed" -ge "$max_wait" ]; then
+      if [ "$check_completed" -gt 0 ] && [ "$devin_failure_signal" -eq 1 ]; then
+        # #1789 (plan D8 Devin row): the budget ended inside the post-check
+        # grace after Devin's own run reported failure. Collect results as if
+        # the grace had ended, so Phase 3 applies the failure rule instead of
+        # reporting No verdict yet for a reviewer that already failed.
+        devin_ended_on_check=1
+        break
+      fi
       if [ "$devin_any_check_count" -eq 0 ]; then
         # Devin didn't review this HEAD (common after merging the base branch
         # when the diff didn't change). Before reporting "skipped", scan the
@@ -5480,7 +6035,7 @@ run_devin_review() {
         # summaries (e.g., CHANGES_REQUESTED/COMMENTED) may have been superseded
         # by later clean runs and can cause false stale blockers.
         stale_comments="$(
-          gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
+          workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
             | jq -s -r --arg bot "$bot_login" '
                 (
                   [
@@ -5528,7 +6083,7 @@ run_devin_review() {
             [ -z "${blocking_json:-}" ] && continue
             print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
             print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-            print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+            workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
             index=$((index + 1))
           done < "$stale_file"
           reviewer_loop_print_reviewed_head_from_json_lines < "$stale_file"
@@ -5537,8 +6092,10 @@ run_devin_review() {
         fi
         rm -f "$stale_file"
 
+        # #1789 (plan D8): kept expired-wait skip, reported as No verdict yet.
         print_kv RESULT skipped
         print_kv REASON no_check_run
+        print_no_verdict_yet_kept_skip_keys no_check_run
         print_kv PLATFORM "$platform"
         print_kv PR_NUMBER "$pr_number"
         print_kv BRANCH "$branch_name"
@@ -5549,14 +6106,15 @@ run_devin_review() {
         print_kv SUGGESTION_COUNT 0
         return 0
       fi
-      print_kv RESULT escalate
-      print_kv REASON timeout
+      # #1789 (plan D8 Devin row): a Devin check or status was seen but no
+      # completion and no failure-type signal by budget end — No verdict yet.
+      print_no_verdict_yet "$platform" check_not_completed "$head_sha" ""
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
       print_kv REVIEW_COMMENT_ID ""
       print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
-      return 2
+      return 4
     fi
 
     _interruptible_sleep "$poll_interval"
@@ -5564,13 +6122,14 @@ run_devin_review() {
   done
 
   # --- Phase 3: Collect results after completion ---
+  # #1789 (plan D15 devin row): findings bound to the head only.
   blocking_lines_file="$(mktemp)"
 
   comments="$(
-    gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
         .[]
-        | select(.user.login == $bot and .created_at > $since and .in_reply_to_id == null)
+        | select(.user.login == $bot and .created_at > $since and .in_reply_to_id == null and bound_review_comment($head))
         | {
             path,
             line: (.line // .original_line // 0),
@@ -5582,12 +6141,13 @@ run_devin_review() {
   )"
 
   blocking_reviews="$(
-    gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
         .[]
         | select(
             .user.login == $bot and
             .submitted_at > $since and
+            bound_review($head) and
             (
               .state == "CHANGES_REQUESTED" or
               .state == "COMMENTED"
@@ -5610,8 +6170,8 @@ run_devin_review() {
     [ -z "${comment_json:-}" ] && continue
     body="$(printf '%s\n' "$comment_json" | jq -r '.body')"
     [ -z "$body" ] && continue
-    if printf '%s\n' "$body" | grep -qi "No Issues Found"; then continue; fi
-    if printf '%s\n' "$body" | grep -q "^✅"; then continue; fi
+    if grep -qi "No Issues Found" <<< "$body"; then continue; fi
+    if grep -q "^✅" <<< "$body"; then continue; fi
     comment_count=$((comment_count + 1))
     blocking_count=$((blocking_count + 1))
     inline_comment_count=$((inline_comment_count + 1))
@@ -5623,8 +6183,8 @@ run_devin_review() {
     body="$(printf '%s\n' "$review_json" | jq -r '.body')"
     review_state="$(printf '%s\n' "$review_json" | jq -r '.state // ""')"
     [ -z "$body" ] && continue
-    if printf '%s\n' "$body" | grep -qi "No Issues Found"; then continue; fi
-    if printf '%s\n' "$body" | grep -q "^✅"; then continue; fi
+    if grep -qi "No Issues Found" <<< "$body"; then continue; fi
+    if grep -q "^✅" <<< "$body"; then continue; fi
     # For COMMENTED reviews, only treat as blocking when:
     # (a) the body starts with "**Devin Review**" (Devin uses COMMENTED instead of
     #     CHANGES_REQUESTED regardless of finding severity), OR
@@ -5633,7 +6193,7 @@ run_devin_review() {
     # Non-matching COMMENTED reviews with no inline comments are informational and
     # not blocking.
     if [ "$review_state" = "COMMENTED" ]; then
-      if printf '%s\n' "$body" | grep -qi "^\\*\\*Devin Review\\*\\*"; then
+      if grep -qi "^\\*\\*Devin Review\\*\\*" <<< "$body"; then
         : # falls through to blocking logic below
       elif [ "$inline_comment_count" -gt 0 ]; then
         : # COMMENTED review with inline findings — treat as blocking
@@ -5660,7 +6220,7 @@ run_devin_review() {
       [ -z "${blocking_json:-}" ] && continue
       print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
       print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-      print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+      workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
       index=$((index + 1))
     done < "$blocking_lines_file"
     reviewer_loop_print_reviewed_head_from_json_lines < "$blocking_lines_file"
@@ -5669,6 +6229,24 @@ run_devin_review() {
   fi
 
   rm -f "$blocking_lines_file"
+  if [ "$devin_ended_on_check" -eq 1 ] && [ "$devin_failure_signal" -eq 1 ]; then
+    # #1789 (plan D8 failure-type completion signals): the wait ended on a
+    # Devin check run or status on the head that reports Devin's own run as
+    # failed or timed out, with no completion review and no finding. That is
+    # failure evidence, never a clean verdict.
+    workflow_diagnostic "WARN: run_devin_review: Devin's own run on $head_sha reported failure (check run or status) with no review — escalating as devin_run_failed" >&2
+    print_kv RESULT escalate
+    print_kv REASON devin_run_failed
+    print_kv PLATFORM "$platform"
+    print_kv PR_NUMBER "$pr_number"
+    print_kv BRANCH "$branch_name"
+    print_kv REVIEW_COMMENT_ID ""
+    print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+    print_kv COMMENT_COUNT 0
+    print_kv BLOCKING_COUNT 0
+    print_kv SUGGESTION_COUNT 0
+    return 2
+  fi
   print_kv RESULT clean
     {
       [ -n "${comments:-}" ] && printf '%s\n' "$comments"
@@ -5691,8 +6269,8 @@ run_devin_review() {
 run_pr_agent_review() {
   # PR-Agent posts all review output as plain PR issue comments — it does NOT submit
   # formal GitHub PR reviews (APPROVED/CHANGES_REQUESTED/COMMENTED). The summary
-  # comment always contains "PR Reviewer Guide" in its body. Two stable body markers
-  # distinguish clean from has-issues:
+  # comment always contains "PR Reviewer Guide" in its body. Legacy body markers
+  # and current ticket-compliance analysis distinguish clean from has-issues:
   #   "No major issues detected"                                → clean
   #   "Recommended focus areas for review" → may or may not be blocking (see below)
   #
@@ -5720,12 +6298,27 @@ run_pr_agent_review() {
   local elapsed=0
   local comment_body=""
   local trigger_body="/review"
+  # #1789 (plan D8 failure-type completion signals, PR-Agent row). An
+  # outstanding request is one this invocation posted, a recent /review
+  # trigger it reused, or the recorded request it adopted in re-wait mode
+  # (D11); it stays 0 when posting was skipped only because a PR-Agent review
+  # run on the head was already active.
+  local pr_agent_outstanding_request=0
+  # Conclusion of the newest PR-Agent review run on the head when it is
+  # completed and failure-type; empty otherwise. A failed read keeps the last
+  # successful read's value.
+  local pr_agent_failed_conclusion=""
 
   require_gh
   cd_workflow_repo_root
   repo="$(repo_slug)"
 
-  head_sha="$(gh api "repos/$repo/pulls/$pr_number" --jq '.head.sha')"
+  # #1789 (plan D15): bind to the loop head handed over by the loop, or read the
+  # PR head as before when the loop has none.
+  head_sha="${loop_head_sha:-}"
+  if reviewer_loop_head_is_unknown_or_invalid "$head_sha"; then
+    head_sha="$(workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number" --jq '.head.sha')"
+  fi
   if [ -z "$head_sha" ]; then
     print_kv RESULT escalate
     print_kv REASON "head-sha-unavailable"
@@ -5737,7 +6330,7 @@ run_pr_agent_review() {
     return 2
   fi
   # Use the HEAD commit's push timestamp to scope comments to this review cycle.
-  since_iso="$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.committer.date // empty')"
+  since_iso="$(workflow_command_with_safe_stderr gh api "repos/$repo/commits/$head_sha" --jq '.commit.committer.date // empty')"
   if [ -z "$since_iso" ]; then
     since_iso="$(date -u -v-24H +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -d '24 hours ago' +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo '1970-01-01T00:00:00Z')"
   fi
@@ -5747,58 +6340,200 @@ run_pr_agent_review() {
   [ "$since_iso" \> "$_now_iso" ] && since_iso="$_now_iso"
   unset _now_iso
 
-  # Common helper: fetch the matching PR-Agent comment and return one of its fields.
-  # Parameters: field (e.g. "body" or "html_url"), match_mode (optional, default "strict_sha").
-  # Returns the empty string when no matching comment is found.
-  _pr_agent_latest_comment_field() {
-    local field="$1"
-    local match_mode="${2:-strict_sha}"
-    gh api "repos/$repo/issues/$pr_number/comments" --paginate \
-      | jq -rs --arg bot "$bot_login" --arg sha "$head_sha" --arg since "$since_iso" \
-               --arg mode "$match_mode" --arg field "$field" '
-          add // []
-          | [.[]
-             | select(
-                 .user.login == $bot and
-                 (
-                   ($mode == "strict_sha" and ((.body // "") | contains($sha))) or
-                   ($mode == "recent_or_sha" and (((.body // "") | contains($sha)) or .updated_at > $since))
-                 ) and
-                 ((.body // "") | test("PR Reviewer Guide"; "i"))
-               )
-            ]
-          | sort_by(.updated_at)
-          | last
-          | .[$field] // ""
-        '
+  # #1789 (plan D15 PR-Agent summary rules). A PR-Agent summary comment counts
+  # for the head only by rule (a) — its visible marker line names the head —
+  # or, in Phase 2 only, by rule (b) for an unedited marker-free first
+  # summary (_pr_agent_first_summary_bound_to_head). No rule accepts a
+  # comment because its time follows a request or the head commit's committer
+  # time (the removed recent_or_sha mode), and a SHA anywhere else in the
+  # body (for example inside the hidden review-state block) never binds it.
+  # _pr_agent_bound_summary sets these for the poll that found a bound summary.
+  local pr_agent_bound_body=""
+  local pr_agent_bound_url=""
+  local pr_agent_bound_id=""
+  # The PR's issue comments as read by the current _pr_agent_bound_summary
+  # call; rule (b) condition 4 reads the /review comments from it.
+  local pr_agent_issue_comments_json=""
+
+  # _pr_agent_first_summary_bound_to_head <comment_id> <created_at> <updated_at>
+  #
+  # D15 rule (b): true only when every condition holds; any failed API read
+  # or failed condition means the comment is not bound to the head.
+  #   1. never edited (updated_at == created_at);
+  #   2. a "PR-Agent review" check run read from commits/<head>/check-runs is
+  #      completed with conclusion success (D8: a run that ended any other way
+  #      did not finish its review) and started_at <= created_at <= completed_at;
+  #   3. no "PR-Agent review" check run on the head is queued or in progress;
+  #   4. no other revision's run could have posted it: the binding run's
+  #      workflow (actions/runs?check_suite_id → workflow_id) has no
+  #      pull_request run on the PR's head branch, fully paginated, with
+  #      head_sha != head that was in progress at created_at
+  #      (run_started_at <= created_at, and status != completed or
+  #      updated_at >= created_at; a missing time counts as in progress), and
+  #      no /review comment on the PR was created at or before created_at.
+  _pr_agent_first_summary_bound_to_head() {
+    local comment_id="${1:-}" created_at="${2:-}" updated_at="${3:-}"
+    local check_runs_json="" binding="" workflow_id="" head_ref="" branch_runs="" verdict=""
+
+    [ -n "$comment_id" ] && [ -n "$created_at" ] || return 1
+    # 1. Never edited.
+    [ "$updated_at" = "$created_at" ] || return 1
+    # 2 and 3. The PR-Agent review check runs on the head.
+    if ! check_runs_json="$(gh api "repos/$repo/commits/$head_sha/check-runs" --paginate 2>/dev/null)" \
+        || [ -z "$check_runs_json" ]; then
+      return 1
+    fi
+    if ! binding="$(printf '%s\n' "$check_runs_json" | jq -rs --arg at "$created_at" '
+        [ .[] | (if type == "object" then (.check_runs // []) else [] end)[]
+          | select(type == "object" and .name == "PR-Agent review") ] as $runs
+        | if ($runs | any(.status == "queued" or .status == "in_progress" or .status == "waiting"
+                          or .status == "requested" or .status == "pending"))
+          then "active"
+          else
+            ([ $runs[]
+               | select(.status == "completed" and .conclusion == "success"
+                        and ((.started_at // "") != "") and ((.completed_at // "") != "")
+                        and (.started_at <= $at) and ($at <= .completed_at)) ]
+             | sort_by(.started_at) | last
+             | if . == null then "none" else ((.check_suite.id // "") | tostring) end)
+          end' 2>/dev/null)"; then
+      return 1
+    fi
+    case "$binding" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    # 4. The binding run's workflow, then its pull_request runs on the branch.
+    if ! workflow_id="$(gh api "repos/$repo/actions/runs?check_suite_id=$binding" 2>/dev/null \
+        | jq -r '[.workflow_runs[]? | .workflow_id | select(type == "number")] | first // empty' 2>/dev/null)"; then
+      return 1
+    fi
+    case "$workflow_id" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    if ! head_ref="$(gh api "repos/$repo/pulls/$pr_number" --jq '.head.ref // empty' 2>/dev/null)" \
+        || [ -z "$head_ref" ]; then
+      return 1
+    fi
+    if ! branch_runs="$(gh api -X GET "repos/$repo/actions/workflows/$workflow_id/runs" \
+          -f event=pull_request -f branch="$head_ref" --paginate 2>/dev/null)" \
+        || [ -z "$branch_runs" ]; then
+      return 1
+    fi
+    if ! verdict="$(printf '%s\n' "$branch_runs" | jq -rs --arg at "$created_at" --arg head "$head_sha" '
+        [ .[] | (if type == "object" then (.workflow_runs // []) else [] end)[] | select(type == "object") ]
+        | [ .[]
+            | select(((.head_sha // "") | ascii_downcase) != ($head | ascii_downcase))
+            | select(((.run_started_at // .created_at // "") as $s | ($s == "" or $s <= $at))
+                     and ((.status // "") != "completed"
+                          or ((.updated_at // "") == "")
+                          or (.updated_at >= $at))) ]
+        | if length > 0 then "overlap" else "clear" end' 2>/dev/null)"; then
+      return 1
+    fi
+    [ "$verdict" = "clear" ] || return 1
+    if ! verdict="$(printf '%s' "${pr_agent_issue_comments_json:-}" | jq -r --arg at "$created_at" '
+        if type != "array" then "unreadable"
+        else
+          [ .[] | select(type == "object"
+                         and ((.body // "") | test("^\\s*/review(\\s|$)"))
+                         and ((.created_at // "") <= $at)) ]
+          | if length > 0 then "review_before" else "clear" end
+        end' 2>/dev/null)"; then
+      return 1
+    fi
+    [ "$verdict" = "clear" ] || return 1
+    return 0
   }
 
-  _pr_agent_latest_comment() {
-    _pr_agent_latest_comment_field "body" "${1:-strict_sha}"
-  }
+  # _pr_agent_bound_summary <phase1|phase2>
+  #
+  # Reads the PR's issue comments once and looks for a PR-Agent summary
+  # ("PR Reviewer Guide") bound to the head: rule (a) first (the newest by
+  # updated_at whose visible marker names the head), then — in phase2 only —
+  # rule (b) over the marker-free summaries, newest first. Sets
+  # pr_agent_bound_body / _url and returns 0 when one is bound;
+  # returns 1 (nothing bound, keep polling) otherwise, including on a failed
+  # read.
+  _pr_agent_bound_summary() {
+    local phase="${1:-phase2}"
+    local summaries="" match="" candidates=""
+    local cand_id="" cand_created="" cand_updated=""
 
-  _pr_agent_latest_comment_url() {
-    _pr_agent_latest_comment_field "html_url" "${1:-strict_sha}"
+    pr_agent_bound_body=""
+    pr_agent_bound_url=""
+    pr_agent_bound_id=""
+    pr_agent_issue_comments_json=""
+    if ! pr_agent_issue_comments_json="$(gh api "repos/$repo/issues/$pr_number/comments" --paginate 2>/dev/null \
+        | jq -cs 'add // [] | if type == "array" then . else error("not an array") end' 2>/dev/null)" \
+        || [ -z "$pr_agent_issue_comments_json" ]; then
+      pr_agent_issue_comments_json=""
+      return 1
+    fi
+    if ! summaries="$(printf '%s' "$pr_agent_issue_comments_json" | jq -c --arg bot "$bot_login" '
+        [ .[] | select(type == "object" and (.user.login // "") == $bot
+                       and ((.body // "") | test("PR Reviewer Guide"; "i"))) ]' 2>/dev/null)"; then
+      return 1
+    fi
+    match="$(printf '%s' "$summaries" | jq -c --arg head "$head_sha" "$REVIEWER_LOOP_PR_AGENT_MARKER_JQ"'
+        [ .[] | select((.body // "") | pr_agent_has_head_marker($head)) ]
+        | sort_by(.updated_at // .created_at // "") | last // empty' 2>/dev/null)" || match=""
+    if [ -n "$match" ]; then
+      pr_agent_bound_body="$(printf '%s' "$match" | jq -r '.body // ""')"
+      pr_agent_bound_id="$(printf '%s' "$match" | jq -r '.id // ""')"
+      pr_agent_bound_url="$(printf '%s' "$match" | jq -r '.html_url // ""')"
+      return 0
+    fi
+    [ "$phase" = "phase2" ] || return 1
+    candidates="$(printf '%s' "$summaries" | jq -r "$REVIEWER_LOOP_PR_AGENT_MARKER_JQ"'
+        [ .[] | select(((.body // "") | pr_agent_has_any_marker) | not) ]
+        | sort_by(.created_at // "") | reverse | .[]
+        | [((.id // "") | tostring), (.created_at // ""), (.updated_at // "")] | @tsv' 2>/dev/null)" || candidates=""
+    while IFS=$'\t' read -r cand_id cand_created cand_updated; do
+      [ -n "$cand_id" ] || continue
+      if _pr_agent_first_summary_bound_to_head "$cand_id" "$cand_created" "$cand_updated"; then
+        match="$(printf '%s' "$summaries" | jq -c --arg id "$cand_id" \
+          '[ .[] | select(((.id // "") | tostring) == $id) ] | first // empty' 2>/dev/null)" || match=""
+        [ -n "$match" ] || continue
+        pr_agent_bound_body="$(printf '%s' "$match" | jq -r '.body // ""')"
+        pr_agent_bound_id="$(printf '%s' "$match" | jq -r '.id // ""')"
+        pr_agent_bound_url="$(printf '%s' "$match" | jq -r '.html_url // ""')"
+        workflow_diagnostic "INFO: run_pr_agent_review: first summary ${cand_id} is bound to $head_sha by its PR-Agent review run (D15 rule b)" >&2
+        return 0
+      fi
+    done <<_PR_AGENT_RULE_B_CANDIDATES_
+$candidates
+_PR_AGENT_RULE_B_CANDIDATES_
+    return 1
   }
 
   _pr_agent_active_review_check_count() {
-    gh api "repos/$repo/commits/$head_sha/check-runs" --paginate \
+    workflow_command_with_safe_stderr gh api "repos/$repo/commits/$head_sha/check-runs" --paginate \
       | jq -rs "$STATUS_CHECK_ROLLUP_DEDUPE_JQ"'[.[].check_runs[]? | select(.name == "PR-Agent review")] | dedupe_status_check_rollup | map(select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending")) | length' \
       2>/dev/null \
       || printf '0'
   }
 
-  _pr_agent_recent_trigger_comment_created_at() {
+  # _pr_agent_recent_trigger_comment
+  # Prints "<created_at> <id>" for the newest /review trigger inside the reuse
+  # window that is a request recorded for the head (#1789, plan D15:
+  # reviewer_loop_head_request_refs); prints nothing otherwise. A trigger an
+  # earlier invocation posted for a previous head never suppresses this
+  # head's request.
+  _pr_agent_recent_trigger_comment() {
     local trigger_reuse_window="${PR_AGENT_TRIGGER_REUSE_WINDOW_SECONDS:-$max_wait}"
+    local head_refs_json="[]"
 
     case "$trigger_reuse_window" in
       ''|*[!0-9]*)
         trigger_reuse_window="$max_wait"
         ;;
     esac
+    head_refs_json="$(printf '%s\n' "${reviewer_loop_head_request_refs:-}" | jq -R 'select(. != "")' | jq -sc '.' 2>/dev/null)" || head_refs_json="[]"
+    [ -n "$head_refs_json" ] || head_refs_json="[]"
 
-    gh api "repos/$repo/issues/$pr_number/comments" --paginate \
-      | jq -rs --arg body "$trigger_body" --arg since "$since_iso" --argjson reuse_window "$trigger_reuse_window" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/issues/$pr_number/comments" --paginate \
+      | jq -rs --arg body "$trigger_body" --arg since "$since_iso" --argjson reuse_window "$trigger_reuse_window" \
+               --argjson head_refs "$head_refs_json" '
           add // []
           | [.[]
              | . as $comment
@@ -5807,18 +6542,34 @@ run_pr_agent_review() {
                  ((.body // "") == $body) and
                  ((.created_at // .updated_at // "") > $since) and
                  ($trigger_time != null) and
-                 ((now - $trigger_time) <= $reuse_window)
+                 ((now - $trigger_time) <= $reuse_window) and
+                 (((.id // "") | tostring) as $id | any($head_refs[]; . == $id))
                )
             ]
           | sort_by(.created_at // .updated_at)
           | last
-          | .created_at // .updated_at // ""
+          | if . == null then empty
+            else "\(.created_at // .updated_at // "") \((.id // "") | tostring)" end
         '
   }
 
   _pr_agent_trigger_already_pending() {
     local active_check_count
     local recent_trigger_created_at
+
+    # #1789 (plan D11 PR-Agent row): in re-wait mode the recorded request is
+    # already pending — adopt it instead of the reuse-window search, even with
+    # an empty ref (the pending check needs no comment id). It is this
+    # invocation's outstanding request even when a run on the head is also
+    # active, so a failed run is reported only at budget end (D8 path (2)).
+    if reviewer_loop_rewait_adopts_recorded_request; then
+      print_kv PR_AGENT_TRIGGER_SKIPPED recorded_request_adopted
+      print_review_request_keys "$reviewer_loop_recorded_requested_at" "$reviewer_loop_recorded_request_ref"
+      workflow_diagnostic "INFO: re-wait: adopting the recorded pr-agent request ${reviewer_loop_recorded_request_ref:-<no ref>}; not posting /review" >&2
+      pr_agent_outstanding_request=1
+      return 0
+    fi
+    reviewer_loop_rewait_log_no_recorded_request "$platform" "$head_sha"
 
     active_check_count="$(_pr_agent_active_review_check_count)"
     if [ "${active_check_count:-0}" -gt 0 ] 2>/dev/null; then
@@ -5827,14 +6578,54 @@ run_pr_agent_review() {
       return 0
     fi
 
-    recent_trigger_created_at="$(_pr_agent_recent_trigger_comment_created_at)"
+    local recent_trigger="" recent_trigger_id=""
+    recent_trigger="$(_pr_agent_recent_trigger_comment)"
+    recent_trigger_created_at="${recent_trigger%% *}"
+    recent_trigger_id=""
+    case "$recent_trigger" in
+      *" "*) recent_trigger_id="${recent_trigger#* }" ;;
+    esac
     if [ -n "$recent_trigger_created_at" ]; then
       print_kv PR_AGENT_TRIGGER_SKIPPED recent_review_trigger
       print_kv PR_AGENT_TRIGGER_COMMENT_CREATED_AT "$recent_trigger_created_at"
+      # #1789 (plan D12/D15): the reused trigger is recorded for this head, so
+      # it is this invocation's request.
+      print_review_request_keys "$recent_trigger_created_at" "$recent_trigger_id"
+      pr_agent_outstanding_request=1
       return 0
     fi
 
     return 1
+  }
+
+  # #1789 (plan D8 failure-type completion signals): reads the "PR-Agent
+  # review" check runs on the head, keeps the newest with
+  # dedupe_status_check_rollup (latest started_at, then highest id), and prints
+  # its conclusion when it is completed and failure-type
+  # (REVIEWER_LOOP_FAILED_CHECK_CONCLUSIONS); prints nothing otherwise.
+  # Returns non-zero when the check runs could not be read, so the caller can
+  # keep the last successful read in force.
+  _pr_agent_failed_review_check_conclusion() {
+    local check_runs_json=""
+    local failed_conclusion=""
+    if ! check_runs_json="$(gh api "repos/$repo/commits/$head_sha/check-runs" --paginate 2>/dev/null)"; then
+      return 1
+    fi
+    [ -n "$check_runs_json" ] || return 1
+    if ! failed_conclusion="$(
+      printf '%s\n' "$check_runs_json" \
+        | jq -rs "$STATUS_CHECK_ROLLUP_DEDUPE_JQ$REVIEWER_FAILED_COMPLETION_JQ"'
+            [.[] | (if type == "object" then (.check_runs // []) else [] end)[]
+                 | select(type == "object" and .name == "PR-Agent review")]
+            | dedupe_status_check_rollup
+            | map(select(reviewer_failed_completion))
+            | (.[0].conclusion // "")
+          ' 2>/dev/null
+    )"; then
+      return 1
+    fi
+    printf '%s' "$failed_conclusion"
+    return 0
   }
 
   _pr_agent_trigger_review() {
@@ -5844,33 +6635,24 @@ run_pr_agent_review() {
       return 1
     fi
     if [ -n "$trigger_response" ]; then
-      local trigger_created_at
+      local trigger_created_at trigger_comment_id
       trigger_created_at="$(printf '%s\n' "$trigger_response" | jq -r '.created_at // empty' 2>/dev/null || true)"
       if [ -n "$trigger_created_at" ]; then
         print_kv PR_AGENT_TRIGGER_COMMENT_CREATED_AT "$trigger_created_at"
       fi
+      trigger_comment_id="$(printf '%s\n' "$trigger_response" | jq -r 'if type == "object" then (.id // empty | tostring) else empty end' 2>/dev/null || true)"
+      # #1789 (plan D12): the request this invocation posted.
+      print_review_request_keys "$trigger_created_at" "$trigger_comment_id"
     fi
     print_kv PR_AGENT_TRIGGER_COMMENT "$trigger_body"
+    pr_agent_outstanding_request=1
     return 0
   }
 
-  # Extract <strong>LABEL</strong> tokens from the "Recommended focus areas for
-  # review" section of a PR-Agent comment body.
-  # Returns newline-delimited label strings (empty when section is absent or
-  # yields no tokens). Shared by _pr_agent_extract_advisory_labels and
-  # _pr_agent_classify to avoid duplicating the awk/grep/sed pipeline.
+  # Extract current visible focus labels for advisory handling. Historical
+  # state must not cause a fixer dispatch after the current review is clean.
   _pr_agent_extract_focus_labels() {
-    local body="$1"
-    if ! printf '%s\n' "$body" | grep -qF "Recommended focus areas for review"; then
-      return
-    fi
-    printf '%s\n' "$body" \
-      | awk '/Recommended focus areas for review/{found=1; next}
-             found && /^[[:space:]]*(\*\*|<\/td>|<tr>)|^---$/{found=0}
-             found{print}' \
-      | grep -oE '<strong>[^<]+</strong>' \
-      | sed 's|<strong>||g;s|</strong>||g;s|^[[:space:]]*||;s|[[:space:]]*$||' \
-      || true
+    printf '%s' "$1" | bash "$SCRIPT_DIR/apply-readiness-labels.sh" --pr-agent-focus-labels
   }
 
   # Extract advisory (non-blocking) labels from a PR-Agent comment body.
@@ -5891,13 +6673,14 @@ run_pr_agent_review() {
           critical|"must fix"|"breaking change"|"security concern"|"api change"|"backward compatibility")
             # Hard-blocker — skip; these are handled by _pr_agent_classify as needs_fixes.
             ;;
-          *)
+          "possible issue"|"edge case"|"code quality"|"best practice"|performance|readability|maintainability)
             if [ -n "$advisory_labels" ]; then
               advisory_labels="${advisory_labels}|${label}"
             else
               advisory_labels="$label"
             fi
             ;;
+          *) : ;; # Unknown values belong to escalation, never advisory dispatch.
         esac
       done <<_PR_AGENT_ADVISORY_LABELS_
 $labels
@@ -5961,73 +6744,130 @@ _EXTRACT_POSSIBLE_ISSUE_LABELS_
     return 0
   }
 
+  # #2116: PR-Agent verification needs a local-ai-reviewer pass and cannot get
+  # one. Named distinctly from pr_agent_ambiguous_review, which means PR-Agent
+  # output could not be classified.
+  _pr_agent_verification_dead_end() {
+    local state="$1"
+    print_kv VERDICT escalate
+    print_kv VERDICT_REASON pr_agent_verification_requires_local_reviewer
+    print_kv VERIFICATION_LOCAL_REVIEWER_STATE "$state"
+    print_kv HUMAN_ACTION "PR-Agent verification on head ${head_sha} needs a local-ai-reviewer pass (${state}). Configure or enable local-ai-reviewer and re-run the loop; after a failed local review on this head, re-run with --retry-local-review-head ${head_sha}; or resolve the PR-Agent verification items yourself. A reviewer-loop-human-override marker does not acknowledge PR-Agent verification."
+  }
+
   _pr_agent_classify() {
-    local body="$1"
-    local label label_lower labels
-    if [ -z "$body" ]; then
-      printf 'none'
-    elif printf '%s\n' "$body" | grep -q "No major issues detected"; then
-      printf 'clean'
-    elif printf '%s\n' "$body" | grep -q "Recommended focus areas for review"; then
-      # Inspect every bold label in the section to classify.
-      # Labels are lowercased before matching (case-insensitive — PR-Agent
-      # sometimes varies capitalisation across runs).
-      #   - Hard-blocker / security / compatibility labels → needs_fixes immediately
-      #     (critical, must fix, breaking change, security concern,
-      #      api change, backward compatibility)
-      #   - All other labels → non-blocking (advisory).
-      #     PR-Agent uses a wide variety of quality labels (Race Condition, Logic Error,
-      #     Inconsistent Error Handling, Performance Concern, Possible Issue, etc.)
-      #     that are advisory in nature. Security-critical concerns are always
-      #     labelled one of the hard-blocker patterns above by PR-Agent.
-      #   - If no labels are parseable → needs_fixes (unreadable format — conservative)
-      labels="$(_pr_agent_extract_focus_labels "$body")"
-      if [ -z "$labels" ]; then
-        # No finding-label tokens found — treat as unknown/unreadable, be conservative.
-        printf 'needs_fixes'
-        return
+    local verdict output status=0 prior tmp proof normalized previous_local raw_local
+    verdict="$(workflow_pr_agent_evidence_verdict "$repo" "$pr_number" "$head_sha" "$pr_agent_bound_id" "$1")"
+    if [ "$verdict" = clean ]; then
+      tmp="$(mktemp)" || { print_kv VERDICT escalate; return; }
+      if workflow_collect_review_evidence "$repo" "$pr_number" "$head_sha" "$tmp"; then
+        print_kv EVIDENCE_SNAPSHOT_SHA256 "$(jq -r .snapshot_sha256 "$tmp")"
+        if proof="$(workflow_review_evidence_ledger_proof "$repo" "$pr_number" "$head_sha" "$pr_agent_bound_id" "$tmp")"; then
+          print_kv EVIDENCE_VERIFICATION_JSON "$(printf '%s' "$proof" | jq -c .evidence_verification)"
+          print_kv EVIDENCE_VERIFIER local-ai-reviewer
+        elif [ "$(printf '%s' "$1" | bash "$SCRIPT_DIR/apply-readiness-labels.sh" --inspect-pr-agent | jq -r .verification_only)" = true ]; then
+          verdict=verification_pending
+        fi
+      elif [ "$(printf '%s' "$1" | bash "$SCRIPT_DIR/apply-readiness-labels.sh" --inspect-pr-agent | jq -r .verification_only)" = true ]; then
+        verdict=verification_pending
       fi
-      while IFS= read -r label; do
-        [ -z "$label" ] && continue
-        # Normalize to lowercase for case-insensitive matching.
-        # PR-Agent occasionally varies label capitalisation across runs.
-        label_lower="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
-        case "$label_lower" in
-          critical|"must fix"|"breaking change"|"security concern"|"api change"|"backward compatibility")
-            # Hard-blocker or security/compatibility concern — block immediately.
-            printf 'needs_fixes'
-            return
-            ;;
-          *)
-            # All other labels are treated as advisory-only (non-blocking).
-            # PR-Agent uses a wide variety of quality/style labels (Race Condition,
-            # Logic Error, Inconsistent Error Handling, Performance Concern, etc.)
-            # that represent code-quality suggestions, not security/breaking issues.
-            # Security-critical concerns are always separately labelled one of the
-            # hard-blocker patterns above.
-            ;;
-        esac
-      done <<_PR_AGENT_LABELS_
-$labels
-_PR_AGENT_LABELS_
-      # No hard-blocker label was found — all labels are advisory.
-      printf 'clean'
-    else
-      printf 'escalate'
+      rm -f "$tmp"
     fi
+    if [ "$verdict" = verification_pending ]; then
+      local configured_local
+      configured_local="$(reviewer_loop_repo_configured_platforms)" || configured_local=""
+      if ! grep -Fxq local-ai-reviewer <<<"$configured_local"; then
+        _pr_agent_verification_dead_end not_configured; return
+      fi
+      prior="$(reviewer_loop_prior_history_payload_from_pr "$pr_number")"
+      if ! printf '%s' "$prior" | jq -e '(.history_status // "available") == "available" and (.entries | type) == "array"' >/dev/null 2>&1; then
+        print_kv VERDICT escalate; return
+      fi
+      # Existing failed-head refusal still requires the explicit bounded retry.
+      previous_local="$(reviewer_loop_local_latest_verdict "$prior" local-ai-reviewer)"
+      if [ "$(reviewer_loop_local_second_pass_failed_for_head "$prior" "$head_sha")" -gt 0 ] ||
+          printf '%s' "$previous_local" | jq -e --arg head "$head_sha" \
+            '.head_sha == $head and (.outcome == "needs_fixes" or .outcome == "needs_rerun")' >/dev/null 2>&1; then
+        if [ "${local_review_retry_head_record:-}" != "$head_sha" ]; then
+          _pr_agent_verification_dead_end failed_on_head; return
+        fi
+      fi
+      local evidence_wait evidence_poll _evidence_budget_details
+      read -r evidence_wait _evidence_budget_details < <(reviewer_wait_budget_for_platform local-ai-reviewer)
+      evidence_poll="$(reviewer_poll_interval_resolve local-ai-reviewer "$evidence_wait")"
+      output="$(LOCAL_AI_REVIEWER_VERIFICATION_REQUEST_ID="$pr_agent_bound_id" LOCAL_AI_REVIEWER_REQUIRE_EVIDENCE=1 \
+        run_local_ai_reviewer_review "$pr_number" "$branch_name" "$evidence_poll" "$evidence_wait")" || status=$?
+      verdict="$(kv_value_default RESULT "$output" escalate)"
+      raw_local="$verdict"
+      if [ "$raw_local" = skipped ]; then
+        _pr_agent_verification_dead_end "skipped:$(kv_value_default REASON "$output" unknown)"; return
+      fi
+      if [ "$status" -ne 0 ] && [ "$verdict" = clean ]; then verdict=escalate; fi
+      case "$verdict" in
+        clean|needs_fixes|needs_rerun|waiting_on_reviewer|escalate) ;;
+        *) verdict=escalate ;;
+      esac
+      case "$verdict" in
+        needs_fixes|needs_rerun) print_kv EVIDENCE_REVIEW_FAILED_HEAD "$head_sha" ;;
+      esac
+      if [ "$status" -eq 0 ] && [ "$verdict" = clean ]; then
+        # Independently recheck currency after the targeted local assessment.
+        tmp="$(mktemp -d)" || { print_kv VERDICT escalate; return; }
+        proof="$(kv_value_default EVIDENCE_VERIFICATION_JSON "$output" "{}")"
+        normalized="$(jq -cn --arg head "$(kv_value_default REVIEWED_HEAD "$output" "")" \
+          --argjson proof "$proof" '{result:"clean",reviewed_head:$head,evidence_verification:$proof}')" || normalized='{}'
+        printf '%s' "$normalized" >"$tmp/result"
+        if workflow_collect_review_evidence "$repo" "$pr_number" "$head_sha" "$tmp/context" &&
+            python3 "$SCRIPT_DIR/review-evidence-context.py" verify --context "$tmp/context" \
+              --result "$tmp/result" --request-id "$pr_agent_bound_id" >"$tmp/check" &&
+            jq -e '.verified == true' "$tmp/check" >/dev/null; then
+          print_kv EVIDENCE_VERIFICATION_JSON "$proof"
+          print_kv EVIDENCE_SNAPSHOT_SHA256 "$(jq -r .snapshot_sha256 "$tmp/context")"
+          print_kv EVIDENCE_VERIFIER local-ai-reviewer
+        else verdict=escalate; fi
+        rm -rf "$tmp"
+      fi
+    fi
+    print_kv VERDICT "$verdict"
+  }
+
+  # The targeted local pass can finish without a verdict or detect drift.
+  # Preserve those outcomes; neither means to submit another PR-Agent review.
+  _pr_agent_local_pending() {
+    if [ "$verdict" = waiting_on_reviewer ]; then
+      print_no_verdict_yet local-ai-reviewer stopped_at_budget "$head_sha" ""
+    else
+      print_kv RESULT needs_rerun
+      print_kv REASON evidence_changed_during_review
+    fi
+    print_kv PLATFORM "$platform"
+    print_kv PR_NUMBER "$pr_number"
+    print_kv BRANCH "$branch_name"
+    print_kv COMMENT_COUNT 0
+    print_kv BLOCKING_COUNT 0
+    print_kv SUGGESTION_COUNT 0
   }
 
   # --- Phase 1: Check for an existing PR-Agent summary comment on this HEAD ---
-  comment_body="$(_pr_agent_latest_comment strict_sha)"
-  local verdict
-  verdict="$(_pr_agent_classify "$comment_body")"
+  # #1789 (plan D15): Phase 1 accepts a summary only by rule (a), its visible
+  # marker line naming the head.
+  comment_body=""
+  if _pr_agent_bound_summary phase1; then
+    comment_body="$pr_agent_bound_body"
+  fi
+  local verdict classified _pr_agent_human_action=""
+  classified="$(_pr_agent_classify "$comment_body")"
+  verdict="$(kv_value_default VERDICT "$classified" escalate)"
+  printf '%s\n' "$classified" | sed -n '/^EVIDENCE_/p'
 
   case "$verdict" in
+    needs_rerun) _pr_agent_local_pending; return 3 ;;
+    waiting_on_reviewer) _pr_agent_local_pending; return 4 ;;
     clean)
       local _advisory_labels _comment_url _advisory_entry _eval_status
       _advisory_labels="$(_pr_agent_extract_advisory_labels "$comment_body")"
       if [ -n "$_advisory_labels" ]; then
-        _comment_url="$(_pr_agent_latest_comment_url strict_sha)"
+        _comment_url="$pr_agent_bound_url"
         _advisory_entry="${_advisory_labels}@@@${_comment_url}"
       else
         _advisory_entry=""
@@ -6051,6 +6891,7 @@ _PR_AGENT_LABELS_
         return 3
       fi
       print_kv RESULT clean
+      print_kv REVIEWED_HEAD "$head_sha"
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
@@ -6077,7 +6918,9 @@ _PR_AGENT_LABELS_
       ;;
     escalate)
       print_kv RESULT escalate
-      print_kv REASON pr_agent_ambiguous_review
+      print_kv REASON "$(kv_value_default VERDICT_REASON "$classified" pr_agent_ambiguous_review)"
+      _pr_agent_human_action="$(kv_value_default HUMAN_ACTION "$classified" "")"
+      [ -z "$_pr_agent_human_action" ] || print_kv HUMAN_ACTION "$_pr_agent_human_action"
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
@@ -6106,16 +6949,53 @@ _PR_AGENT_LABELS_
 
   # --- Phase 2: Poll until PR-Agent posts its summary comment ---
   while :; do
-    comment_body="$(_pr_agent_latest_comment recent_or_sha)"
-    verdict="$(_pr_agent_classify "$comment_body")"
+    # #1789 (plan D15): Phase 2 accepts a summary only by rule (a) or rule (b).
+    comment_body=""
+    if _pr_agent_bound_summary phase2; then
+      comment_body="$pr_agent_bound_body"
+    fi
+    classified="$(_pr_agent_classify "$comment_body")"
+    verdict="$(kv_value_default VERDICT "$classified" escalate)"
+    printf '%s\n' "$classified" | sed -n '/^EVIDENCE_/p'
 
     if [ "$verdict" != "none" ]; then
       break
     fi
 
+    # #1789 (plan D8 failure-type completion signals): this poll bound no
+    # summary, so read whether the newest PR-Agent review run on the head
+    # failed. A failed read leaves the last successful read in force.
+    local _pr_agent_read_conclusion=""
+    if _pr_agent_read_conclusion="$(_pr_agent_failed_review_check_conclusion)"; then
+      pr_agent_failed_conclusion="$_pr_agent_read_conclusion"
+    fi
+    if [ -n "$pr_agent_failed_conclusion" ] \
+        && { [ "$pr_agent_outstanding_request" -eq 0 ] || [ "$elapsed" -ge "$max_wait" ]; }; then
+      # No outstanding request: the run that was active when posting was
+      # skipped has failed, and nothing else can answer — failure now. With an
+      # outstanding request, its answer can still supersede the failed run
+      # (a bound summary or a newer run on the head), so the failure is
+      # reported only at budget end, in place of the no_review kept skip.
+      workflow_diagnostic "WARN: run_pr_agent_review: the newest PR-Agent review run on $head_sha concluded '$pr_agent_failed_conclusion' with no summary bound to the head — escalating as pr_agent_run_failed" >&2
+      print_kv RESULT escalate
+      print_kv REASON pr_agent_run_failed
+      print_kv PR_AGENT_RUN_CONCLUSION "$pr_agent_failed_conclusion"
+      print_kv PLATFORM "$platform"
+      print_kv PR_NUMBER "$pr_number"
+      print_kv BRANCH "$branch_name"
+      print_kv REVIEW_COMMENT_ID ""
+      print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+      print_kv COMMENT_COUNT 0
+      print_kv BLOCKING_COUNT 0
+      print_kv SUGGESTION_COUNT 0
+      return 2
+    fi
+
     if [ "$elapsed" -ge "$max_wait" ]; then
+      # #1789 (plan D8): kept expired-wait skip, reported as No verdict yet.
       print_kv RESULT skipped
       print_kv REASON no_review
+      print_no_verdict_yet_kept_skip_keys no_review
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
@@ -6133,11 +7013,13 @@ _PR_AGENT_LABELS_
 
   # --- Phase 3: Classify the comment body ---
   case "$verdict" in
+    needs_rerun) _pr_agent_local_pending; return 3 ;;
+    waiting_on_reviewer) _pr_agent_local_pending; return 4 ;;
     clean)
       local _advisory_labels _comment_url _advisory_entry _eval_status
       _advisory_labels="$(_pr_agent_extract_advisory_labels "$comment_body")"
       if [ -n "$_advisory_labels" ]; then
-        _comment_url="$(_pr_agent_latest_comment_url recent_or_sha)"
+        _comment_url="$pr_agent_bound_url"
         _advisory_entry="${_advisory_labels}@@@${_comment_url}"
       else
         _advisory_entry=""
@@ -6161,6 +7043,7 @@ _PR_AGENT_LABELS_
         return 3
       fi
       print_kv RESULT clean
+      print_kv REVIEWED_HEAD "$head_sha"
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
@@ -6187,7 +7070,9 @@ _PR_AGENT_LABELS_
       ;;
     *)
       print_kv RESULT escalate
-      print_kv REASON pr_agent_ambiguous_review
+      print_kv REASON "$(kv_value_default VERDICT_REASON "$classified" pr_agent_ambiguous_review)"
+      _pr_agent_human_action="$(kv_value_default HUMAN_ACTION "$classified" "")"
+      [ -z "$_pr_agent_human_action" ] || print_kv HUMAN_ACTION "$_pr_agent_human_action"
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
@@ -6271,7 +7156,7 @@ check_unreplied_rest_comments() {
           )] | length
       '
   )" || {
-    echo "WARN: check_unreplied_rest_comments: REST query failed for PR #$pr_number" >&2
+    workflow_diagnostic "WARN: check_unreplied_rest_comments: REST query failed for PR #$pr_number" >&2
     return 3
   }
 
@@ -6321,7 +7206,7 @@ reviewer_loop_print_blocking_from_unreplied_rest_comments() {
   local repo="$2"
   local bot_login="$3"
   local resolved_ids_json="${4:-[]}"
-  local blocking_file idx=0 blocking_json path line body title
+  local blocking_file idx=0 blocking_json path line body title diagnostic_body
 
   blocking_file="$(mktemp)"
   if ! _unreplied_rest_blocking_comment_json_lines \
@@ -6336,13 +7221,14 @@ reviewer_loop_print_blocking_from_unreplied_rest_comments() {
     path="$(printf '%s\n' "$blocking_json" | jq -r '.path // ""')"
     line="$(printf '%s\n' "$blocking_json" | jq -r '.line // 0')"
     body="$(printf '%s\n' "$blocking_json" | jq -r '.body // ""')"
-    title="$(printf '%s\n' "$body" | sed -n 's/^### //p;q')"
+    diagnostic_body="$(printf '%s' "$body" | workflow_redact_text)" || diagnostic_body="[diagnostic sanitization failed]"
+    title="$(printf '%s\n' "$diagnostic_body" | sed -n 's/^### //p;q')"
     if [ -z "$title" ]; then
-      title="$(printf '%.120s' "$(printf '%s\n' "$body" | tr '\n' ' ')")"
+      title="$(printf '%.120s' "$(printf '%s\n' "$diagnostic_body" | tr '\n' ' ')")"
     fi
     print_kv "BLOCKING_${idx}_PATH" "${path:-unknown}"
     print_kv "BLOCKING_${idx}_LINE" "$line"
-    print_kv_escaped "BLOCKING_${idx}_BODY" "$title"
+    workflow_diagnostic_kv_escaped "BLOCKING_${idx}_BODY" "$title"
   done < "$blocking_file"
 
   reviewer_loop_print_reviewed_head_from_json_lines < "$blocking_file"
@@ -6406,7 +7292,7 @@ auto_reply_unreplied_rest_comments() {
           ) | .id]
       '
   )" || {
-    echo "WARN: auto_reply_unreplied_rest_comments: REST query failed for PR #$pr_number" >&2
+    workflow_diagnostic "WARN: auto_reply_unreplied_rest_comments: REST query failed for PR #$pr_number" >&2
     return 1
   }
 
@@ -6423,10 +7309,10 @@ auto_reply_unreplied_rest_comments() {
              --input - \
              --silent > /dev/null 2>&1; then
       reply_count=$((reply_count + 1))
-      echo "INFO: auto-replied to REST comment $comment_id on PR #$pr_number" >&2
+      workflow_diagnostic "INFO: auto-replied to REST comment $comment_id on PR #$pr_number" >&2
     else
       fail_count=$((fail_count + 1))
-      echo "WARN: auto_reply_unreplied_rest_comments: failed to reply to comment $comment_id on PR #$pr_number" >&2
+      workflow_diagnostic "WARN: auto_reply_unreplied_rest_comments: failed to reply to comment $comment_id on PR #$pr_number" >&2
     fi
   done < <(printf '%s\n' "$unreplied_ids" | jq -r '.[]')
 
@@ -6473,7 +7359,7 @@ get_resolved_thread_comment_ids() {
   while [ "$has_next_page" = "true" ]; do
     page=$((page + 1))
     if [ "$page" -gt "$max_pages" ]; then
-      echo "WARN: get_resolved_thread_comment_ids: exceeded $max_pages pages for PR #$pr_number — returning partial results" >&2
+      workflow_diagnostic "WARN: get_resolved_thread_comment_ids: exceeded $max_pages pages for PR #$pr_number — returning partial results" >&2
       break
     fi
 
@@ -6483,7 +7369,7 @@ get_resolved_thread_comment_ids() {
         -f query="$graphql_query" \
         -f owner="$owner" -f repo="$repo_name" -F pr="$pr_number" -f cursor="$cursor" \
         --jq '.data.repository.pullRequest.reviewThreads' 2>/dev/null)" || {
-        echo "WARN: get_resolved_thread_comment_ids: GraphQL query failed for PR #$pr_number — returning partial results" >&2
+        workflow_diagnostic "WARN: get_resolved_thread_comment_ids: GraphQL query failed for PR #$pr_number — returning partial results" >&2
         break
       }
     else
@@ -6491,7 +7377,7 @@ get_resolved_thread_comment_ids() {
         -f query="$graphql_query" \
         -f owner="$owner" -f repo="$repo_name" -F pr="$pr_number" \
         --jq '.data.repository.pullRequest.reviewThreads' 2>/dev/null)" || {
-        echo "WARN: get_resolved_thread_comment_ids: GraphQL query failed for PR #$pr_number — returning partial results" >&2
+        workflow_diagnostic "WARN: get_resolved_thread_comment_ids: GraphQL query failed for PR #$pr_number — returning partial results" >&2
         break
       }
     fi
@@ -6499,7 +7385,7 @@ get_resolved_thread_comment_ids() {
     has_next_page="$(printf '%s\n' "$result" | jq -r '.pageInfo.hasNextPage')"
     cursor="$(printf '%s\n' "$result" | jq -r '.pageInfo.endCursor // empty')"
     if [ "$has_next_page" = "true" ] && [ -z "$cursor" ]; then
-      echo "WARN: get_resolved_thread_comment_ids: hasNextPage=true but endCursor is empty for PR #$pr_number — returning partial results" >&2
+      workflow_diagnostic "WARN: get_resolved_thread_comment_ids: hasNextPage=true but endCursor is empty for PR #$pr_number — returning partial results" >&2
       break
     fi
 
@@ -6528,9 +7414,9 @@ is_coderabbit_blocking() {
   # comment body when the finding has been fixed in a subsequent commit. These
   # resolved findings are NOT blocking even if they still contain 🔴/🟠 markers.
   local body="$1"
-  if printf '%s\n' "$body" | grep -q "✅ Addressed"; then return 1; fi
-  if printf '%s\n' "$body" | grep -q "🔴"; then return 0; fi
-  if printf '%s\n' "$body" | grep -q "🟠"; then return 0; fi
+  if grep -q "✅ Addressed" <<< "$body"; then return 1; fi
+  if grep -q "🔴" <<< "$body"; then return 0; fi
+  if grep -q "🟠" <<< "$body"; then return 0; fi
   return 1
 }
 
@@ -6539,8 +7425,8 @@ is_coderabbit_blocking() {
 # emits a WARN on stderr and returns the default (3).
 thread_audit_max_retries_value() {
   local value="${THREAD_AUDIT_MAX_RETRIES:-3}"
-  if ! printf '%s' "$value" | grep -qE '^[0-9]+$' || [ "$value" -le 0 ] 2>/dev/null; then
-    echo "WARN: THREAD_AUDIT_MAX_RETRIES must be a positive integer; defaulting to 3" >&2
+  if ! grep -qE '^[0-9]+$' <<< "$value" || [ "$value" -le 0 ] 2>/dev/null; then
+    workflow_diagnostic "WARN: THREAD_AUDIT_MAX_RETRIES must be a positive integer; defaulting to 3" >&2
     value=3
   fi
   printf '%s\n' "$value"
@@ -6583,7 +7469,7 @@ coderabbit_thread_gate_clean() {
     eval "$prev_errexit"
 
     if [ "$st" -eq 2 ]; then
-      echo "WARN: check_unresolved_threads exceeded page cap for PR #$pr_number (CodeRabbit pass)" >&2
+      workflow_diagnostic "WARN: check_unresolved_threads exceeded page cap for PR #$pr_number (CodeRabbit pass)" >&2
       print_kv RESULT escalate
       print_kv REASON unresolved_thread_check_incomplete
       print_kv PLATFORM "$platform"
@@ -6599,11 +7485,11 @@ coderabbit_thread_gate_clean() {
 
     if [ "$st" -eq 3 ]; then
       if [ "$thread_audit_attempt" -le "$thread_audit_max_retries" ]; then
-        echo "WARN: check_unresolved_threads GraphQL failure for PR #$pr_number (CodeRabbit pass, attempt $thread_audit_attempt/$thread_audit_max_retries) — retrying" >&2
+        workflow_diagnostic "WARN: check_unresolved_threads GraphQL failure for PR #$pr_number (CodeRabbit pass, attempt $thread_audit_attempt/$thread_audit_max_retries) — retrying" >&2
         sleep 5
         continue
       fi
-      echo "ERROR: check_unresolved_threads GraphQL failure for PR #$pr_number (CodeRabbit pass) — all $thread_audit_attempt attempts ($thread_audit_max_retries retries) failed; escalating" >&2
+      workflow_diagnostic "ERROR: check_unresolved_threads GraphQL failure for PR #$pr_number (CodeRabbit pass) — all $thread_audit_attempt attempts ($thread_audit_max_retries retries) failed; escalating" >&2
       print_kv RESULT escalate
       print_kv REASON review_thread_audit_failed
       print_kv PLATFORM "$platform"
@@ -6618,7 +7504,7 @@ coderabbit_thread_gate_clean() {
     fi
 
     if [ "$st" -ne 0 ]; then
-      echo "ERROR: check_unresolved_threads unexpected exit $st for PR #$pr_number (CodeRabbit pass) — escalating" >&2
+      workflow_diagnostic "ERROR: check_unresolved_threads unexpected exit $st for PR #$pr_number (CodeRabbit pass) — escalating" >&2
       print_kv RESULT escalate
       print_kv REASON review_thread_audit_failed
       print_kv PLATFORM "$platform"
@@ -6679,18 +7565,18 @@ coderabbit_thread_gate_clean() {
     # All GraphQL threads are resolved, but the REST supplement still sees
     # unreplied outside-diff comments.  Auto-reply to each one so the gate
     # can advance without requiring manual intervention.
-    echo "INFO: ${rest_unreplied_raw} unreplied CodeRabbit REST comment(s) on PR #$pr_number — auto-replying" >&2
+    workflow_diagnostic "INFO: ${rest_unreplied_raw} unreplied CodeRabbit REST comment(s) on PR #$pr_number — auto-replying" >&2
     local auto_reply_st auto_replied_count
     set +e
     auto_replied_count="$(auto_reply_unreplied_rest_comments "$pr_number" "$repo" "$bot_login" "$resolved_ids_json")"
     auto_reply_st=$?
     eval "$prev_errexit"
-    echo "INFO: auto-replied to ${auto_replied_count:-0} REST comment(s) on PR #$pr_number" >&2
+    workflow_diagnostic "INFO: auto-replied to ${auto_replied_count:-0} REST comment(s) on PR #$pr_number" >&2
 
     if [ "$auto_reply_st" -ne 0 ]; then
       # One or more replies failed; fall back to needs_fixes so the agent can
       # address the remaining comments manually.
-      echo "WARN: auto-reply failed for one or more REST comments on PR #$pr_number — returning needs_fixes" >&2
+      workflow_diagnostic "WARN: auto-reply failed for one or more REST comments on PR #$pr_number — returning needs_fixes" >&2
       reviewer_loop_print_blocking_from_unreplied_rest_comments \
         "$pr_number" "$repo" "$bot_login" "$resolved_ids_json" || true
       print_kv RESULT needs_fixes
@@ -6717,7 +7603,7 @@ coderabbit_thread_gate_clean() {
     if [ "$recheck_st" -ne 0 ]; then
       # Re-check REST query failed — cannot confirm gate is clean; treat as
       # needs_fixes so the agent re-inspects rather than claiming false clean.
-      echo "WARN: REST re-check failed (exit $recheck_st) after auto-reply on PR #$pr_number — returning needs_fixes" >&2
+      workflow_diagnostic "WARN: REST re-check failed (exit $recheck_st) after auto-reply on PR #$pr_number — returning needs_fixes" >&2
       reviewer_loop_print_blocking_from_unreplied_rest_comments \
         "$pr_number" "$repo" "$bot_login" "$resolved_ids_json" || true
       print_kv RESULT needs_fixes
@@ -6734,7 +7620,7 @@ coderabbit_thread_gate_clean() {
       return 1
     fi
     if [ "${recheck_raw:-0}" -gt 0 ]; then
-      echo "WARN: ${recheck_raw} unreplied REST comment(s) remain after auto-reply on PR #$pr_number — returning needs_fixes" >&2
+      workflow_diagnostic "WARN: ${recheck_raw} unreplied REST comment(s) remain after auto-reply on PR #$pr_number — returning needs_fixes" >&2
       reviewer_loop_print_blocking_from_unreplied_rest_comments \
         "$pr_number" "$repo" "$bot_login" "$resolved_ids_json" || true
       print_kv RESULT needs_fixes
@@ -6755,7 +7641,7 @@ coderabbit_thread_gate_clean() {
   if [ "$rest_check_st" -ne 0 ]; then
     # REST failure is non-fatal: the GraphQL thread check already passed.
     # Log the warning and allow RESULT=clean to proceed.
-    echo "WARN: check_unreplied_rest_comments failed (exit $rest_check_st) for PR #$pr_number — skipping outside-diff supplement" >&2
+    workflow_diagnostic "WARN: check_unreplied_rest_comments failed (exit $rest_check_st) for PR #$pr_number — skipping outside-diff supplement" >&2
   fi
 
   return 0
@@ -6787,7 +7673,7 @@ coderabbit_thread_gate_clean() {
 # first and a same-second tie resolves to the newer status) before checking
 # state/description, so a superseded status is not counted.
 coderabbit_success_status_count() {
-  local repo="$1" head_sha="$2"
+  local repo="$1" head_sha="$2" read_err_file="${3:-}"
   # Validate arguments before the API call: a missing repo or head_sha would
   # otherwise build an invalid endpoint and fail inside the pipeline with an
   # unstructured shell error. Print "0" and return 0 (rather than a nonzero
@@ -6798,11 +7684,14 @@ coderabbit_success_status_count() {
   # invalid arguments as "no genuine success status found" is the same safe
   # default the rest of this function already falls back to on API failure.
   if [ -z "$repo" ] || [ -z "$head_sha" ]; then
-    echo "ERROR: coderabbit_success_status_count requires non-empty repo and head_sha arguments (got repo='${repo:-}' head_sha='${head_sha:-}')" >&2
+    workflow_diagnostic "ERROR: coderabbit_success_status_count requires non-empty repo and head_sha arguments (got repo='${repo:-}' head_sha='${head_sha:-}')" >&2
     printf '%s\n' 0
     return 0
   fi
-  gh api "repos/$repo/commits/$head_sha/statuses" --paginate \
+  # #1789: optional <read_err_file> captures gh's stderr for the poll loop's
+  # read-refusal check (reviewer_loop_gh_read_denied); without it stderr is
+  # left as before.
+  reviewer_loop_gh_capture_stderr "$read_err_file" api "repos/$repo/commits/$head_sha/statuses" --paginate \
     | jq -s "$STATUS_CHECK_ROLLUP_DEDUPE_JQ"'[.[].[] | select(
               (.context // "" | ascii_downcase | test("coderabbit"))
             )]
@@ -6814,6 +7703,51 @@ coderabbit_success_status_count() {
                      | not)
               ))
             | length'
+}
+
+# coderabbit_failed_status_count <repo> <head_sha> [read_err_file]
+#
+# #1789 (plan D8 failure-type completion signals): the count of CodeRabbit
+# commit statuses on <head_sha> whose newest state per context is `failure` or
+# `error` (the shared reviewer_failed_completion predicate). Same context
+# match, dedupe, and #1437 description guard as
+# coderabbit_success_status_count: a failure status whose description matches
+# the rate/review-limit pattern is not counted, so the rate-limit handling keeps
+# its outcome (AC-13). Always prints an integer and returns 0 (callers assign
+# it under `set -e`); an unreadable status list counts as 0.
+coderabbit_failed_status_count() {
+  local repo="$1" head_sha="$2" read_err_file="${3:-}"
+  local statuses_json="" count=""
+  if [ -z "$repo" ] || [ -z "$head_sha" ]; then
+    printf '%s\n' 0
+    return 0
+  fi
+  # #1789: optional <read_err_file> captures gh's stderr for the poll loop's
+  # read-refusal check; without it stderr is discarded as before.
+  if ! statuses_json="$(gh api "repos/$repo/commits/$head_sha/statuses" --paginate 2>>"${read_err_file:-/dev/null}")"; then
+    printf '%s\n' 0
+    return 0
+  fi
+  count="$(
+    printf '%s\n' "$statuses_json" \
+      | jq -s "$STATUS_CHECK_ROLLUP_DEDUPE_JQ$REVIEWER_FAILED_COMPLETION_JQ"'
+          [.[] | (if type == "array" then .[] else empty end)
+               | select(type == "object"
+                        and (.context // "" | ascii_downcase | test("coderabbit")))]
+          | reverse | dedupe_status_check_rollup
+          | map(select(
+              reviewer_failed_completion
+              and ((.description // "")
+                   | test("rate.?limit|review limit|next review available"; "i")
+                   | not)
+            ))
+          | length' 2>/dev/null
+  )" || count=0
+  case "$count" in
+    ''|*[!0-9]*) count=0 ;;
+  esac
+  printf '%s\n' "$count"
+  return 0
 }
 
 # coderabbit_no_trigger_timeout_default <max_wait>
@@ -6913,7 +7847,7 @@ coderabbit_resolve_no_trigger_timeout() {
   if ! [[ "$override" =~ ^[0-9]+$ ]] || [ "$((10#$override))" -le 0 ]; then
     local fallback
     fallback="$(coderabbit_no_trigger_timeout_default "$max_wait")"
-    echo "WARN: CODERABBIT_NO_TRIGGER_TIMEOUT must be a positive integer; defaulting to ${fallback}" >&2
+    workflow_diagnostic "WARN: CODERABBIT_NO_TRIGGER_TIMEOUT must be a positive integer; defaulting to ${fallback}" >&2
     printf '%s\n' "$fallback"
     return 0
   fi
@@ -7255,18 +8189,18 @@ coderabbit_newest_rate_limit_comment() {
   # function was just changed to remove. Fail with the same status 2 contract,
   # but say plainly that the caller, not the API, is at fault.
   if [ "$#" -ne 4 ]; then
-    echo "ERROR: coderabbit_newest_rate_limit_comment requires 4 arguments (repo pr_number bot_login since_iso), got $#" >&2
+    workflow_diagnostic "ERROR: coderabbit_newest_rate_limit_comment requires 4 arguments (repo pr_number bot_login since_iso), got $#" >&2
     return 2
   fi
   if [ -z "${1:-}" ] || [ -z "${2:-}" ] || [ -z "${3:-}" ] || [ -z "${4:-}" ]; then
-    echo "ERROR: coderabbit_newest_rate_limit_comment requires non-empty repo, pr_number, bot_login and since_iso (got repo='${1:-}' pr_number='${2:-}' bot_login='${3:-}' since_iso='${4:-}')" >&2
+    workflow_diagnostic "ERROR: coderabbit_newest_rate_limit_comment requires non-empty repo, pr_number, bot_login and since_iso (got repo='${1:-}' pr_number='${2:-}' bot_login='${3:-}' since_iso='${4:-}')" >&2
     return 2
   fi
   local repo="$1" pr_number="$2" bot_login="$3" since_iso="$4"
   local raw="" status=0
   raw="$(gh api "repos/$repo/issues/$pr_number/comments" --paginate 2>/dev/null)" || status=$?
   if [ "$status" -ne 0 ]; then
-    echo "WARN: coderabbit_newest_rate_limit_comment: could not read comments for PR #$pr_number (gh exited $status) — reporting a lookup failure, not an absence of rate limiting" >&2
+    workflow_diagnostic "WARN: coderabbit_newest_rate_limit_comment: could not read comments for PR #$pr_number (gh exited $status) — reporting a lookup failure, not an absence of rate limiting" >&2
     return 2
   fi
   local selected="" jq_status=0
@@ -7298,7 +8232,61 @@ coderabbit_newest_rate_limit_comment() {
         | . + { effective_at: (.updated_at // .created_at) }
       ' 2>/dev/null)" || jq_status=$?
   if [ "$jq_status" -ne 0 ]; then
-    echo "WARN: coderabbit_newest_rate_limit_comment: could not parse comments for PR #$pr_number (jq exited $jq_status) — reporting a lookup failure" >&2
+    workflow_diagnostic "WARN: coderabbit_newest_rate_limit_comment: could not parse comments for PR #$pr_number (jq exited $jq_status) — reporting a lookup failure" >&2
+    return 2
+  fi
+  printf '%s' "$selected"
+}
+
+# ---------------------------------------------------------------------------
+# coderabbit_newest_already_reviewed_refusal (#1591)
+#
+# Print the newest CodeRabbit "Already reviewed the last commit" refusal posted
+# after since_iso whose comment id is not in answered_ids (a comma-separated
+# list of refusals this run already answered), as a JSON object, or nothing
+# when there is none. min_created_iso (the created_at of the newest refusal this
+# run answered, compared against the vendor's own timestamps so there is no clock
+# skew) and min_id (that refusal's comment id, which breaks a same-second tie
+# because ids grow monotonically) keep an OLDER still-visible refusal from being
+# answered after a newer one: one full review covers every refusal that preceded
+# it. The pair is inclusive, so a refusal re-opened after a quota refusal still
+# qualifies, and a genuinely newer same-second reply (a larger id) is admitted.
+#
+# Deduplication is by comment id, never by comparing created_at to the time the
+# loop recorded its own trigger: that time is taken after the POST returns, at
+# second precision, so a refusal created during the request or in the same
+# second would compare as "older than the trigger" and be dropped permanently,
+# losing the retry the vendor asked for.
+# Exit status 2 means the comments could not be read (distinct from "none"),
+# the same contract as coderabbit_newest_rate_limit_comment.
+coderabbit_newest_already_reviewed_refusal() {
+  if [ "$#" -lt 4 ] || [ "$#" -gt 7 ] || [ -z "${1:-}" ] || [ -z "${2:-}" ] || [ -z "${3:-}" ] || [ -z "${4:-}" ]; then
+    workflow_diagnostic "ERROR: coderabbit_newest_already_reviewed_refusal requires repo pr_number bot_login since_iso [answered_ids [min_created_iso [min_id]]]" >&2
+    return 2
+  fi
+  local repo="$1" pr_number="$2" bot_login="$3" since_iso="$4" answered_ids="${5:-}" min_created_iso="${6:-}" min_id="${7:-}"
+  local raw="" status=0
+  raw="$(gh api "repos/$repo/issues/$pr_number/comments" --paginate 2>/dev/null)" || status=$?
+  if [ "$status" -ne 0 ]; then
+    workflow_diagnostic "WARN: coderabbit_newest_already_reviewed_refusal: could not read comments for PR #$pr_number (gh exited $status) — reporting a lookup failure, not an absence of refusals" >&2
+    return 2
+  fi
+  local selected="" jq_status=0
+  selected="$(printf '%s' "$raw" | jq -cs --arg bot "$bot_login" --arg since "$since_iso" \
+      --arg answered ",${answered_ids}," --arg minc "$min_created_iso" --arg minid "$min_id" --arg re "$CODERABBIT_ALREADY_REVIEWED_RE" '
+        [.[].[] | select(
+            .user.login == $bot and
+            .created_at > $since and
+            ($minc == "" or .created_at > $minc or
+              (.created_at == $minc and ($minid == "" or .id >= ($minid | tonumber)))) and
+            ((("," + (.id | tostring) + ",") as $key | ($answered | contains($key)) | not) and
+            ((.body // "") | test($re; "i")))
+        )]
+        | sort_by([.created_at, .id])
+        | (last // empty)
+      ' 2>/dev/null)" || jq_status=$?
+  if [ "$jq_status" -ne 0 ]; then
+    workflow_diagnostic "WARN: coderabbit_newest_already_reviewed_refusal: could not parse comments for PR #$pr_number (jq exited $jq_status) — reporting a lookup failure" >&2
     return 2
   fi
   printf '%s' "$selected"
@@ -7327,6 +8315,37 @@ coderabbit_rate_limit_is_live() {
   # created_at only for an object that did not come from that selector.
   created="$(printf '%s' "$comment_json" | jq -r '.effective_at // .created_at // ""' 2>/dev/null)" || created=""
   coderabbit_rate_limit_comment_is_current "$body" "$created" "$last_trigger_iso"
+}
+
+# ---------------------------------------------------------------------------
+# coderabbit_settle_quota_refused_full_review (#1591)
+#
+# A `@coderabbitai full review` this run posted was refused for quota, so it
+# delivered nothing: give its refusal slot back and re-open the refusal it
+# answered, so the recovery can ask again once the quota returns. Both places
+# that can observe the quota reply call this one function, so neither can refund
+# without re-opening (or the reverse).
+#
+# It deliberately reads and writes run_coderabbit_review's locals through bash's
+# dynamic scoping (coderabbit_last_trigger_iso, *_refusal_retriggers,
+# *_answered_refusal_ids, *_last_answered_refusal_id, *_last_trigger_was_full,
+# *_last_quota_refusal_trigger_iso). It must only be called from inside that
+# function.
+coderabbit_settle_quota_refused_full_review() {
+  coderabbit_last_quota_refusal_trigger_iso="$coderabbit_last_trigger_iso"
+  if [ "$coderabbit_refusal_retriggers" -gt 0 ]; then
+    coderabbit_refusal_retriggers=$((coderabbit_refusal_retriggers - 1))
+  fi
+  coderabbit_last_trigger_was_full=0
+  # The refused full review delivered nothing, so the refusal it answered is
+  # pending again. Without this the refusal id stays "answered" and, once the
+  # quota returns, nothing re-asks: the generic-activity flag disables the
+  # silent and rate-limit retriggers, and the loop would time out.
+  if [ -n "$coderabbit_last_answered_refusal_id" ]; then
+    coderabbit_answered_refusal_ids="$(printf ',%s,' "$coderabbit_answered_refusal_ids" | sed "s/,${coderabbit_last_answered_refusal_id},/,/" | sed 's/^,//; s/,$//')"
+    coderabbit_last_answered_refusal_id=""
+  fi
+  workflow_diagnostic "INFO: CodeRabbit quota refusal observed for the full-review trigger — refunding its refusal slot and re-opening the refusal" >&2
 }
 
 run_coderabbit_review() {
@@ -7358,14 +8377,15 @@ run_coderabbit_review() {
   local blocking_json=""
   local stale_file=""
   local coderabbit_trigger_attempts=0
+  local coderabbit_read_err_file=""
 
-  trap 'rm -f "${existing_blocking_file:-}" "${blocking_lines_file:-}" "${stale_file:-}"' RETURN
+  trap 'rm -f "${existing_blocking_file:-}" "${blocking_lines_file:-}" "${stale_file:-}" "${coderabbit_read_err_file:-}"' RETURN
 
   require_gh
   cd_workflow_repo_root
   repo="$(repo_slug)"
 
-  head_sha="$(gh api "repos/$repo/pulls/$pr_number" --jq '.head.sha')"
+  head_sha="$(workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number" --jq '.head.sha')"
   if [ -z "$head_sha" ]; then
     print_kv RESULT escalate
     print_kv REASON "head-sha-unavailable"
@@ -7378,7 +8398,7 @@ run_coderabbit_review() {
     print_kv CODERABBIT_REVIEWS_RECEIVED 0
     return 2
   fi
-  since_iso="$(gh api "repos/$repo/commits/$head_sha" --jq '.commit.committer.date // empty')"
+  since_iso="$(workflow_command_with_safe_stderr gh api "repos/$repo/commits/$head_sha" --jq '.commit.committer.date // empty')"
   if [ -z "$since_iso" ]; then
     since_iso="$(date -u -v-24H +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u -d '24 hours ago' +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo '1970-01-01T00:00:00Z')"
   fi
@@ -7389,22 +8409,26 @@ run_coderabbit_review() {
   unset _now_iso
 
   # --- Phase 1: Check for existing blocking findings on the current HEAD ---
+  # #1789 (plan D15 coderabbit row): findings count only when bound to the
+  # head — review comments by original_commit_id, reviews by commit_id — in
+  # addition to the time filter.
   existing_comments="$(
-    gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
           .[]
-          | select(.user.login == $bot and .created_at > $since and .in_reply_to_id == null)
+          | select(.user.login == $bot and .created_at > $since and .in_reply_to_id == null and bound_review_comment($head))
           | { path, line: (.line // .original_line // 0), body: (.body // ""), commit_id: (.commit_id // "") }
           | @json
         '
   )"
   existing_reviews="$(
-    gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
           .[]
           | select(
               .user.login == $bot and
               .submitted_at > $since and
+              bound_review($head) and
               .state == "CHANGES_REQUESTED"
             )
           | { path: "", line: 0, body: (.body // "CHANGES_REQUESTED review without body"), commit_id: (.commit_id // .commitId // "") }
@@ -7451,7 +8475,7 @@ run_coderabbit_review() {
       [ -z "${blocking_json:-}" ] && continue
       print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
       print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-      print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+      workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
       index=$((index + 1))
     done < "$existing_blocking_file"
     rm -f "$existing_blocking_file"
@@ -7482,7 +8506,7 @@ run_coderabbit_review() {
   # before sorting, so the "most recent" selection spans the entire comment history
   # rather than being limited to the last item on whichever page arrived last.
   phase0_most_recent_body="$(
-    gh api "repos/$repo/issues/$pr_number/comments" --paginate \
+    workflow_command_with_safe_stderr gh api "repos/$repo/issues/$pr_number/comments" --paginate \
       | jq -rs --arg bot "$bot_login" '
           add // []
           | map(select(.user.login == $bot))
@@ -7491,8 +8515,8 @@ run_coderabbit_review() {
           | .body // ""
         '
   )"
-  if printf '%s\n' "$phase0_most_recent_body" | grep -qi "reviews\? paused"; then
-    echo "INFO: CodeRabbit is in auto-pause state (most recent CR comment is a pause banner) — posting @coderabbitai resume before entering poll loop" >&2
+  if grep -qi "reviews\? paused" <<< "$phase0_most_recent_body"; then
+    workflow_diagnostic "INFO: CodeRabbit is in auto-pause state (most recent CR comment is a pause banner) — posting @coderabbitai resume before entering poll loop" >&2
     local phase0_resume_since_iso
     # Capture the timestamp BEFORE posting so any same-second CodeRabbit response
     # is still within the detection window (queries use strict > $since_iso).
@@ -7501,13 +8525,13 @@ run_coderabbit_review() {
       coderabbit_phase0_retrigger=1
       coderabbit_trigger_attempts=$((coderabbit_trigger_attempts + 1))
       since_iso="$phase0_resume_since_iso"
-      echo "INFO: @coderabbitai resume posted; since_iso reset to $since_iso" >&2
+      workflow_diagnostic "INFO: @coderabbitai resume posted; since_iso reset to $since_iso" >&2
     else
       # The resume post failed while CodeRabbit is still paused. If we proceed without
       # resetting since_iso, the timeout guard at the end of the poll loop may miss the
       # old pause banner (its timestamp predates since_iso) and fall through to a false-
       # clean RESULT=skipped/REASON=no_review. Escalate immediately instead.
-      echo "ERROR: failed to post @coderabbitai resume for pre-existing pause banner — escalating to avoid false-clean no_review exit" >&2
+      workflow_diagnostic "ERROR: failed to post @coderabbitai resume for pre-existing pause banner — escalating to avoid false-clean no_review exit" >&2
       print_kv RESULT escalate
       print_kv REASON rate_limit_max_retries
       print_kv PLATFORM "$platform"
@@ -7530,6 +8554,9 @@ run_coderabbit_review() {
   #
   local coderabbit_review_count=0
   local coderabbit_any_activity=0
+  local coderabbit_status_failed_seen=0
+  # #1789 (plan D15): the wait ended on a CodeRabbit success status on the head.
+  local coderabbit_status_success_seen=0
   # Initialize retrigger flag from Phase 0 so Phase 2 does not double-post a resume.
   local coderabbit_retrigger_attempted=$coderabbit_phase0_retrigger
   local coderabbit_rate_limit_retries=0
@@ -7539,6 +8566,22 @@ run_coderabbit_review() {
   local coderabbit_last_trigger_iso=""
   local coderabbit_last_quota_refusal_trigger_iso=""
   local coderabbit_rate_limit_hold_seen=0
+  # #1591: `@coderabbitai full review` re-triggers posted in answer to an
+  # "Already reviewed the last commit" refusal, bounded by the same cap as the
+  # other CodeRabbit retriggers. coderabbit_last_trigger_was_full marks that the
+  # newest trigger was one, so a quota refusal of it can give the slot back.
+  local coderabbit_refusal_retriggers=0
+  # Comma-separated ids of the refusal comments this run already answered with a
+  # full review. Dedupes by id rather than by timestamp (see
+  # coderabbit_newest_already_reviewed_refusal).
+  local coderabbit_answered_refusal_ids=""
+  # The id the newest full review answered, so a quota refusal of that full review
+  # can make the refusal pending again (see the refund block).
+  local coderabbit_last_answered_refusal_id=""
+  # created_at of the newest refusal answered (see the helper's min_created_iso).
+  local coderabbit_answered_refusal_created=""
+  local coderabbit_answered_refusal_watermark_id=""
+  local coderabbit_last_trigger_was_full=0
   # Defaults are sized against CodeRabbit's *hourly* quota reset: 4 retries x 900 s
   # covers 60 minutes of waiting, so a loop that hits the cap early in an hour can
   # still succeed once the vendor window rolls over. The previous 2 x 180 s (~6 min)
@@ -7554,32 +8597,92 @@ run_coderabbit_review() {
   local coderabbit_no_trigger_timeout
   coderabbit_no_trigger_timeout="$(coderabbit_resolve_no_trigger_timeout "$max_wait")"
   local coderabbit_no_trigger_retriggers=0
+  # #1789 (plan D11 CodeRabbit row): in re-wait mode with a recorded request,
+  # the conditional `@coderabbitai review` re-trigger is not posted; the
+  # recorded request is carried forward (D12). coderabbit_request_recorded
+  # makes REVIEW_REQUESTED_AT print once, for the first request this run
+  # posts or adopts.
+  local coderabbit_rewait_adopted=0
+  local coderabbit_request_recorded=0
+  if reviewer_loop_rewait_adopts_recorded_request; then
+    coderabbit_rewait_adopted=1
+    workflow_diagnostic "INFO: re-wait: a recorded coderabbit request exists; not posting the conditional @coderabbitai review re-trigger" >&2
+    print_review_request_keys "$reviewer_loop_recorded_requested_at" "$reviewer_loop_recorded_request_ref"
+    coderabbit_request_recorded=1
+  fi
   if ! [[ "$coderabbit_rate_limit_max_retries" =~ ^[0-9]+$ ]]; then
-    echo "WARN: CODERABBIT_RATE_LIMIT_MAX_RETRIES must be a non-negative integer; defaulting to 4" >&2
+    workflow_diagnostic "WARN: CODERABBIT_RATE_LIMIT_MAX_RETRIES must be a non-negative integer; defaulting to 4" >&2
     coderabbit_rate_limit_max_retries=4
   fi
   if ! [[ "$coderabbit_rate_limit_wait" =~ ^[0-9]+$ ]] || [ "$coderabbit_rate_limit_wait" -le 0 ]; then
-    echo "WARN: CODERABBIT_RATE_LIMIT_WAIT must be a positive integer; defaulting to 900" >&2
+    workflow_diagnostic "WARN: CODERABBIT_RATE_LIMIT_WAIT must be a positive integer; defaulting to 900" >&2
     coderabbit_rate_limit_wait=900
   fi
 
+  # #1789 (spec BR 2): the poll reads that decide whether a verdict exists
+  # (bound reviews, the failure and success status counts, the activity probe)
+  # capture gh's stderr so a 401/403 refusal ends the wait as
+  # coderabbit-read-denied instead of No verdict yet or the no_review kept
+  # skip. Rate-limit text stays transient (reviewer_loop_gh_read_error_class).
+  local coderabbit_read_denied_detail=""
+  coderabbit_read_err_file="$(reviewer_loop_gh_read_err_file)"
+
   while :; do
-    # Check for any CodeRabbit review submitted after the HEAD commit
+    # Check for any CodeRabbit review submitted after the HEAD commit.
+    # #1789 (plan D15 coderabbit row): only a review bound to the head
+    # (commit_id == head) ends the wait; an older head's review does not.
     coderabbit_review_count="$(
-      gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
-        | jq --arg bot "$bot_login" --arg since "$since_iso" '
+      gh api "repos/$repo/pulls/$pr_number/reviews" --paginate 2>"${coderabbit_read_err_file:-/dev/null}" \
+        | jq --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
             [.[]
              | select(
                  .user.login == $bot and
-                 .submitted_at > $since
+                 .submitted_at > $since and
+                 bound_review($head)
                )
             ] | length
           '
     )"
+    if coderabbit_read_denied_detail="$(reviewer_loop_gh_read_denied "$coderabbit_read_err_file")"; then
+      print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$coderabbit_read_denied_detail"
+      return 2
+    fi
     coderabbit_review_count="${coderabbit_review_count:-0}"
 
     if [ "$coderabbit_review_count" -gt 0 ]; then
       coderabbit_any_activity=1
+      break
+    fi
+
+    # #1789 (plan D8 failure-type completion signals): a CodeRabbit commit
+    # status on the head in `failure` or `error` (outside the #1437
+    # rate/review-limit wording) reports CodeRabbit's own run as failed. It
+    # ends the wait like a success status; Phase 3 decides between a bound
+    # verdict and coderabbit_status_failed.
+    local coderabbit_failed_status_poll_count
+    coderabbit_failed_status_poll_count="$(coderabbit_failed_status_count "$repo" "$head_sha" "$coderabbit_read_err_file")"
+    if coderabbit_read_denied_detail="$(reviewer_loop_gh_read_denied "$coderabbit_read_err_file")"; then
+      print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$coderabbit_read_denied_detail"
+      return 2
+    fi
+    if [ "${coderabbit_failed_status_poll_count:-0}" -gt 0 ]; then
+      coderabbit_status_failed_seen=1
+      break
+    fi
+
+    # #1789 (plan D15 coderabbit row): a genuine CodeRabbit success status on
+    # the head (coderabbit_success_status_count: state success, description
+    # outside the #1437 rate/review-limit wording) is bound to the head by its
+    # commits/<head>/statuses endpoint and ends the wait. Phase 3 then reads
+    # bound findings and the thread gate as for a bound review.
+    local coderabbit_success_status_poll_count
+    coderabbit_success_status_poll_count="$(coderabbit_success_status_count "$repo" "$head_sha" "$coderabbit_read_err_file")"
+    if coderabbit_read_denied_detail="$(reviewer_loop_gh_read_denied "$coderabbit_read_err_file")"; then
+      print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$coderabbit_read_denied_detail"
+      return 2
+    fi
+    if [ "${coderabbit_success_status_poll_count:-0}" -gt 0 ]; then
+      coderabbit_status_success_seen=1
       break
     fi
 
@@ -7596,29 +8699,150 @@ run_coderabbit_review() {
     # timeout guard already accepted updated_at; this probe did not.
     # Exclude "Reviews paused" comments (pause marker), "rate limit" comments (rate-limit
     # marker), "Reviews resumed" acknowledgement comments, and "Review skipped" banners
-    # (skip marker — see CODERABBIT_SKIP_BANNER_RE) — none of these represent a
-    # completed review and must not trigger an early break from the poll loop.
+    # (skip marker — see CODERABBIT_SKIP_BANNER_RE) and "Already reviewed the last
+    # commit" refusals (see CODERABBIT_ALREADY_REVIEWED_RE, #1591) — none of these
+    # represent a completed review and must not trigger an early break from the
+    # poll loop.
     if [ "$coderabbit_any_activity" -eq 0 ]; then
       local activity_count
       activity_count="$(
-        gh api "repos/$repo/issues/$pr_number/comments" --paginate \
+        gh api "repos/$repo/issues/$pr_number/comments" --paginate 2>"${coderabbit_read_err_file:-/dev/null}" \
           | jq -s --arg bot "$bot_login" --arg since "$since_iso" \
-               --arg skip_re "$CODERABBIT_SKIP_BANNER_RE" '
+               --arg skip_re "$CODERABBIT_SKIP_BANNER_RE" \
+               --arg refusal_re "$CODERABBIT_ALREADY_REVIEWED_RE" '
               [.[].[] | select(
                   .user.login == $bot and
                   (.created_at > $since or (.updated_at // .created_at) > $since) and
                   ((.body // "") | test("Reviews paused|review paused"; "i") | not) and
                   ((.body // "") | test("rate.?limit"; "i") | not) and
                   ((.body // "") | test("reviews resumed"; "i") | not) and
-                  ((.body // "") | test($skip_re; "i") | not)
+                  ((.body // "") | test($skip_re; "i") | not) and
+                  ((.body // "") | test($refusal_re; "i") | not)
               )] | length
             '
       )"
+      if coderabbit_read_denied_detail="$(reviewer_loop_gh_read_denied "$coderabbit_read_err_file")"; then
+        print_reviewer_read_denied "$platform" "$pr_number" "$branch_name" "$coderabbit_read_denied_detail"
+        return 2
+      fi
       if [ "${activity_count:-0}" -gt 0 ]; then
+        # #1789 (plan D15 coderabbit row): a walkthrough or summary issue
+        # comment carries no commit field, and its created_at/updated_at
+        # cannot show which revision it answers (an older head's walkthrough
+        # edited after this head's committer time looks the same). It records
+        # that CodeRabbit is active — so budget expiry is the D8 No verdict
+        # yet, not the no_review kept skip — but it no longer ends the wait:
+        # only a review bound to the head or a CodeRabbit status on the head
+        # does.
         coderabbit_any_activity=1
-        # Issue-comment activity means CodeRabbit finished this HEAD cycle, but unlike
-        # a formal PR review it does not hit the `break` above — continue to Phase 3.
-        break
+      fi
+    fi
+
+    # --- Refund a quota-refused full review (#1591) ---
+    # A `full review` this run posted may itself be refused for quota. It then
+    # delivered nothing, so its refusal slot goes back. This is deliberately NOT
+    # inside the rate-limit block below: that block is gated on
+    # coderabbit_any_activity == 0, and a commit-unbound walkthrough comment sets
+    # the flag, which would leave the slot spent and the recovery exhausted once
+    # the quota returns.
+    if [ "$coderabbit_last_trigger_was_full" -eq 1 ] \
+        && [ -n "$coderabbit_last_trigger_iso" ] \
+        && [ "$coderabbit_last_quota_refusal_trigger_iso" != "$coderabbit_last_trigger_iso" ]; then
+      local fullq_json="" fullq_status=0
+      fullq_json="$(coderabbit_newest_rate_limit_comment "$repo" "$pr_number" "$bot_login" "$since_iso")" || fullq_status=$?
+      if [ "$fullq_status" -eq 0 ] && [ -n "$fullq_json" ] \
+          && coderabbit_rate_limit_is_live "$fullq_json" "$coderabbit_last_trigger_iso"; then
+        coderabbit_settle_quota_refused_full_review
+      fi
+    fi
+
+    # --- Auto-retrigger: CodeRabbit "Already reviewed the last commit" refusal (#1591) ---
+    # CodeRabbit can answer a `@coderabbitai review` trigger with "Action not
+    # completed — Already reviewed the last commit" for a head it never reviewed
+    # (measured on PR #1588). The refusal is excluded from the activity probe
+    # above, so without this block the loop would wait out max_wait on a comment
+    # that is an explicit refusal. `@coderabbitai full review` is the vendor's own
+    # named remedy and the only verb that clears it; plain `review` stays refused.
+    # A refusal is answered at most once, tracked by comment id (a timestamp
+    # comparison against our own trigger time would drop a reply created in the
+    # same second as the trigger), and the
+    # attempts are capped by CODERABBIT_RATE_LIMIT_MAX_RETRIES so a vendor that
+    # refuses both verbs cannot loop forever. A full review that is itself quota-
+    # refused is given back (see the refund block above), so a quota refusal does
+    # not spend the cap.
+    #
+    # Deliberately NOT gated on coderabbit_any_activity: that flag is also set by a
+    # walkthrough/summary comment, which carries no commit and may belong to an
+    # older head (#1789 D15), and would suppress this recovery for the whole run.
+    # A review, failure status or success status bound to the head has already
+    # ended the wait above, so reaching this point means no bound verdict exists.
+    #
+    # Like the other conditional retriggers it is not posted in re-wait mode with
+    # an adopted recorded request (#1789 D11/D12): that mode carries the recorded
+    # request forward, and a new trigger would leave REVIEW_REQUESTED_AT pointing
+    # at the old one.
+    #
+    # Not gated on coderabbit_rate_limit_hold_seen either: that flag is a history of
+    # an earlier hold, and the rate-limit block that clears it is itself gated on
+    # coderabbit_any_activity == 0. The quota is revalidated below, against the
+    # live rate-limit comment, on every iteration that has a refusal to answer.
+    if [ "$coderabbit_rewait_adopted" -eq 0 ] \
+        && [ "$coderabbit_refusal_retriggers" -lt "$coderabbit_rate_limit_max_retries" ]; then
+      local refusal_json="" refusal_status=0
+      refusal_json="$(coderabbit_newest_already_reviewed_refusal "$repo" "$pr_number" "$bot_login" "$since_iso" "$coderabbit_answered_refusal_ids" "$coderabbit_answered_refusal_created" "$coderabbit_answered_refusal_watermark_id")" || refusal_status=$?
+      if [ "$refusal_status" -ne 0 ]; then
+        workflow_diagnostic "WARN: could not read CodeRabbit refusals for PR #$pr_number — not posting a full review on an unread signal" >&2
+        refusal_json=""
+      fi
+      if [ -n "$refusal_json" ]; then
+        # Never spend a review while a quota refusal is live: the allowance is
+        # the same one the loop would be spending (#1597).
+        local refusal_rate_json="" refusal_rate_status=0 refusal_blocked=0
+        refusal_rate_json="$(coderabbit_newest_rate_limit_comment "$repo" "$pr_number" "$bot_login" "$since_iso")" || refusal_rate_status=$?
+        if [ "$refusal_rate_status" -ne 0 ]; then
+          workflow_diagnostic "WARN: could not determine CodeRabbit rate-limit state for PR #$pr_number — holding the full-review retrigger rather than spending a review on an unread signal" >&2
+          refusal_blocked=1
+        elif [ -n "$refusal_rate_json" ] && coderabbit_rate_limit_is_live "$refusal_rate_json" "$coderabbit_last_trigger_iso"; then
+          workflow_diagnostic "INFO: CodeRabbit refused with 'Already reviewed the last commit' but a rate limit is live — holding the full-review retrigger until it elapses" >&2
+          refusal_blocked=1
+        fi
+        if [ "$refusal_blocked" -eq 0 ]; then
+          workflow_diagnostic "INFO: CodeRabbit refused with 'Already reviewed the last commit' for a head with no bound review (attempt $((coderabbit_refusal_retriggers + 1))/${coderabbit_rate_limit_max_retries}) — posting @coderabbitai full review" >&2
+          local refusal_post_accepted=0
+          if gh pr comment "$pr_number" --body "@coderabbitai full review" >/dev/null 2>&1; then
+            refusal_post_accepted=1
+            # Count the slot only for an ACCEPTED post: a transient failure spends
+            # nothing, so one failed POST cannot disable the recovery for the run.
+            # A failed post is still bounded by max_wait, because elapsed is not
+            # reset for it.
+            coderabbit_refusal_retriggers=$((coderabbit_refusal_retriggers + 1))
+            coderabbit_last_answered_refusal_id="$(printf '%s' "$refusal_json" | jq -r '.id // empty' 2>/dev/null)"
+            coderabbit_answered_refusal_created="$(printf '%s' "$refusal_json" | jq -r '.created_at // empty' 2>/dev/null)"
+            coderabbit_answered_refusal_watermark_id="$coderabbit_last_answered_refusal_id"
+            coderabbit_answered_refusal_ids="${coderabbit_answered_refusal_ids:+$coderabbit_answered_refusal_ids,}${coderabbit_last_answered_refusal_id}"
+            coderabbit_trigger_attempts=$((coderabbit_trigger_attempts + 1))
+            coderabbit_last_trigger_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+            coderabbit_last_trigger_was_full=1
+            if [ "$coderabbit_request_recorded" -eq 0 ]; then
+              print_review_request_keys "$coderabbit_last_trigger_iso" ""
+              coderabbit_request_recorded=1
+            fi
+            workflow_diagnostic "INFO: @coderabbitai full review trigger posted" >&2
+            # Reset the elapsed timer to give the retrigger a full polling window.
+            elapsed=0
+          else
+            workflow_diagnostic "WARN: failed to post @coderabbitai full review trigger — not counting it; the refusal stays unanswered and is retried on the next poll" >&2
+          fi
+          _interruptible_sleep "$poll_interval"
+          elapsed=$((elapsed + poll_interval))
+          # An accepted post always continues (elapsed was reset, and the trigger
+          # needs a polling window even when poll_interval >= max_wait). A failed
+          # post does not reset elapsed, so once max_wait is reached fall through
+          # to the timeout/escalation path instead of retrying forever.
+          if [ "$refusal_post_accepted" -eq 1 ] || [ "$elapsed" -lt "$max_wait" ]; then
+            continue
+          fi
+        fi
       fi
     fi
 
@@ -7633,7 +8857,7 @@ run_coderabbit_review() {
       # historical pause banners from prior HEAD commits.
       local paused_count
       paused_count="$(
-        gh api "repos/$repo/issues/$pr_number/comments" --paginate \
+        workflow_command_with_safe_stderr gh api "repos/$repo/issues/$pr_number/comments" --paginate \
           | jq -s --arg bot "$bot_login" --arg since "$since_iso" '
               [.[].[] | select(
                   .user.login == $bot and
@@ -7643,14 +8867,14 @@ run_coderabbit_review() {
             '
       )"
       if [ "${paused_count:-0}" -gt 0 ]; then
-        echo "INFO: CodeRabbit reviews are paused — posting @coderabbitai resume to trigger a fresh review" >&2
+        workflow_diagnostic "INFO: CodeRabbit reviews are paused — posting @coderabbitai resume to trigger a fresh review" >&2
         if gh pr comment "$pr_number" --body "@coderabbitai resume" >/dev/null 2>&1; then
           coderabbit_retrigger_attempted=1
           coderabbit_trigger_attempts=$((coderabbit_trigger_attempts + 1))
           # Reset the elapsed timer to give the retrigger time to complete.
           elapsed=0
         else
-          echo "WARN: failed to post @coderabbitai resume — will not reset timer" >&2
+          workflow_diagnostic "WARN: failed to post @coderabbitai resume — will not reset timer" >&2
           coderabbit_retrigger_attempted=1
         fi
         _interruptible_sleep "$poll_interval"
@@ -7670,6 +8894,7 @@ run_coderabbit_review() {
     # cap so callers have a single knob for total retrigger attempts across
     # both mechanisms.
     if [ "$coderabbit_any_activity" -eq 0 ] \
+        && [ "$coderabbit_rewait_adopted" -eq 0 ] \
         && [ "$coderabbit_retrigger_attempted" -eq 0 ] \
         && [ "$coderabbit_rate_limit_hold_seen" -eq 0 ] \
         && [ "$coderabbit_no_trigger_retriggers" -lt "$coderabbit_rate_limit_max_retries" ] \
@@ -7684,7 +8909,7 @@ run_coderabbit_review() {
       # declined to post a trigger (#1579).
       local silent_paused_count
       silent_paused_count="$(
-        gh api "repos/$repo/issues/$pr_number/comments" --paginate \
+        workflow_command_with_safe_stderr gh api "repos/$repo/issues/$pr_number/comments" --paginate \
           | jq -s --arg bot "$bot_login" --arg since "$since_iso" '
               [.[].[] | select(
                   .user.login == $bot and
@@ -7704,26 +8929,31 @@ run_coderabbit_review() {
           # Hold the retrigger rather than spend a review on a guess: the
           # allowance was measured at 1 per hour, so a wasted trigger costs the
           # PR an hour, while holding costs one poll interval.
-          echo "WARN: could not determine CodeRabbit rate-limit state for PR #$pr_number — holding the silent non-trigger retrigger rather than spending a review on an unread signal" >&2
+          workflow_diagnostic "WARN: could not determine CodeRabbit rate-limit state for PR #$pr_number — holding the silent non-trigger retrigger rather than spending a review on an unread signal" >&2
           silent_blocked=1
         elif [ -n "$silent_rate_limit_json" ]; then
           if coderabbit_rate_limit_is_live "$silent_rate_limit_json" "$coderabbit_last_trigger_iso"; then
             silent_blocked=1
           else
-            echo "INFO: a spent CodeRabbit rate-limit comment is present but its window has elapsed — not letting it suppress the silent non-trigger retrigger (#1579)" >&2
+            workflow_diagnostic "INFO: a spent CodeRabbit rate-limit comment is present but its window has elapsed — not letting it suppress the silent non-trigger retrigger (#1579)" >&2
           fi
         fi
       fi
       if [ "$silent_blocked" -eq 0 ]; then
         coderabbit_no_trigger_retriggers=$((coderabbit_no_trigger_retriggers + 1))
-        echo "INFO: CodeRabbit has not auto-triggered after ${elapsed}s (silent non-trigger, attempt ${coderabbit_no_trigger_retriggers}/${coderabbit_rate_limit_max_retries}) — posting @coderabbitai review" >&2
+        workflow_diagnostic "INFO: CodeRabbit has not auto-triggered after ${elapsed}s (silent non-trigger, attempt ${coderabbit_no_trigger_retriggers}/${coderabbit_rate_limit_max_retries}) — posting @coderabbitai review" >&2
         if gh pr comment "$pr_number" --body "@coderabbitai review" >/dev/null 2>&1; then
           coderabbit_rate_limit_hold_seen=0
           coderabbit_trigger_attempts=$((coderabbit_trigger_attempts + 1))
           coderabbit_last_trigger_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-          echo "INFO: @coderabbitai review trigger posted" >&2
+          coderabbit_last_trigger_was_full=0
+          if [ "$coderabbit_request_recorded" -eq 0 ]; then
+            print_review_request_keys "$coderabbit_last_trigger_iso" ""
+            coderabbit_request_recorded=1
+          fi
+          workflow_diagnostic "INFO: @coderabbitai review trigger posted" >&2
         else
-          echo "WARN: failed to post @coderabbitai review trigger for silent non-trigger" >&2
+          workflow_diagnostic "WARN: failed to post @coderabbitai review trigger for silent non-trigger" >&2
         fi
         # Reset the elapsed timer to give the retrigger a full polling window.
         elapsed=0
@@ -7754,7 +8984,7 @@ run_coderabbit_review() {
         # status-2 contract was introduced to remove. The retry branch below
         # is skipped either way, but a silent skip leaves nothing in the log to
         # explain why the loop went on to spend a review.
-        echo "WARN: could not read the rate-limit comment for PR #$pr_number (lookup exit $rate_limit_lookup_status) — proceeding without rate-limit evidence for this pass, NOT concluding that no limit exists" >&2
+        workflow_diagnostic "WARN: could not read the rate-limit comment for PR #$pr_number (lookup exit $rate_limit_lookup_status) — proceeding without rate-limit evidence for this pass, NOT concluding that no limit exists" >&2
         rate_limit_comment_json=""
       fi
 
@@ -7766,25 +8996,37 @@ run_coderabbit_review() {
         rate_limit_comment_created="$(printf '%s' "$rate_limit_comment_json" | jq -r '.effective_at // .created_at // ""' 2>/dev/null)" || rate_limit_comment_created=""
         if coderabbit_rate_limit_is_live "$rate_limit_comment_json" "$coderabbit_last_trigger_iso"; then
           if [ -n "$coderabbit_last_trigger_iso" ] && [ "$coderabbit_last_quota_refusal_trigger_iso" != "$coderabbit_last_trigger_iso" ]; then
-            coderabbit_last_quota_refusal_trigger_iso="$coderabbit_last_trigger_iso"
-            if [ "$coderabbit_rate_limit_retries" -gt 0 ]; then
-              coderabbit_rate_limit_retries=$((coderabbit_rate_limit_retries - 1))
+            if [ "$coderabbit_last_trigger_was_full" -eq 1 ]; then
+              # A quota-refused FULL review: the same settlement as the dedicated
+              # block above, so it is applied even when that block's own lookup
+              # missed the reply and before any plain trigger replaces the state.
+              coderabbit_settle_quota_refused_full_review
+            else
+              coderabbit_last_quota_refusal_trigger_iso="$coderabbit_last_trigger_iso"
+              if [ "$coderabbit_rate_limit_retries" -gt 0 ]; then
+                coderabbit_rate_limit_retries=$((coderabbit_rate_limit_retries - 1))
+              fi
+              workflow_diagnostic "INFO: CodeRabbit quota refusal observed for last trigger — not counting it toward CODERABBIT_RATE_LIMIT_MAX_RETRIES" >&2
             fi
-            echo "INFO: CodeRabbit quota refusal observed for last trigger — not counting it toward CODERABBIT_RATE_LIMIT_MAX_RETRIES" >&2
           fi
           rate_limit_comment_count=1
         else
-          echo "INFO: newest CodeRabbit rate-limit comment (${rate_limit_comment_created:-unknown time}) is past the window it announced — treating it as spent rather than waiting on it again (#1579)" >&2
+          workflow_diagnostic "INFO: newest CodeRabbit rate-limit comment (${rate_limit_comment_created:-unknown time}) is past the window it announced — treating it as spent rather than waiting on it again (#1579)" >&2
           if [ "$coderabbit_rate_limit_hold_seen" -eq 1 ] && [ "$coderabbit_rate_limit_retries" -lt "$coderabbit_rate_limit_max_retries" ]; then
-            echo "INFO: CodeRabbit rate-limit window elapsed after a held wait — posting @coderabbitai review" >&2
+            workflow_diagnostic "INFO: CodeRabbit rate-limit window elapsed after a held wait — posting @coderabbitai review" >&2
             if gh pr comment "$pr_number" --body "@coderabbitai review" >/dev/null 2>&1; then
               coderabbit_rate_limit_hold_seen=0
               coderabbit_rate_limit_retries=$((coderabbit_rate_limit_retries + 1))
               coderabbit_trigger_attempts=$((coderabbit_trigger_attempts + 1))
               coderabbit_last_trigger_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-              echo "INFO: posted @coderabbitai review after rate-limit window elapsed" >&2
+              coderabbit_last_trigger_was_full=0
+              if [ "$coderabbit_request_recorded" -eq 0 ]; then
+                print_review_request_keys "$coderabbit_last_trigger_iso" ""
+                coderabbit_request_recorded=1
+              fi
+              workflow_diagnostic "INFO: posted @coderabbitai review after rate-limit window elapsed" >&2
             else
-              echo "WARN: failed to post @coderabbitai review after rate-limit window elapsed" >&2
+              workflow_diagnostic "WARN: failed to post @coderabbitai review after rate-limit window elapsed" >&2
             fi
             elapsed=0
             _interruptible_sleep "$poll_interval"
@@ -7794,7 +9036,7 @@ run_coderabbit_review() {
         fi
       fi
       if [ "${rate_limit_comment_count:-0}" -gt 0 ]; then
-        echo "INFO: CodeRabbit rate limit detected (retry attempts spent $coderabbit_rate_limit_retries/$coderabbit_rate_limit_max_retries) — checking for SUCCESS commit status before waiting" >&2
+        workflow_diagnostic "INFO: CodeRabbit rate limit detected (retry attempts spent $coderabbit_rate_limit_retries/$coderabbit_rate_limit_max_retries) — checking for SUCCESS commit status before waiting" >&2
         # --- Early SUCCESS check before retry wait ---
         # Check whether CodeRabbit already posted a genuine SUCCESS commit status for
         # the current HEAD SHA (state == "success" AND description is not a rate-limit
@@ -7813,14 +9055,14 @@ run_coderabbit_review() {
           # threads time to arrive so the audit does not return a false-clean count.
           local fallback_settle_wait="${FALLBACK_THREAD_SETTLE_WAIT:-60}"
           if [ "$fallback_settle_wait" -gt 0 ]; then
-            echo "INFO: coderabbit_status_success_fallback — waiting ${fallback_settle_wait}s for async threads to settle before thread audit" >&2
+            workflow_diagnostic "INFO: coderabbit_status_success_fallback — waiting ${fallback_settle_wait}s for async threads to settle before thread audit" >&2
             _interruptible_sleep "$fallback_settle_wait"
           fi
           local cr_early_gate_rc
           coderabbit_thread_gate_clean "$pr_number" "$repo" "$bot_login" "$branch_name"
           cr_early_gate_rc=$?
           if [ "$cr_early_gate_rc" -eq 0 ]; then
-            echo "INFO: CodeRabbit SUCCESS commit-status found for HEAD $head_sha before retry wait — treating PR as clean (coderabbit_status_success_fallback)" >&2
+            workflow_diagnostic "INFO: CodeRabbit SUCCESS commit-status found for HEAD $head_sha before retry wait — treating PR as clean (coderabbit_status_success_fallback)" >&2
             print_kv RESULT clean
       {
         [ -n "${comments:-}" ] && printf '%s\n' "$comments"
@@ -7854,16 +9096,16 @@ run_coderabbit_review() {
         local coderabbit_this_wait
         coderabbit_this_wait="$(coderabbit_rate_limit_remaining_seconds "$rate_limit_comment_body" "$rate_limit_comment_created" "$coderabbit_rate_limit_wait")"
         if [ "$coderabbit_this_wait" != "$coderabbit_rate_limit_wait" ]; then
-          echo "INFO: no SUCCESS commit status found — CodeRabbit states its next review window; waiting ${coderabbit_this_wait}s (configured fallback ${coderabbit_rate_limit_wait}s) before re-triggering" >&2
+          workflow_diagnostic "INFO: no SUCCESS commit status found — CodeRabbit states its next review window; waiting ${coderabbit_this_wait}s (configured fallback ${coderabbit_rate_limit_wait}s) before re-triggering" >&2
         else
-          echo "INFO: no SUCCESS commit status found — waiting ${coderabbit_this_wait}s before re-triggering" >&2
+          workflow_diagnostic "INFO: no SUCCESS commit status found — waiting ${coderabbit_this_wait}s before re-triggering" >&2
         fi
         _interruptible_sleep "$coderabbit_this_wait"
         local coderabbit_post_wait_rate_limit_json="" coderabbit_post_wait_lookup_status=0
         local coderabbit_skip_rate_limit_retrigger=0
         coderabbit_post_wait_rate_limit_json="$(coderabbit_newest_rate_limit_comment "$repo" "$pr_number" "$bot_login" "$since_iso")" || coderabbit_post_wait_lookup_status=$?
         if [ "$coderabbit_post_wait_lookup_status" -ne 0 ]; then
-          echo "WARN: could not re-check CodeRabbit rate-limit state after waiting for PR #$pr_number — holding retrigger rather than spending a review attempt on unread quota state" >&2
+          workflow_diagnostic "WARN: could not re-check CodeRabbit rate-limit state after waiting for PR #$pr_number — holding retrigger rather than spending a review attempt on unread quota state" >&2
           _interruptible_sleep "$poll_interval"
           elapsed=$((elapsed + coderabbit_this_wait + poll_interval))
           if [ "$elapsed" -lt "$max_wait" ]; then
@@ -7873,7 +9115,7 @@ run_coderabbit_review() {
           coderabbit_skip_rate_limit_retrigger=1
         fi
         if coderabbit_rate_limit_is_live "$coderabbit_post_wait_rate_limit_json" "$coderabbit_last_trigger_iso"; then
-          echo "INFO: CodeRabbit rate limit is still live after waiting — not posting a trigger while quota refusal remains outstanding" >&2
+          workflow_diagnostic "INFO: CodeRabbit rate limit is still live after waiting — not posting a trigger while quota refusal remains outstanding" >&2
           _interruptible_sleep "$poll_interval"
           elapsed=$((elapsed + coderabbit_this_wait + poll_interval))
           if [ "$elapsed" -lt "$max_wait" ]; then
@@ -7896,9 +9138,14 @@ run_coderabbit_review() {
             coderabbit_rate_limit_retries=$((coderabbit_rate_limit_retries + 1))
             coderabbit_trigger_attempts=$((coderabbit_trigger_attempts + 1))
             coderabbit_last_trigger_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-            echo "INFO: posted @coderabbitai review after rate-limit wait" >&2
+            coderabbit_last_trigger_was_full=0
+            if [ "$coderabbit_request_recorded" -eq 0 ]; then
+              print_review_request_keys "$coderabbit_last_trigger_iso" ""
+              coderabbit_request_recorded=1
+            fi
+            workflow_diagnostic "INFO: posted @coderabbitai review after rate-limit wait" >&2
           else
-            echo "WARN: failed to post @coderabbitai review after rate-limit wait" >&2
+            workflow_diagnostic "WARN: failed to post @coderabbitai review after rate-limit wait" >&2
           fi
           _interruptible_sleep "$poll_interval"
           elapsed=$((elapsed + poll_interval))
@@ -7928,13 +9175,13 @@ run_coderabbit_review() {
           # threads time to arrive so the audit does not return a false-clean count.
           local fallback_settle_wait_timeout="${FALLBACK_THREAD_SETTLE_WAIT:-60}"
           if [ "$fallback_settle_wait_timeout" -gt 0 ]; then
-            echo "INFO: coderabbit_status_success_fallback — waiting ${fallback_settle_wait_timeout}s for async threads to settle before thread audit" >&2
+            workflow_diagnostic "INFO: coderabbit_status_success_fallback — waiting ${fallback_settle_wait_timeout}s for async threads to settle before thread audit" >&2
             _interruptible_sleep "$fallback_settle_wait_timeout"
           fi
           coderabbit_thread_gate_clean "$pr_number" "$repo" "$bot_login" "$branch_name"
           cr_success_gate_rc=$?
           if [ "$cr_success_gate_rc" -eq 0 ]; then
-            echo "INFO: CodeRabbit SUCCESS commit-status found for HEAD $head_sha — treating PR as clean (coderabbit_status_success_fallback)" >&2
+            workflow_diagnostic "INFO: CodeRabbit SUCCESS commit-status found for HEAD $head_sha — treating PR as clean (coderabbit_status_success_fallback)" >&2
             print_kv RESULT clean
       {
         [ -n "${comments:-}" ] && printf '%s\n' "$comments"
@@ -7964,12 +9211,26 @@ run_coderabbit_review() {
         # CodeRabbit didn't review this HEAD. Check for stale findings before skipping.
         # Only consider unresolved inline comments here. Exclude resolved findings
         # (replies starting with ✅ resolve their parent comment) — same pattern as Devin.
+        #
+        # Also exclude comments whose GraphQL review thread is resolved (#1578).
+        # A finding keeps its original 🔴/🟠 badge after its thread is resolved,
+        # and the resolution is not always visible as a ✅-prefixed REST reply, so
+        # without this filter a rate-limit exhaustion on a PR whose findings were
+        # all fixed reported needs_fixes for threads nobody can act on. The IDs
+        # come from the same helper the thread gate's REST supplement uses; on a
+        # GraphQL failure it returns [] and this scan keeps its previous,
+        # conservative behavior instead of turning a finding into a false clean.
+        local stale_resolved_ids_json
+        stale_resolved_ids_json="$(get_resolved_thread_comment_ids "$pr_number" "$repo" "${bot_login%\[bot\]}")"
+        if ! printf '%s\n' "${stale_resolved_ids_json:-}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+          stale_resolved_ids_json="[]"
+        fi
         local stale_count=0
         local stale_blocking_count=0
         local stale_comments
         stale_comments="$(
-          gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
-            | jq -s -r --arg bot "$bot_login" '
+          workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
+            | jq -s -r --arg bot "$bot_login" --argjson thread_resolved_ids "$stale_resolved_ids_json" '
                 (
                   [
                     .[][]
@@ -7987,7 +9248,8 @@ run_coderabbit_review() {
                     .in_reply_to_id == null and
                     ((.body // "") | test("^✅") | not) and
                     ((.body // "") | test("✅ Addressed") | not) and
-                    (.id as $comment_id | ($resolved_ids | index($comment_id) | not))
+                    (.id as $comment_id | ($resolved_ids | index($comment_id) | not)) and
+                    (.id as $comment_id | ($thread_resolved_ids | index($comment_id) | not))
                   )
                 | { path, line: (.line // .original_line // 0), body: (.body // ""), commit_id: (.commit_id // "") }
                 | @json
@@ -8022,7 +9284,7 @@ run_coderabbit_review() {
             [ -z "${blocking_json:-}" ] && continue
             print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
             print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-            print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+            workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
             index=$((index + 1))
           done < "$stale_file"
           reviewer_loop_print_reviewed_head_from_json_lines < "$stale_file"
@@ -8044,7 +9306,7 @@ run_coderabbit_review() {
         # rather than posting a new one, so we check both created_at and updated_at.
         local timeout_incomplete_count
         timeout_incomplete_count="$(
-          gh api "repos/$repo/issues/$pr_number/comments" --paginate \
+          workflow_command_with_safe_stderr gh api "repos/$repo/issues/$pr_number/comments" --paginate \
             | jq -s --arg bot "$bot_login" --arg since "$since_iso" '
                 [.[].[] | select(
                     .user.login == $bot and
@@ -8094,7 +9356,7 @@ run_coderabbit_review() {
         # and revised at 23:52, straddling later comments.
         local timeout_latest_cr_body
         timeout_latest_cr_body="$(
-          gh api "repos/$repo/issues/$pr_number/comments" --paginate \
+          workflow_command_with_safe_stderr gh api "repos/$repo/issues/$pr_number/comments" --paginate \
             | jq -rs --arg bot "$bot_login" --arg since "$since_iso" '
                 add // []
                 | map(select(
@@ -8107,12 +9369,11 @@ run_coderabbit_review() {
               '
         )"
         local timeout_skip_banner_count=0
-        if printf '%s\n' "$timeout_latest_cr_body" \
-             | grep -qiE "$CODERABBIT_SKIP_BANNER_RE"; then
+        if grep -qiE "$CODERABBIT_SKIP_BANNER_RE" <<< "$timeout_latest_cr_body"; then
           timeout_skip_banner_count=1
         fi
         if [ "${timeout_skip_banner_count:-0}" -gt 0 ]; then
-          echo "ERROR: CodeRabbit posted a 'Review skipped' banner and never reviewed HEAD $head_sha — escalating instead of returning clean. Check reviews.auto_review.enabled / .drafts / .base_branches in .coderabbit.yaml against this PR's draft state and base branch." >&2
+          workflow_diagnostic "ERROR: CodeRabbit posted a 'Review skipped' banner and never reviewed HEAD $head_sha — escalating instead of returning clean. Check reviews.auto_review.enabled / .drafts / .base_branches in .coderabbit.yaml against this PR's draft state and base branch." >&2
           print_kv RESULT escalate
           print_kv REASON review_skipped_banner
           print_kv PLATFORM "$platform"
@@ -8128,7 +9389,7 @@ run_coderabbit_review() {
           return 2
         fi
         if [ "${timeout_incomplete_count:-0}" -gt 0 ] || [ "$coderabbit_phase0_retrigger" -eq 1 ]; then
-          echo "INFO: CodeRabbit rate-limit or pause still unresolved at timeout (incomplete_count=${timeout_incomplete_count:-0}, phase0_retrigger=$coderabbit_phase0_retrigger) — escalating instead of returning clean" >&2
+          workflow_diagnostic "INFO: CodeRabbit rate-limit or pause still unresolved at timeout (incomplete_count=${timeout_incomplete_count:-0}, phase0_retrigger=$coderabbit_phase0_retrigger) — escalating instead of returning clean" >&2
           print_kv RESULT escalate
           print_kv REASON rate_limit_max_retries
           print_kv PLATFORM "$platform"
@@ -8144,8 +9405,10 @@ run_coderabbit_review() {
           return 2
         fi
 
+        # #1789 (plan D8): kept expired-wait skip, reported as No verdict yet.
         print_kv RESULT skipped
         print_kv REASON no_review
+        print_no_verdict_yet_kept_skip_keys no_review
         print_kv PLATFORM "$platform"
         print_kv PR_NUMBER "$pr_number"
         print_kv BRANCH "$branch_name"
@@ -8158,8 +9421,9 @@ run_coderabbit_review() {
         print_kv CODERABBIT_REVIEWS_RECEIVED "$coderabbit_review_count"
         return 0
       fi
-      print_kv RESULT escalate
-      print_kv REASON timeout
+      # #1789 (plan D8 CodeRabbit row): CodeRabbit activity was seen but no
+      # review was submitted by budget end — No verdict yet, not a failure.
+      print_no_verdict_yet "$platform" review_not_submitted "$head_sha" ""
       print_kv PLATFORM "$platform"
       print_kv PR_NUMBER "$pr_number"
       print_kv BRANCH "$branch_name"
@@ -8167,7 +9431,7 @@ run_coderabbit_review() {
       print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
       print_kv CODERABBIT_TRIGGER_ATTEMPTS "$coderabbit_trigger_attempts"
       print_kv CODERABBIT_REVIEWS_RECEIVED "$coderabbit_review_count"
-      return 2
+      return 4
     fi
 
     _interruptible_sleep "$poll_interval"
@@ -8175,13 +9439,24 @@ run_coderabbit_review() {
   done
 
   # --- Phase 3: Collect results after completion ---
+  # #1789 (plan D15 coderabbit row): when a success status on the head ended
+  # the wait, give asynchronously posted inline threads time to arrive before
+  # collecting (the coderabbit_status_success_fallback settle wait), then read
+  # only findings bound to the head.
+  if [ "$coderabbit_status_success_seen" -eq 1 ]; then
+    local cr_status_success_settle_wait="${FALLBACK_THREAD_SETTLE_WAIT:-60}"
+    if [ "$cr_status_success_settle_wait" -gt 0 ] 2>/dev/null; then
+      workflow_diagnostic "INFO: CodeRabbit success status on $head_sha ended the wait — waiting ${cr_status_success_settle_wait}s for async threads to settle before collecting findings" >&2
+      _interruptible_sleep "$cr_status_success_settle_wait"
+    fi
+  fi
   blocking_lines_file="$(mktemp)"
 
   comments="$(
-    gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/comments" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
         .[]
-        | select(.user.login == $bot and .created_at > $since and .in_reply_to_id == null)
+        | select(.user.login == $bot and .created_at > $since and .in_reply_to_id == null and bound_review_comment($head))
         | {
             path,
             line: (.line // .original_line // 0),
@@ -8193,12 +9468,13 @@ run_coderabbit_review() {
   )"
 
   blocking_reviews="$(
-    gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
-      | jq -r --arg bot "$bot_login" --arg since "$since_iso" '
+    workflow_command_with_safe_stderr gh api "repos/$repo/pulls/$pr_number/reviews" --paginate \
+      | jq -r --arg bot "$bot_login" --arg since "$since_iso" --arg head "$head_sha" "$REVIEWER_LOOP_HEAD_BINDING_JQ"'
         .[]
         | select(
             .user.login == $bot and
             .submitted_at > $since and
+            bound_review($head) and
             .state == "CHANGES_REQUESTED"
           )
         | {
@@ -8250,7 +9526,7 @@ run_coderabbit_review() {
       [ -z "${blocking_json:-}" ] && continue
       print_kv "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_json" | jq -r '.path')"
       print_kv "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_json" | jq -r '.line')"
-      print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
+      workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_json" | jq -r '.body')"
       index=$((index + 1))
     done < "$blocking_lines_file"
     rm -f "$blocking_lines_file"
@@ -8258,12 +9534,50 @@ run_coderabbit_review() {
   fi
 
   rm -f "$blocking_lines_file"
+  if [ "$coderabbit_status_failed_seen" -eq 1 ]; then
+    # #1789 (plan D8 failure-type completion signals): the wait ended on a
+    # failed CodeRabbit status on the head. Findings were handled above; a
+    # CodeRabbit review bound to the head (commit_id == head) keeps today's
+    # verdict; with neither, the failed status is failure evidence.
+    local coderabbit_bound_review_count=0
+    coderabbit_bound_review_count="$(
+      gh api "repos/$repo/pulls/$pr_number/reviews" --paginate 2>/dev/null \
+        | jq -s --arg bot "$bot_login" --arg sha "$head_sha" '
+            [.[] | (if type == "array" then .[] else empty end)
+             | select(type == "object" and .user.login == $bot
+                      and ((.commit_id // .commitId // "") == $sha))]
+            | length
+          ' 2>/dev/null
+    )" || coderabbit_bound_review_count=0
+    case "$coderabbit_bound_review_count" in
+      ''|*[!0-9]*) coderabbit_bound_review_count=0 ;;
+    esac
+    if [ "$coderabbit_bound_review_count" -eq 0 ]; then
+      workflow_diagnostic "WARN: run_coderabbit_review: CodeRabbit reported a failed status on $head_sha with no review bound to the head — escalating as coderabbit_status_failed" >&2
+      print_kv RESULT escalate
+      print_kv REASON coderabbit_status_failed
+      print_kv PLATFORM "$platform"
+      print_kv PR_NUMBER "$pr_number"
+      print_kv BRANCH "$branch_name"
+      print_kv REVIEW_COMMENT_ID ""
+      print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+      print_kv COMMENT_COUNT "$comment_count"
+      print_kv BLOCKING_COUNT 0
+      print_kv SUGGESTION_COUNT "$suggestion_count"
+      print_kv CODERABBIT_TRIGGER_ATTEMPTS "$coderabbit_trigger_attempts"
+      print_kv CODERABBIT_REVIEWS_RECEIVED "$coderabbit_review_count"
+      return 2
+    fi
+  fi
   coderabbit_thread_gate_clean "$pr_number" "$repo" "$bot_login" "$branch_name"
   cr_phase3_gate_rc=$?
   if [ "$cr_phase3_gate_rc" -ne 0 ]; then
     return "$cr_phase3_gate_rc"
   fi
   print_kv RESULT clean
+  if [ "$coderabbit_status_success_seen" -eq 1 ] && [ "${coderabbit_review_count:-0}" -eq 0 ]; then
+    print_kv REASON coderabbit_status_success_fallback
+  fi
       {
         [ -n "${comments:-}" ] && printf '%s\n' "$comments"
         [ -n "${existing_comments:-}" ] && printf '%s\n' "$existing_comments"
@@ -8394,23 +9708,23 @@ check_unresolved_threads() {
       # unresolved threads beyond the cap. Exit 3 (below) is for transient GraphQL
       # failures; callers must escalate (not degrade) on exit 3 to prevent RESULT=clean
       # when the thread audit could not be completed.
-      echo "WARN: check_unresolved_threads: exceeded $max_pages pages for PR #$pr_number; cannot confirm all threads checked" >&2
+      workflow_diagnostic "WARN: check_unresolved_threads: exceeded $max_pages pages for PR #$pr_number; cannot confirm all threads checked" >&2
       return 2
     fi
 
     local result
     if [ -n "$cursor" ]; then
-      result="$(gh api graphql \
+      result="$(workflow_command_with_safe_stderr gh api graphql \
         -f query="$graphql_query" \
         -f owner="$owner" -f repo="$repo_name" -F pr="$pr_number" -f cursor="$cursor" \
         --jq '.data.repository.pullRequest')" \
-        || { echo "WARN: check_unresolved_threads: GraphQL query failed for PR #$pr_number" >&2; return 3; }
+        || { workflow_diagnostic "WARN: check_unresolved_threads: GraphQL query failed for PR #$pr_number" >&2; return 3; }
     else
-      result="$(gh api graphql \
+      result="$(workflow_command_with_safe_stderr gh api graphql \
         -f query="$graphql_query" \
         -f owner="$owner" -f repo="$repo_name" -F pr="$pr_number" \
         --jq '.data.repository.pullRequest')" \
-        || { echo "WARN: check_unresolved_threads: GraphQL query failed for PR #$pr_number" >&2; return 3; }
+        || { workflow_diagnostic "WARN: check_unresolved_threads: GraphQL query failed for PR #$pr_number" >&2; return 3; }
     fi
 
     if [ "$mode" = "provisional" ]; then
@@ -8446,7 +9760,7 @@ check_unresolved_threads() {
       # Thread is resolved if isResolved=true, isOutdated=true, or body contains "✅ Addressed"
       if [ "$is_resolved" = "true" ]; then continue; fi
       if [ "$is_outdated" = "true" ]; then continue; fi
-      if printf '%s\n' "$body" | grep -q "✅ Addressed"; then continue; fi
+      if grep -q "✅ Addressed" <<< "$body"; then continue; fi
 
       if [ "$mode" = "provisional" ] && [ -n "$head_committed_date" ]; then
         local last_author last_created_at last_is_bot
@@ -8462,7 +9776,7 @@ check_unresolved_threads() {
             && [ "$last_created_at" \> "$head_committed_date" ]; then
           local thread_id
           thread_id="$(printf '%s\n' "$thread_json" | jq -r '.id // "unknown"')"
-          echo "INFO: check_unresolved_threads: thread $thread_id provisionally addressed (reply by $last_author after head commit $head_committed_date) — not blocking re-review; still requires resolveReviewThread before RESULT=clean" >&2
+          workflow_diagnostic "INFO: check_unresolved_threads: thread $thread_id provisionally addressed (reply by $last_author after head commit $head_committed_date) — not blocking re-review; still requires resolveReviewThread before RESULT=clean" >&2
           continue
         fi
       fi
@@ -8471,12 +9785,67 @@ check_unresolved_threads() {
     done < <(printf '%s\n' "$result" | jq -c '.reviewThreads.nodes[]')
 
     if [ "$has_next_page" = "true" ] && [ -z "$cursor" ]; then
-      echo "WARN: check_unresolved_threads: hasNextPage=true but endCursor is empty for PR #$pr_number; cannot confirm all threads checked" >&2
+      workflow_diagnostic "WARN: check_unresolved_threads: hasNextPage=true but endCursor is empty for PR #$pr_number; cannot confirm all threads checked" >&2
       return 2
     fi
   done
 
   printf '%d\n' "$unresolved_count"
+}
+
+# reviewer_loop_human_override_summary_section <override_json>...
+#
+# Issue #2116: renders the summary comment's audit lines for the human
+# overrides applied in this run (deduplicated by comment id). Prints nothing
+# when no argument is a readable override object.
+reviewer_loop_human_override_summary_section() {
+  local lines
+  [ "$#" -gt 0 ] || return 0
+  lines="$(printf '%s\n' "$@" | jq -rs '
+    [.[] | select(type == "object" and (.by // "") != "" and (.head // "") != "")]
+    | unique_by([.comment_id, .head, .platform])
+    | .[]
+    | "- `\(.platform)` skipped on head `\(.head)` by `\(.by)`: \(.reason)" +
+      (if (.comment_url // "") != "" then " ([override comment](\(.comment_url)))" else "" end)
+  ' 2>/dev/null)" || return 0
+  [ -n "$lines" ] || return 0
+  printf '\n\n**Human override:**\n%s\nThe overridden reviewer did not run on this head. A new push re-arms it.' "$lines"
+}
+
+# reviewer_loop_local_ai_human_override_output <pr_number> <branch_name>
+#
+# Issue #2116: a human may overrule local-ai-reviewer for ONE head with a PR
+# comment marker (workflow_reviewer_human_override_json in workflow-lib.sh
+# defines the marker and its validity rules). When a valid override names
+# this run's head (loop_head_sha), prints the platform output contract with
+# RESULT=skipped / REASON=human_override, the audit fields, and returns 0.
+# The reviewer is not run. Returns 1 when there is no valid override, so the
+# caller runs the reviewer as usual. A new push re-arms the reviewer because
+# the marker no longer names the head.
+reviewer_loop_local_ai_human_override_output() {
+  local pr_number_arg="${1:-}" branch_arg="${2:-}" override_json by reason url
+  [ -n "${loop_head_sha:-}" ] || return 1
+  override_json="$(workflow_reviewer_human_override_json "$(repo_slug)" "$pr_number_arg" "$loop_head_sha" local-ai-reviewer)" || return 1
+  [ -n "$override_json" ] || return 1
+  by="$(printf '%s' "$override_json" | jq -r '.by // ""')" || return 1
+  reason="$(printf '%s' "$override_json" | jq -r '.reason // ""')" || return 1
+  url="$(printf '%s' "$override_json" | jq -r '.comment_url // ""')" || url=""
+  workflow_diagnostic "INFO: local-ai-reviewer overridden by ${by} for head ${loop_head_sha} (${url:-no url}); the reviewer is not run on this head" >&2
+  print_kv RESULT skipped
+  print_kv REASON human_override
+  print_kv DISPLAY_RESULT "skipped (human override by ${by})"
+  print_kv REVIEWED_HEAD "$loop_head_sha"
+  print_kv HUMAN_OVERRIDE_BY "$by"
+  print_kv HUMAN_OVERRIDE_HEAD "$loop_head_sha"
+  print_kv HUMAN_OVERRIDE_REASON "$reason"
+  print_kv HUMAN_OVERRIDE_JSON "$(printf '%s' "$override_json" | jq -c .)"
+  print_kv PLATFORM local-ai-reviewer
+  print_kv PR_NUMBER "$pr_number_arg"
+  print_kv BRANCH "$branch_arg"
+  print_kv COMMENT_COUNT 0
+  print_kv BLOCKING_COUNT 0
+  print_kv SUGGESTION_COUNT 0
+  return 0
 }
 
 run_platform_review() {
@@ -8500,7 +9869,8 @@ run_platform_review() {
       run_coderabbit_cli_review "$pr_number" "$branch_name" "$poll_interval" "$max_wait"
       ;;
     local-ai-reviewer)
-      run_local_ai_reviewer_review "$pr_number" "$branch_name" "$poll_interval" "$max_wait"
+      reviewer_loop_local_ai_human_override_output "$pr_number" "$branch_name" ||
+        run_local_ai_reviewer_review "$pr_number" "$branch_name" "$poll_interval" "$max_wait"
       ;;
     pr-agent)
       run_pr_agent_review "$pr_number" "$branch_name" "$poll_interval" "$max_wait"
@@ -8613,23 +9983,23 @@ ensure_pr_ready_for_ready_phase() {
     local rl_reset
     if rl_reset="$(gh_rate_limit_exhausted_reset)"; then
       READY_PHASE_GATE_RATE_LIMIT_RESET="$rl_reset"
-      echo "WARN: could not determine draft state for PR #$pr_number before ready phase — GitHub API rate limit exhausted (resets $rl_reset)" >&2
+      workflow_diagnostic "WARN: could not determine draft state for PR #$pr_number before ready phase — GitHub API rate limit exhausted (resets $rl_reset)" >&2
       return 3
     fi
-    echo "WARN: could not determine draft state for PR #$pr_number before ready phase" >&2
+    workflow_diagnostic "WARN: could not determine draft state for PR #$pr_number before ready phase" >&2
     return 2
   fi
 
   if [ "$is_draft" = "true" ]; then
-    echo "INFO: converting PR #$pr_number to ready before ready-phase reviewers" >&2
+    workflow_diagnostic "INFO: converting PR #$pr_number to ready before ready-phase reviewers" >&2
     if ! gh pr ready "$pr_number" >/dev/null 2>&1; then
       local rl_reset_ready
       if rl_reset_ready="$(gh_rate_limit_exhausted_reset)"; then
         READY_PHASE_GATE_RATE_LIMIT_RESET="$rl_reset_ready"
-        echo "WARN: failed to mark PR #$pr_number ready before ready phase — GitHub API rate limit exhausted (resets $rl_reset_ready)" >&2
+        workflow_diagnostic "WARN: failed to mark PR #$pr_number ready before ready phase — GitHub API rate limit exhausted (resets $rl_reset_ready)" >&2
         return 3
       fi
-      echo "WARN: failed to mark PR #$pr_number ready before ready phase" >&2
+      workflow_diagnostic "WARN: failed to mark PR #$pr_number ready before ready phase" >&2
       return 2
     fi
   fi
@@ -8655,9 +10025,369 @@ run_project_advisory_checks() {
   set -e
 
   if [ -n "$advisory_output" ]; then
-    printf '%s\n' "$advisory_output"
+    printf '%s\n' "$advisory_output" | workflow_redact_text
   fi
 
+  return 0
+}
+
+# --- Reviewer outcome classes (#1789, plan D8) ---
+# Defined before the harness return point so the test harness can call them.
+
+# Escalate reasons that report the platform's own availability (usage, spend,
+# account, rate limit). A reporting label only: these outcomes keep their
+# result, reason, exit code, and label behavior unchanged (AC-13).
+REVIEWER_LOOP_AVAILABILITY_REASONS=(
+  rate_limited
+  rate_limit_max_retries
+  codex-github-usage-limit
+  codex-github-account-not-connected
+  bugbot-usage-limit
+  quota_exhausted
+)
+
+# Non-blocking skips whose reason is failure evidence (BR 11). They keep
+# RESULT=skipped and their progression, but require reviewer-failed (D9). The
+# expired-wait kept skips (CodeRabbit CLI `timeout` among them) are never here.
+REVIEWER_LOOP_FAILURE_SKIP_REASONS=(
+  unavailable
+  thread-check-failed
+  forbidden
+  unauthorized
+  no_output
+  invalid_json
+  ambiguous_output
+  cli_failed
+)
+
+# waiting_on_reviewer reasons in the No verdict yet class (D5, D11). Read by
+# the re-wait state and waiting-output keys (plan D11/D12).
+# shellcheck disable=SC2034
+REVIEWER_LOOP_NO_VERDICT_REASONS=(
+  reviewer-no-verdict-yet
+  codex-github-review-pending
+  codex-github-reaction-without-review
+)
+
+# Check-run conclusions that report a reviewer's own run as failed or timed
+# out (D8 failure-type completion signals).
+REVIEWER_LOOP_FAILED_CHECK_CONCLUSIONS=(
+  failure
+  timed_out
+  cancelled
+  action_required
+  startup_failure
+  stale
+)
+
+# reviewer_loop_reason_in_list <reason> <list...>
+# Returns 0 when <reason> is a non-empty exact member of the list.
+reviewer_loop_reason_in_list() {
+  local needle="${1:-}"
+  shift
+  local item
+  [ -n "$needle" ] || return 1
+  for item in "$@"; do
+    [ "$item" = "$needle" ] && return 0
+  done
+  return 1
+}
+
+# REVIEWER_FAILED_COMPLETION_JQ defines `reviewer_failed_completion`, a jq
+# predicate over one check run or commit status entry (REST or GraphQL
+# shape). True for a check run whose status is completed and whose conclusion
+# is in REVIEWER_LOOP_FAILED_CHECK_CONCLUSIONS, or for a commit status whose
+# state is failure or error. Prepend it like STATUS_CHECK_ROLLUP_DEDUPE_JQ and
+# apply it to the newest entry per check key after dedupe_status_check_rollup.
+reviewer_loop_build_failed_completion_jq() {
+  local conclusions_json="" item
+  for item in ${REVIEWER_LOOP_FAILED_CHECK_CONCLUSIONS[@]+"${REVIEWER_LOOP_FAILED_CHECK_CONCLUSIONS[@]}"}; do
+    conclusions_json="${conclusions_json:+${conclusions_json},}\"${item}\""
+  done
+  printf '%s\n' "
+def reviewer_failed_completion:
+  if type != \"object\" then false
+  elif (has(\"state\") and ((has(\"conclusion\") or has(\"status\")) | not)) then
+    ((.state // \"\") | tostring | ascii_downcase) as \$s
+    | (\$s == \"failure\" or \$s == \"error\")
+  else
+    (((.status // \"\") | tostring | ascii_downcase) == \"completed\")
+    and (((.conclusion // \"\") | tostring | ascii_downcase) as \$c
+         | [${conclusions_json}] | any(. == \$c))
+  end;
+"
+}
+# Prepended to handler jq programs that read Devin and CodeRabbit completion
+# signals (plan D8 failure-type completion signals).
+# shellcheck disable=SC2034
+REVIEWER_FAILED_COMPLETION_JQ="$(reviewer_loop_build_failed_completion_jq)"
+
+# REVIEWER_LOOP_HEAD_BINDING_JQ (#1789, plan D15) defines the per-object
+# current-revision bindings handlers add to their existing filters:
+#   bound_review($head)         — a pull request review, bound by commit_id,
+#                                 which GitHub fixes at submission (V29);
+#   bound_review_comment($head) — a pull request review comment, bound by
+#                                 original_commit_id, never commit_id, which
+#                                 GitHub moves to the newest head while the
+#                                 commented line is unchanged (V29).
+# Both compare case-insensitively and never bind to an empty head, so a
+# missing field or an unknown head binds nothing (fail closed).
+# shellcheck disable=SC2034
+REVIEWER_LOOP_HEAD_BINDING_JQ='
+def reviewer_loop_head_eq($a; $b):
+  (($a // "") | tostring | ascii_downcase) as $x
+  | (($b // "") | tostring | ascii_downcase) as $y
+  | ($y != "") and ($x == $y);
+def bound_review($head):
+  type == "object" and reviewer_loop_head_eq((.commit_id // .commitId); $head);
+def bound_review_comment($head):
+  type == "object" and reviewer_loop_head_eq(.original_commit_id; $head);
+'
+
+# REVIEWER_LOOP_PR_AGENT_MARKER_JQ (#1789, plan D15 PR-Agent summary rule (a))
+# defines, over a comment body string:
+#   pr_agent_visible_body        — the body with every hidden
+#                                  `<!-- pr-agent-review-state:v1 … -->` block
+#                                  removed; null when a block opener has no
+#                                  `-->` terminator (unterminated: the visible
+#                                  part cannot be told apart, fail closed);
+#   pr_agent_has_head_marker($h) — the visible body carries the marker line
+#                                  `Review updated until commit
+#                                  https://<host>/<owner>/<repo>/commit/<h>)`.
+#                                  <owner>/<repo> (and the host, so a GitHub
+#                                  Enterprise host matches too) are any single
+#                                  path segments, never this repository's
+#                                  name; <h> must be a full 40-hex SHA and is
+#                                  matched case-insensitively. A SHA anywhere
+#                                  else — including the review-state block's
+#                                  head_sha or last_seen_head_sha — never
+#                                  satisfies rule (a);
+#   pr_agent_has_any_marker      — the visible body carries a marker line for
+#                                  any commit, or is unterminated (null). A
+#                                  body for which this is false is a
+#                                  marker-free first summary, the only shape
+#                                  rule (b) may consider.
+# shellcheck disable=SC2034
+REVIEWER_LOOP_PR_AGENT_MARKER_JQ='
+def pr_agent_visible_body:
+  ((. // "") | tostring)
+  | gsub("<!--\\s*pr-agent-review-state:v1[\\s\\S]*?-->"; "")
+  | if test("<!--\\s*pr-agent-review-state:v1") then null else . end;
+def pr_agent_has_head_marker($head):
+  (($head // "") | tostring | ascii_downcase) as $h
+  | ($h | test("^[0-9a-f]{40}$"))
+    and (pr_agent_visible_body as $v
+         | ($v != null)
+           and ($v | test("Review updated until commit https://[^/\\s()]+/[^/\\s()]+/[^/\\s()]+/commit/" + $h + "\\)"; "i")));
+def pr_agent_has_any_marker:
+  pr_agent_visible_body as $v
+  | ($v == null) or ($v | test("Review updated until commit"; "i"));
+'
+
+# pr_agent_summary_marker_names_head <body> <head_sha>
+# True when the PR-Agent summary body satisfies D15 rule (a) for <head_sha>
+# (REVIEWER_LOOP_PR_AGENT_MARKER_JQ pr_agent_has_head_marker).
+pr_agent_summary_marker_names_head() {
+  local body="${1:-}" head="${2:-}"
+  [ -n "$body" ] && [ -n "$head" ] || return 1
+  jq -en --arg body "$body" --arg head "$head" "$REVIEWER_LOOP_PR_AGENT_MARKER_JQ"'
+    $body | pr_agent_has_head_marker($head)' >/dev/null 2>&1
+}
+
+# print_no_verdict_yet <platform> <detail> <head_sha> <requested_at>
+#
+# Prints the standard No verdict yet block (D8): the platform's wait ran out
+# with neither a verdict nor failure evidence. REVIEW_REQUESTED_AT is omitted
+# when unknown. The caller adds PLATFORM/PR_NUMBER/BRANCH/FIX_AGENT and
+# returns 4.
+print_no_verdict_yet() {
+  local platform="${1:-}"
+  local detail="${2:-}"
+  local head_sha="${3:-}"
+  local requested_at="${4:-}"
+
+  print_kv RESULT waiting_on_reviewer
+  print_kv REASON reviewer-no-verdict-yet
+  print_kv NO_VERDICT_YET 1
+  print_kv WAIT_EXPIRED_DETAIL "$detail"
+  print_kv PENDING_REVIEWER "$platform"
+  print_kv PENDING_REVIEW_HEAD_SHA "$head_sha"
+  [ -n "$requested_at" ] && print_kv REVIEW_REQUESTED_AT "$requested_at"
+  print_kv COMMENT_COUNT 0
+  print_kv BLOCKING_COUNT 0
+  print_kv SUGGESTION_COUNT 0
+  return 0
+}
+
+# print_review_request_keys <requested_at> <request_ref>
+#
+# #1789 (plan D12): a handler that posted, or adopted in re-wait mode, a review
+# request prints REVIEW_REQUESTED_AT (and REVIEW_REQUEST_REF when it has the
+# request's comment or run id) once, right after the request, so every later
+# output arm carries it. Empty values are omitted.
+print_review_request_keys() {
+  local requested_at="${1:-}"
+  local request_ref="${2:-}"
+  if [ -n "$requested_at" ]; then
+    print_kv REVIEW_REQUESTED_AT "$requested_at"
+  fi
+  if [ -n "$request_ref" ]; then
+    print_kv REVIEW_REQUEST_REF "$request_ref"
+  fi
+  return 0
+}
+
+# print_no_verdict_yet_kept_skip_keys <reason>
+#
+# Extra keys for a kept expired-wait skip (BR 4 exception): RESULT=skipped and
+# its REASON stay as they are; the skip is reported as No verdict yet.
+print_no_verdict_yet_kept_skip_keys() {
+  local reason="${1:-}"
+  print_kv NO_VERDICT_YET 1
+  print_kv DISPLAY_RESULT "no verdict yet (non-blocking skip: ${reason})"
+}
+
+# reviewer_loop_platform_outcome_class <result> <reason> <no_verdict_flag>
+# Prints the D8 reporting class of one platform outcome.
+reviewer_loop_platform_outcome_class() {
+  local result="${1:-}"
+  local reason="${2:-}"
+  local no_verdict_flag="${3:-0}"
+
+  case "$result" in
+    clean|needs_fixes|needs_rerun)
+      printf 'verdict_received\n'
+      ;;
+    waiting_on_reviewer)
+      printf 'no_verdict_yet\n'
+      ;;
+    skipped)
+      if [ "$no_verdict_flag" = "1" ]; then
+        printf 'no_verdict_yet\n'
+      elif reviewer_loop_reason_in_list "$reason" ${REVIEWER_LOOP_FAILURE_SKIP_REASONS[@]+"${REVIEWER_LOOP_FAILURE_SKIP_REASONS[@]}"}; then
+        printf 'skipped_failure_evidence\n'
+      else
+        printf 'skipped\n'
+      fi
+      ;;
+    escalate)
+      if reviewer_loop_reason_in_list "$reason" ${REVIEWER_LOOP_AVAILABILITY_REASONS[@]+"${REVIEWER_LOOP_AVAILABILITY_REASONS[@]}"}; then
+        printf 'existing_handling\n'
+      else
+        printf 'reviewer_failed\n'
+      fi
+      ;;
+    *)
+      printf 'reviewer_failed\n'
+      ;;
+  esac
+}
+
+# --- Polling-read refusals (#1789, spec BR 2 / BR 3) ---
+# A handler's polling read that GitHub refuses with an authorization or
+# permission error is positive failure evidence, not "no verdict yet". The
+# polling reads of copilot, greptile, devin, and coderabbit capture gh's
+# stderr in a file (reviewer_loop_gh_read_err_file) and check it after each
+# read (reviewer_loop_gh_read_denied); a denied read ends the handler at once
+# with RESULT=escalate and REASON=<platform>-read-denied
+# (print_reviewer_read_denied). Every other read failure keeps the handler's
+# existing behavior (keep polling; budget expiry stays No verdict yet or the
+# kept skip). Ronda and Bugbot already escalate fetch-failed on any failed
+# check-run read; PR-Agent keeps plan D8 (a failed read leaves the last
+# successful read in force).
+
+# reviewer_loop_gh_read_error_class <gh-stderr-text>
+# Prints `denied` for a 401/403 authorization or permission refusal and
+# `transient` for everything else. Rate-limit text (primary or secondary,
+# including an HTTP 403 rate limit) is checked first and is transient, so the
+# existing rate-limit handling keeps its outcome. Same vocabulary as
+# claude_code_action_classify_poll_error in claude-code-action-reviewer.sh.
+# Always returns 0.
+reviewer_loop_gh_read_error_class() {
+  local err="${1:-}"
+  local lower=""
+  # Bash regex on a lower-cased copy (bash 3.2 has no ${var,,}); no
+  # `printf | grep -q` pipeline, so no SIGPIPE status under pipefail.
+  local rate_re='rate limit|abuse detection|retry-after'
+  local denied_re='http 40[13]|forbidden|unauthorized|bad credentials|resource not accessible|requires authentication'
+  lower="$(printf '%s' "$err" | tr '[:upper:]' '[:lower:]')" || lower=""
+  if [[ "$lower" =~ $rate_re ]]; then
+    printf 'transient\n'
+  elif [[ "$lower" =~ $denied_re ]]; then
+    printf 'denied\n'
+  else
+    printf 'transient\n'
+  fi
+  return 0
+}
+
+# reviewer_loop_gh_read_err_file
+# Prints the path of a new empty file for one handler's polling-read stderr,
+# or nothing when mktemp fails. Callers redirect with
+# `2>"${file:-/dev/null}"` (a failed mktemp keeps the old discard behavior)
+# and remove the file with `rm -f "${file:-}"`, never a /dev/null fallback.
+reviewer_loop_gh_read_err_file() {
+  mktemp 2>/dev/null || true
+  return 0
+}
+
+# reviewer_loop_gh_read_denied <stderr-file>
+# Returns 0 and prints the refusal text (first non-empty line, one line,
+# capped at 200 characters) when the captured stderr classifies `denied`.
+# Otherwise returns 1 and replays any captured text on stderr as a WARN so a
+# transient read failure stays visible. Empties the file either way so the
+# next read starts clean. A missing or empty path returns 1.
+reviewer_loop_gh_read_denied() {
+  local err_file="${1:-}"
+  local err_text="" detail="" error_class=""
+  [ -n "$err_file" ] && [ -f "$err_file" ] || return 1
+  err_text="$(workflow_command_with_safe_stderr cat "$err_file")"
+  error_class="$(reviewer_loop_gh_read_error_class "$err_text")"
+  err_text="$(printf '%s' "$err_text" | workflow_redact_text)" || return 2
+  : > "$err_file" 2>/dev/null || true
+  [ -n "$err_text" ] || return 1
+  if [ "$error_class" = "denied" ]; then
+    # awk reads all input (no early exit), so no SIGPIPE under pipefail.
+    detail="$(printf '%s\n' "$err_text" | awk 'NF && !d { print; d = 1 }' | tr -d '\r' | cut -c1-200)" || detail=""
+    printf '%s\n' "${detail:-authorization or permission refused}"
+    return 0
+  fi
+  printf 'WARN: polling read failed (transient, still polling): %s\n' \
+    "$(printf '%s' "$err_text" | tr '\r\n' '  ' | cut -c1-300)" >&2
+  return 1
+}
+
+# reviewer_loop_gh_capture_stderr <stderr-file> <gh args...>
+# Runs `gh <args>` with stdout unchanged and stderr appended to <stderr-file>,
+# or left on stderr when <stderr-file> is empty (the caller's previous
+# behavior). Returns gh's exit status.
+reviewer_loop_gh_capture_stderr() {
+  local err_file="${1:-}"
+  shift
+  if [ -n "$err_file" ]; then
+    gh "$@" 2>>"$err_file"
+  else
+    workflow_command_with_safe_stderr gh "$@"
+  fi
+}
+
+# print_reviewer_read_denied <platform> <pr> <branch> <detail>
+# The standard block for a denied polling read: RESULT=escalate,
+# REASON=<platform>-read-denied (class reviewer_failed, reviewer-failed label
+# required). The caller returns 2.
+print_reviewer_read_denied() {
+  local platform="${1:-}" pr_number="${2:-}" branch_name="${3:-}" detail="${4:-}"
+  workflow_diagnostic "WARN: ${platform} polling read refused (authorization or permission): ${detail}" >&2
+  print_kv RESULT escalate
+  print_kv REASON "${platform}-read-denied"
+  print_kv READ_DENIED_DETAIL "$detail"
+  print_kv PLATFORM "$platform"
+  print_kv PR_NUMBER "$pr_number"
+  print_kv BRANCH "$branch_name"
+  print_kv FIX_AGENT "$(reviewer_for_branch "$branch_name")"
+  print_kv COMMENT_COUNT 0
+  print_kv BLOCKING_COUNT 0
+  print_kv SUGGESTION_COUNT 0
   return 0
 }
 
@@ -8689,7 +10419,7 @@ normalize_platform_verdict() {
     escalate)
       # Distinguish timeout from service-unavailable via REASON.
       case "$reason" in
-        timeout|timed_out|max_wait_exceeded|no_response|rate_limit_max_retries|pending_timeout)
+        timeout|timed_out|max_wait_exceeded|no_response|rate_limit_max_retries|pending_timeout|bugbot-run-timed-out)
           printf 'timed out' ;;
         *)
           printf 'unavailable' ;;
@@ -8721,26 +10451,55 @@ reviewer_failed_label_required_for_result() {
       return 0
       ;;
     skipped)
-      case "$reason" in
-        unavailable|timeout|thread-check-failed|pending_timeout|forbidden|unauthorized)
-          return 0
-          ;;
-      esac
+      # #1789 (plan D8/D9): only skips whose reason is failure evidence
+      # require the label. An expired wait (timeout, pending_timeout, or any
+      # kept skip carrying NO_VERDICT_YET=1) is No verdict yet, not a failure.
+      if reviewer_loop_reason_in_list "$reason" ${REVIEWER_LOOP_FAILURE_SKIP_REASONS[@]+"${REVIEWER_LOOP_FAILURE_SKIP_REASONS[@]}"}; then
+        return 0
+      fi
       ;;
   esac
 
   return 1
 }
 
+# ensure_reviewer_failed_label_exists (issue #1764)
+#
+# `gh label` has no `view` subcommand, so existence is probed through the REST
+# endpoint instead. The probe has three outcomes that must not be conflated:
+#   - exit 0                 -> label exists; nothing to create
+#   - failure with HTTP 404  -> label is absent; create it
+#   - any other failure      -> existence unknown (auth/network/rate limit);
+#                               do not guess "absent" and attempt a create
+# A failed create is reported with gh's own (redacted) message. The function
+# stays non-fatal: `gh pr edit --add-label` in the caller still runs.
 ensure_reviewer_failed_label_exists() {
-  if gh label view "$REVIEWER_FAILED_LABEL" >/dev/null 2>&1; then
+  local probe_err probe_status=0 create_err create_status=0
+
+  probe_err="$(gh api "repos/{owner}/{repo}/labels/${REVIEWER_FAILED_LABEL}" --silent 2>&1 >/dev/null)" || probe_status=$?
+  if [ "$probe_status" -eq 0 ]; then
     return 0
   fi
 
-  if ! gh label create "$REVIEWER_FAILED_LABEL" \
+  case "$probe_err" in
+    *"HTTP 404"*) ;;
+    *)
+      workflow_diagnostic "WARN: could not determine whether the ${REVIEWER_FAILED_LABEL} label exists (gh api exit ${probe_status}): ${probe_err:-no error output}; not attempting to create it; proceeding with reviewer loop" >&2
+      return 0
+      ;;
+  esac
+
+  create_err="$(gh label create "$REVIEWER_FAILED_LABEL" \
       --color "$REVIEWER_FAILED_LABEL_COLOR" \
-      --description "$REVIEWER_FAILED_LABEL_DESCRIPTION" >/dev/null; then
-    echo "WARN: failed to create ${REVIEWER_FAILED_LABEL} label; proceeding with reviewer loop" >&2
+      --description "$REVIEWER_FAILED_LABEL_DESCRIPTION" 2>&1 >/dev/null)" || create_status=$?
+  if [ "$create_status" -ne 0 ]; then
+    case "$create_err" in
+      # Another run created it between the probe and the create: the label exists.
+      *"already exists"*) ;;
+      *)
+        workflow_diagnostic "WARN: failed to create ${REVIEWER_FAILED_LABEL} label (gh label create exit ${create_status}): ${create_err:-no error output}; proceeding with reviewer loop" >&2
+        ;;
+    esac
   fi
 
   return 0
@@ -8754,7 +10513,7 @@ pr_has_reviewer_failed_label() {
     return 2
   fi
 
-  printf '%s\n' "$labels" | grep -Fxq "$REVIEWER_FAILED_LABEL"
+  grep -Fxq "$REVIEWER_FAILED_LABEL" <<< "$labels"
 }
 
 sync_reviewer_failed_label() {
@@ -8766,8 +10525,8 @@ sync_reviewer_failed_label() {
 
   if [ "$required" = "1" ]; then
     ensure_reviewer_failed_label_exists
-    if ! gh pr edit "$pr_number_arg" --add-label "$REVIEWER_FAILED_LABEL" >/dev/null; then
-      echo "WARN: failed to apply ${REVIEWER_FAILED_LABEL} label to PR #${pr_number_arg}; proceeding with reviewer loop" >&2
+    if ! workflow_command_with_safe_stderr gh pr edit "$pr_number_arg" --add-label "$REVIEWER_FAILED_LABEL" >/dev/null; then
+      workflow_diagnostic "WARN: failed to apply ${REVIEWER_FAILED_LABEL} label to PR #${pr_number_arg}; proceeding with reviewer loop" >&2
     fi
   else
     label_check_status=1
@@ -8779,11 +10538,174 @@ sync_reviewer_failed_label() {
     if [ "$label_check_status" -eq 1 ]; then
       return 0
     fi
-    if ! gh pr edit "$pr_number_arg" --remove-label "$REVIEWER_FAILED_LABEL" >/dev/null; then
-      echo "WARN: failed to remove ${REVIEWER_FAILED_LABEL} label from PR #${pr_number_arg}; proceeding with reviewer loop" >&2
+    if ! workflow_command_with_safe_stderr gh pr edit "$pr_number_arg" --remove-label "$REVIEWER_FAILED_LABEL" >/dev/null; then
+      workflow_diagnostic "WARN: failed to remove ${REVIEWER_FAILED_LABEL} label from PR #${pr_number_arg}; proceeding with reviewer loop" >&2
     fi
   fi
 
+  return 0
+}
+
+# reviewer_loop_reconcile_reviewer_failed_label <pr> <aggregate_result> <aggregate_reason>
+#
+# #1789 (plan D9): bring the reviewer-failed label in step with THIS run's
+# reviewer evidence. The label is required when any platform evaluated in this
+# invocation recorded failure evidence (reviewer_failed_required, reset per
+# invocation and set per platform by reviewer_loop_process_platform_output —
+# including platforms replayed from the ledger under #1692 staging) or when the
+# final aggregate itself requires it. Otherwise the label is removed, so a run
+# that re-reviews (or replays) clean, needs-fixes, or No verdict yet evidence
+# clears a stale label. A failed add or remove is reported by
+# sync_reviewer_failed_label's WARN lines and never changes the result.
+#
+# Called once, from the main post-loop path. The not-configured and
+# release-guard exits keep their own sync_reviewer_failed_label "$pr" 0;
+# ownership refusals, lock contention, truncated_run, and
+# execution_budget_misconfigured exits never reach either call.
+reviewer_loop_reconcile_reviewer_failed_label() {
+  local pr_number_arg="${1:-}"
+  local agg_result="${2:-}"
+  local agg_reason="${3:-}"
+  local required=0
+
+  if [ "${reviewer_failed_required:-0}" = "1" ]; then
+    required=1
+  fi
+  if reviewer_failed_label_required_for_result "$agg_result" "$agg_reason"; then
+    required=1
+  fi
+  reviewer_failed_required="$required"
+  sync_reviewer_failed_label "$pr_number_arg" "$required"
+  return 0
+}
+
+# reviewer_loop_precedence_rank <result>
+#
+# #1789 (plan D10) cross-platform precedence: 1 = escalate or any unrecognized
+# result (Reviewer failed), 2 = needs_fixes / needs_rerun (findings),
+# 3 = waiting_on_reviewer (No verdict yet), 4 = clean / skipped (kept skips are
+# skipped and therefore rank 4). Lower is stronger.
+reviewer_loop_precedence_rank() {
+  case "${1:-}" in
+    needs_fixes|needs_rerun) printf '2\n' ;;
+    waiting_on_reviewer) printf '3\n' ;;
+    clean|skipped) printf '4\n' ;;
+    *) printf '1\n' ;;
+  esac
+}
+
+# reviewer_loop_precedence_select [entry ...]
+#
+# #1789 (plan D10): pick the governing outcome among recorded platform outcomes.
+# Each entry is "platform|result|reason" (the platform_peer_evidence shape);
+# with no arguments the current platform_peer_evidence array is read. Entries
+# are in evaluation order: the best (lowest) rank wins and a tie goes to the
+# earliest entry. Prints "<rank>|<platform>|<result>|<reason>" for the winner,
+# or nothing (return 1) when there is no non-empty entry.
+# shellcheck disable=SC2120  # arguments are optional; the loop reads the array
+reviewer_loop_precedence_select() {
+  local entry platform result reason rank
+  local best_rank=5 best_line=""
+  local -a entries=()
+
+  if [ "$#" -gt 0 ]; then
+    entries=("$@")
+  elif declare -p platform_peer_evidence >/dev/null 2>&1 \
+      && [ "${#platform_peer_evidence[@]}" -gt 0 ]; then
+    entries=(${platform_peer_evidence[@]+"${platform_peer_evidence[@]}"})
+  fi
+
+  for entry in "${entries[@]+"${entries[@]}"}"; do
+    [ -n "$entry" ] || continue
+    platform="${entry%%|*}"
+    result="${entry#*|}"
+    reason=""
+    case "$result" in
+      *"|"*)
+        reason="${result#*|}"
+        result="${result%%|*}"
+        ;;
+    esac
+    rank="$(reviewer_loop_precedence_rank "$result")"
+    if [ "$rank" -lt "$best_rank" ]; then
+      best_rank="$rank"
+      best_line="${rank}|${platform}|${result}|${reason}"
+    fi
+  done
+
+  [ -n "$best_line" ] || return 1
+  printf '%s\n' "$best_line"
+}
+
+# reviewer_loop_compare_restore_aggregate
+#
+# --compare runs evaluate every platform, so later outcomes may have
+# overwritten aggregate_*. When at least one platform recorded a blocking
+# outcome (compare_first_blocking_result is set), the overall result is chosen
+# by the D10 precedence over every recorded platform outcome (rank 1 Reviewer
+# failed, 2 findings, 3 No verdict yet, 4 clean/skipped; ties to the earliest
+# platform), and that platform's recorded output becomes aggregate_output.
+# This replaces the earlier "first blocking platform governs" rule (#1789).
+# When nothing blocked, the aggregate is left as the loop computed it, so
+# loop-level outcomes (for example a #1656 second-pass refusal) stay intact.
+reviewer_loop_compare_restore_aggregate() {
+  local selection rank platform result reason entry output="" status
+
+  [ "${compare_mode:-0}" -eq 1 ] || return 0
+  [ -n "${compare_first_blocking_result:-}" ] || return 0
+
+  # BR 5 / D10: a loop-level gate escalation recorded during the platform loop
+  # is never replaced by a platform-precedence result.
+  [ "${reviewer_loop_gate_break_result:-}" = "escalate" ] && return 0
+
+  if ! selection="$(reviewer_loop_precedence_select)" || [ -z "$selection" ]; then
+    selection=""
+  fi
+  IFS='|' read -r rank platform result reason <<<"$selection"
+  # A gate needs_fixes deferral outranks No verdict yet / clean platform rows.
+  if [ "${reviewer_loop_gate_break_result:-}" = "needs_fixes" ] \
+      && { [ -z "$selection" ] || [ "${rank:-5}" -ge 3 ]; }; then
+    return 0
+  fi
+  if [ -z "$selection" ] || ! [ "${rank:-5}" -le 3 ] 2>/dev/null; then
+    # Defensive: a blocking outcome was seen but the recorded evidence holds no
+    # rank 1-3 entry. Fall back to the first blocking outcome (fail closed:
+    # never report clean when a platform blocked).
+    aggregate_result="$compare_first_blocking_result"
+    aggregate_reason="$compare_first_blocking_reason"
+    aggregate_output="$compare_first_blocking_output"
+    aggregate_status=$compare_first_blocking_status
+    return 0
+  fi
+
+  if declare -p platform_blocking_outputs >/dev/null 2>&1 \
+      && [ "${#platform_blocking_outputs[@]}" -gt 0 ]; then
+    for entry in ${platform_blocking_outputs[@]+"${platform_blocking_outputs[@]}"}; do
+      if [ "${entry%%$'\036'*}" = "$platform" ]; then
+        output="${entry#*$'\036'}"
+        break
+      fi
+    done
+  fi
+
+  case "$result" in
+    escalate) status=2 ;;
+    needs_fixes) status=1 ;;
+    needs_rerun)
+      status=3
+      reason=""
+      ;;
+    waiting_on_reviewer) status=4 ;;
+    *)
+      result="escalate"
+      reason="unknown-platform-result"
+      status=2
+      ;;
+  esac
+  aggregate_result="$result"
+  aggregate_reason="$reason"
+  aggregate_output="$output"
+  aggregate_status=$status
   return 0
 }
 
@@ -8798,6 +10720,8 @@ append_compare_metrics_row() {
   local branch_name_arg="$2"
   local overall_result_arg="$3"
   shift 3
+  pr_number_arg="$(printf '%s' "$pr_number_arg" | workflow_redact_text)" || return 2
+  overall_result_arg="$(printf '%s' "$overall_result_arg" | workflow_redact_text)" || return 2
 
   local metrics_file
   metrics_file="$(workflow_repo_root)/docs/workflow/retro-metrics-platforms.md"
@@ -8818,8 +10742,8 @@ append_compare_metrics_row() {
   local -a platform_names=()
   local -a verdict_tokens=()
   while [ "$#" -ge 2 ]; do
-    platform_names+=("$1")
-    verdict_tokens+=("$2")
+    platform_names+=("$(printf '%s' "$1" | workflow_redact_text)") || return 2
+    verdict_tokens+=("$(printf '%s' "$2" | workflow_redact_text)") || return 2
     shift 2
   done
 
@@ -8970,16 +10894,21 @@ METRICS_HEADER
 restore_regression_label_if_missing() {
   local pr_number="$1"
   local branch_name="$2"
-  case "${branch_name:-}" in
-    feature/*|fix/*|refactor/*|hotfix/*)
+  # Implementation-ness comes from branch_prefix() (#2183): feat/* and
+  # backport/* PRs carry ready-for-regression like the other implementation
+  # classes, so they get the same restore.
+  local _rfr_branch_class="other"
+  workflow_branch_is_implementation "${branch_name:-}" && _rfr_branch_class="implementation"
+  case "$_rfr_branch_class" in
+    implementation)
       local _rfr_has_label=""
       # pipefail is needed here: if gh fails, jq would still see empty input and
       # output "false", causing a spurious re-apply. Use command substitution with
       # explicit exit-code capture instead, equivalent to pipefail on a single-stage
       # pipeline (gh --jq is one command, not a pipe).
-      if ! _rfr_has_label="$(gh pr view "$pr_number" --json labels \
+      if ! _rfr_has_label="$(workflow_command_with_safe_stderr gh pr view "$pr_number" --json labels \
           --jq '[.labels[].name] | any(. == "ready-for-regression")')"; then
-        echo "WARN: gh pr view failed for regression-label auto-restore (PR ${pr_number}); skipping" >&2
+        workflow_diagnostic "WARN: gh pr view failed for regression-label auto-restore (PR ${pr_number}); skipping" >&2
         return 0
       fi
       if [ "${_rfr_has_label:-}" = "false" ]; then
@@ -8996,7 +10925,7 @@ restore_regression_label_if_missing() {
         local _rfr_current_head_sha=""
         if ! _rfr_current_head_sha="$(gh pr view "$pr_number" --json headRefOid --jq '.headRefOid // ""' 2>/dev/null)" \
             || [ -z "${_rfr_current_head_sha:-}" ]; then
-          echo "WARN: could not resolve current head for ready-for-regression restore on PR #${pr_number}; skipping restore." >&2
+          workflow_diagnostic "WARN: could not resolve current head for ready-for-regression restore on PR #${pr_number}; skipping restore." >&2
           return 0
         fi
         local _rfr_latest_summary_record=""
@@ -9033,25 +10962,26 @@ restore_regression_label_if_missing() {
             _rfr_restore_allowed=1
           fi
         else
-          echo "WARN: gh api failed for summary-comment gate on PR ${pr_number}; failing open — restoring label." >&2
+          workflow_diagnostic "WARN: gh api failed for summary-comment gate on PR ${pr_number}; failing open — restoring label." >&2
           _rfr_restore_allowed=1
           _rfr_restore_reason="summary-comment lookup failed; fail-open restore"
         fi
         if [ "${_rfr_restore_allowed:-0}" -eq 1 ]; then
-          echo "INFO: ready-for-regression label missing on PR #${pr_number} (${branch_name}); ${_rfr_restore_reason} — restoring before loop runs." >&2
+          workflow_diagnostic "INFO: ready-for-regression label missing on PR #${pr_number} (${branch_name}); ${_rfr_restore_reason} — restoring before loop runs." >&2
           # Route the mutation through apply-readiness-labels.sh (#1408) so the
           # reviewer/CI verdict gate runs on the label this path restores; a
           # direct `gh pr edit --add-label` would bypass it. Helper failure
           # keeps the pre-existing WARN-and-proceed behaviour (fail-open is the
           # documented semantics of this summary-comment gate, #805).
-          # Do NOT redirect stderr here: surface errors so failures are
+          # Keep nested helper telemetry on stderr so only this loop owns
+          # stdout RESULT/REASON; surface errors so failures are
           # observable rather than silently swallowed.
           if ! bash "$SCRIPT_DIR/apply-readiness-labels.sh" \
-              --pr "$pr_number" --branch "$branch_name" --label "ready-for-regression"; then
-            echo "WARN: apply-readiness-labels.sh refused or failed to restore ready-for-regression on PR #${pr_number}; proceeding without it" >&2
+              --pr "$pr_number" --branch "$branch_name" --repo-root "${repo_root:-$(workflow_local_config_root 2>/dev/null)}" --label "ready-for-regression" >&2; then
+            workflow_diagnostic "WARN: apply-readiness-labels.sh refused or failed to restore ready-for-regression on PR #${pr_number}; proceeding without it" >&2
           fi
         else
-          echo "INFO: ready-for-regression label missing on PR #${pr_number} (${branch_name}); no current-head clean reviewer-loop summary found — skipping restore." >&2
+          workflow_diagnostic "INFO: ready-for-regression label missing on PR #${pr_number} (${branch_name}); no current-head clean reviewer-loop summary found — skipping restore." >&2
         fi
       else
         # Label already present (PR #1818 F1 round 10): do NOT skip the helper.
@@ -9060,10 +10990,10 @@ restore_regression_label_if_missing() {
         # still current. Helper failure keeps WARN-and-proceed (the label
         # simply stays for the helper's own WARN output to address). Do NOT
         # redirect stderr here: surface errors so failures are observable.
-        echo "INFO: ready-for-regression label already present on PR #${pr_number} (${branch_name}); revalidating through apply-readiness-labels.sh." >&2
+        workflow_diagnostic "INFO: ready-for-regression label already present on PR #${pr_number} (${branch_name}); revalidating through apply-readiness-labels.sh." >&2
         if ! bash "$SCRIPT_DIR/apply-readiness-labels.sh" \
-            --pr "$pr_number" --branch "$branch_name" --label "ready-for-regression"; then
-          echo "WARN: apply-readiness-labels.sh refused or failed to revalidate the existing ready-for-regression on PR #${pr_number}; proceeding without change" >&2
+            --pr "$pr_number" --branch "$branch_name" --repo-root "${repo_root:-$(workflow_local_config_root 2>/dev/null)}" --label "ready-for-regression" >&2; then
+          workflow_diagnostic "WARN: apply-readiness-labels.sh refused or failed to revalidate the existing ready-for-regression on PR #${pr_number}; proceeding without change" >&2
         fi
       fi
       ;;
@@ -9074,26 +11004,16 @@ restore_regression_label_if_missing() {
 doc_branch_default_max_wait() {
   local configured="${PR_REVIEW_LOOP_DOC_MAX_WAIT:-180}"
   if ! [[ "$configured" =~ ^[1-9][0-9]*$ ]]; then
-    echo "WARN: PR_REVIEW_LOOP_DOC_MAX_WAIT must be a positive integer; defaulting to 180" >&2
+    workflow_diagnostic "WARN: PR_REVIEW_LOOP_DOC_MAX_WAIT must be a positive integer; defaulting to 180" >&2
     configured=180
   fi
   printf '%s\n' "$configured"
 }
 
-doc_branch_default_poll_interval() {
-  local max_wait="$1"
-  local interval=30
-  if [ "$interval" -ge "$max_wait" ]; then
-    interval=$((max_wait / 2))
-    [ "$interval" -lt 1 ] && interval=1
-  fi
-  printf '%s\n' "$interval"
-}
-
 codex_github_default_max_wait() {
   local configured="${CODEX_GITHUB_MAX_WAIT:-1800}"
   if ! [[ "$configured" =~ ^[1-9][0-9]*$ ]]; then
-    echo "WARN: CODEX_GITHUB_MAX_WAIT must be a positive integer; defaulting to 1800" >&2
+    workflow_diagnostic "WARN: CODEX_GITHUB_MAX_WAIT must be a positive integer; defaulting to 1800" >&2
     configured=1800
   fi
   printf '%s\n' "$configured"
@@ -9103,7 +11023,7 @@ codex_github_default_poll_interval() {
   local configured="${CODEX_GITHUB_POLL_INTERVAL:-60}"
   local max_wait="$1"
   if ! [[ "$configured" =~ ^[1-9][0-9]*$ ]]; then
-    echo "WARN: CODEX_GITHUB_POLL_INTERVAL must be a positive integer; defaulting to 60" >&2
+    workflow_diagnostic "WARN: CODEX_GITHUB_POLL_INTERVAL must be a positive integer; defaulting to 60" >&2
     configured=60
   fi
   if [ "$configured" -ge "$max_wait" ]; then
@@ -9113,8 +11033,247 @@ codex_github_default_poll_interval() {
   printf '%s\n' "$configured"
 }
 
-codex_github_defaults_should_apply() {
-  array_contains_value "codex-github" "${platforms[@]:-}"
+# --- Per-platform reviewer wait budgets and poll intervals (#1789) ---
+# Each platform waits for its own budget, resolved in this order (plan D7):
+#   1. --max-wait (max_wait_override) — applies to every platform, never
+#      adjusted;
+#   2. a valid configured value: review.wait_budgets.<platform> in the PR-base
+#      .ai-dev-workflow.yaml snapshot (config_file); for codex-github,
+#      CODEX_GITHUB_MAX_WAIT first (plan D6);
+#   3. the built-in default (plan D2).
+# Adjustments after step 2 or 3: `documentation_branch` (built-in default of a
+# platform that does not review spec/* or implementation-plan/* branches, on
+# those branches) and `large_diff` (non-documentation branch whose
+# changed-files count exceeds LARGE_DIFF_THRESHOLD; lengthens only).
+
+REVIEWER_LOOP_SUPPORTED_PLATFORMS="greptile devin coderabbit coderabbit-cli local-ai-reviewer pr-agent codex-github claude-code-action copilot haystack bugbot ronda"
+# The Claude Code Action companion rejects --max-wait above this value
+# (claude-code-action-reviewer.sh argument validation).
+REVIEWER_LOOP_CLAUDE_CODE_ACTION_MAX_WAIT=3600
+
+reviewer_loop_is_supported_platform() {
+  local candidate="${1:-}" known
+  [ -n "$candidate" ] || return 1
+  for known in $REVIEWER_LOOP_SUPPORTED_PLATFORMS; do
+    [ "$candidate" = "$known" ] && return 0
+  done
+  return 1
+}
+
+reviewer_wait_branch_is_documentation() {
+  case "${1:-}" in
+    spec/*|implementation-plan/*) return 0 ;;
+  esac
+  return 1
+}
+
+# A whole number of seconds in 1-999999 (plan D13 / D6). The upper bound keeps
+# every budget inside bash integer tests and arithmetic in the wait loops.
+reviewer_wait_seconds_is_valid() {
+  [[ "${1:-}" =~ ^[1-9][0-9]{0,5}$ ]]
+}
+
+# reviewer_platform_reviews_documentation_branches <platform>
+# Plan D1: the set of platforms that do not review spec/* or
+# implementation-plan/* branches is exactly {devin}. Add a platform here, and
+# only here, to give it the shortened documentation-branch default.
+reviewer_platform_reviews_documentation_branches() {
+  case "${1:-}" in
+    devin) return 1 ;;
+  esac
+  return 0
+}
+
+# reviewer_wait_budget_builtin_default <platform>
+# Plan D2 built-in defaults (implementation-branch values; the documentation-
+# branch shortening is an adjustment applied by reviewer_wait_budget_resolve).
+reviewer_wait_budget_builtin_default() {
+  case "${1:-}" in
+    bugbot) printf '2400\n' ;;
+    # Unchanged prior codex_github_default_max_wait default. The
+    # CODEX_GITHUB_MAX_WAIT override is a configured value, read by
+    # reviewer_wait_budget_configured.
+    codex-github) printf '1800\n' ;;
+    *) printf '1200\n' ;;
+  esac
+}
+
+# reviewer_wait_budget_config_warnings
+# Prints, once per run, the configuration-shape warnings that are not tied to
+# one platform's value (plan D6): a non-block `wait_budgets:` value and each
+# key that is not a supported platform.
+reviewer_wait_budget_config_warnings() {
+  local cfg key
+  cfg="${config_file:-$(workflow_config_file)}"
+  [ -f "$cfg" ] || return 0
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    if [ "$key" = "__flow__" ]; then
+      workflow_diagnostic "WARN: review.wait_budgets must be a block mapping; ignored" >&2
+      continue
+    fi
+    if ! reviewer_loop_is_supported_platform "$key"; then
+      workflow_diagnostic "WARN: configuration validation error; key=review.wait_budgets" >&2
+    fi
+  done < <(workflow_config_review_wait_budget_keys "$cfg" 2>/dev/null || true)
+  return 0
+}
+
+# reviewer_wait_budget_configured <platform>
+# Prints the platform's valid configured budget, or nothing (plan D6).
+# Invalid values print a WARN to stderr and print nothing, so the caller falls
+# back to the built-in default.
+reviewer_wait_budget_configured() {
+  local platform="${1:-}" cfg value key present=0
+  [ -n "$platform" ] || return 0
+
+  if [ "$platform" = "codex-github" ] && [ -n "${CODEX_GITHUB_MAX_WAIT:-}" ]; then
+    if reviewer_wait_seconds_is_valid "$CODEX_GITHUB_MAX_WAIT"; then
+      printf '%s\n' "$CODEX_GITHUB_MAX_WAIT"
+      return 0
+    fi
+    if [[ "$CODEX_GITHUB_MAX_WAIT" =~ ^[1-9][0-9]*$ ]]; then
+      workflow_diagnostic "WARN: configuration validation error; key=CODEX_GITHUB_MAX_WAIT" >&2
+    else
+      # Existing warning, emitted by the unchanged value source.
+      codex_github_default_max_wait >/dev/null
+    fi
+  fi
+
+  cfg="${config_file:-$(workflow_config_file)}"
+  [ -f "$cfg" ] || return 0
+  value="$(workflow_config_review_wait_budget "$platform" "$cfg" 2>/dev/null || true)"
+  # A non-block wait_budgets value is reported once by
+  # reviewer_wait_budget_config_warnings; every platform uses its default.
+  [ "$value" = "__flow__" ] && return 0
+  if [ -z "$value" ]; then
+    # Tell a key present with an empty value (invalid) from a missing key.
+    while IFS= read -r key; do
+      [ "$key" = "$platform" ] && present=1
+    done < <(workflow_config_review_wait_budget_keys "$cfg" 2>/dev/null || true)
+    [ "$present" -eq 1 ] || return 0
+  fi
+  if ! reviewer_wait_seconds_is_valid "$value"; then
+    workflow_diagnostic "WARN: configuration validation error; key=review.wait_budgets" >&2
+    return 0
+  fi
+  if [ "$platform" = "claude-code-action" ] && [ "$value" -gt "$REVIEWER_LOOP_CLAUDE_CODE_ACTION_MAX_WAIT" ]; then
+    workflow_diagnostic "WARN: configuration validation error; key=review.wait_budgets.claude-code-action" >&2
+    return 0
+  fi
+  printf '%s\n' "$value"
+}
+
+# reviewer_wait_budget_resolve <platform>
+# Prints "<seconds> <source> <adjustment>" (plan D7):
+#   source     override | configured | default
+#   adjustment none | documentation_branch | large_diff
+# Reads the globals max_wait_override, branch_name, config_file,
+# changed_files_count, large_diff_threshold, and large_diff_max_wait.
+reviewer_wait_budget_resolve() {
+  local platform="${1:-}" value budget_source adjustment="none"
+  local threshold="${large_diff_threshold:-50}"
+  local large_wait="${large_diff_max_wait:-2400}"
+  local changed="${changed_files_count:--1}"
+
+  if [ -n "${max_wait_override:-}" ]; then
+    printf '%s override none\n' "$max_wait_override"
+    return 0
+  fi
+
+  value="$(reviewer_wait_budget_configured "$platform")"
+  if [ -n "$value" ]; then
+    budget_source="configured"
+  else
+    value="$(reviewer_wait_budget_builtin_default "$platform")"
+    budget_source="default"
+    if reviewer_wait_branch_is_documentation "${branch_name:-}" \
+        && ! reviewer_platform_reviews_documentation_branches "$platform"; then
+      value="$(doc_branch_default_max_wait)"
+      adjustment="documentation_branch"
+    fi
+  fi
+
+  if ! reviewer_wait_branch_is_documentation "${branch_name:-}" \
+      && [[ "$changed" =~ ^[0-9]+$ ]] && [[ "$threshold" =~ ^[0-9]+$ ]] \
+      && reviewer_wait_seconds_is_valid "$large_wait" \
+      && [ "$changed" -gt "$threshold" ] && [ "$large_wait" -gt "$value" ]; then
+    value="$large_wait"
+    adjustment="large_diff"
+  fi
+
+  printf '%s %s %s\n' "$value" "$budget_source" "$adjustment"
+}
+
+# reviewer_poll_interval_resolve <platform> <budget>
+# Plan D14: --poll-interval (poll_interval_override) when given; else the
+# Codex GitHub default for codex-github only; else 30 on documentation
+# branches; else 120. The result is clamped below the budget
+# (max(1, floor(budget / 2)) when it is not smaller).
+reviewer_poll_interval_resolve() {
+  local platform="${1:-}" budget="${2:-}" interval
+  if [ -n "${poll_interval_override:-}" ]; then
+    interval="$poll_interval_override"
+  elif [ "$platform" = "codex-github" ]; then
+    interval="$(codex_github_default_poll_interval "${budget:-1800}")"
+  elif reviewer_wait_branch_is_documentation "${branch_name:-}"; then
+    interval=30
+  else
+    interval=120
+  fi
+  if [[ "$interval" =~ ^[0-9]+$ ]] && [[ "$budget" =~ ^[0-9]+$ ]] \
+      && [ "$interval" -ge "$budget" ]; then
+    interval=$((budget / 2))
+    [ "$interval" -lt 1 ] && interval=1
+  fi
+  printf '%s\n' "$interval"
+}
+
+# Per-run cache of resolved budgets, filled once before the platform loop so
+# configuration warnings print once and every dispatch site (including the
+# second local pass) uses the same value. Parallel indexed arrays (bash 3.2).
+reviewer_wait_budget_cache_platforms=()
+reviewer_wait_budget_cache_values=()
+
+reviewer_wait_budget_cache_fill() {
+  local platform resolved
+  for platform in "$@"; do
+    [ -n "$platform" ] || continue
+    array_contains_value "$platform" ${reviewer_wait_budget_cache_platforms[@]+"${reviewer_wait_budget_cache_platforms[@]}"} && continue
+    resolved="$(reviewer_wait_budget_resolve "$platform")"
+    reviewer_wait_budget_cache_platforms+=("$platform")
+    reviewer_wait_budget_cache_values+=("$resolved")
+  done
+}
+
+# reviewer_wait_budget_for_platform <platform>
+# Prints the cached "<seconds> <source> <adjustment>"; on a miss (a platform
+# outside this run's platform list) it resolves the budget without caching.
+reviewer_wait_budget_for_platform() {
+  local platform="${1:-}" i=0 count="${#reviewer_wait_budget_cache_platforms[@]}"
+  while [ "$i" -lt "$count" ]; do
+    if [ "${reviewer_wait_budget_cache_platforms[$i]}" = "$platform" ]; then
+      printf '%s\n' "${reviewer_wait_budget_cache_values[$i]}"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  reviewer_wait_budget_resolve "$platform"
+}
+
+# reviewer_wait_budgets_summary <platform>...
+# Prints the PLATFORM_WAIT_BUDGETS value:
+# <platform>:<seconds>:<source>[:<adjustment>],… (adjustment omitted when none).
+reviewer_wait_budgets_summary() {
+  local platform seconds budget_source adjustment entry out=""
+  for platform in "$@"; do
+    [ -n "$platform" ] || continue
+    read -r seconds budget_source adjustment < <(reviewer_wait_budget_for_platform "$platform")
+    entry="${platform}:${seconds}:${budget_source}"
+    [ "${adjustment:-none}" != "none" ] && entry="${entry}:${adjustment}"
+    out="${out}${out:+,}${entry}"
+  done
+  printf '%s\n' "$out"
 }
 
 reviewer_loop_history_platforms_json() {
@@ -9191,8 +11350,7 @@ reviewer_loop_finding_touches_contract_surface() {
   for entry in "${REVIEWER_LOOP_CONTRACT_SURFACES[@]}"; do
     identity="${entry%%|*}"
     pattern="${entry#*|}"
-    if printf '%s' "$body" \
-      | grep -Eqi "(^|[^[:alnum:]_])(${pattern})([^[:alnum:]_]|\$)"; then
+    if grep -Eqi "(^|[^[:alnum:]_])(${pattern})([^[:alnum:]_]|\$)" <<< "$body"; then
       printf '%s\n' "$identity"
       return 0
     fi
@@ -9205,7 +11363,7 @@ reviewer_loop_small_findings_required_rounds() {
   local configured="${PR_REVIEW_LOOP_SMALL_FINDINGS_STOP_ROUNDS:-2}"
 
   if ! [[ "$configured" =~ ^[1-9][0-9]*$ ]] || [ "$configured" -gt 999 ]; then
-    echo "WARN: PR_REVIEW_LOOP_SMALL_FINDINGS_STOP_ROUNDS must be an integer from 1-999; defaulting to 2" >&2
+    workflow_diagnostic "WARN: PR_REVIEW_LOOP_SMALL_FINDINGS_STOP_ROUNDS must be an integer from 1-999; defaulting to 2" >&2
     configured=2
   fi
 
@@ -9384,15 +11542,28 @@ reviewer_loop_commit_ancestry() {
 }
 
 # Normalize a companion-script RESULT/REASON pair into the stored platform_results
-# outcome. Prints: clean|needs_fixes|unavailable|not_configured|skipped|unknown
+# outcome. Prints: clean|needs_fixes|needs_rerun|unavailable|not_configured|skipped|
+# no_verdict_yet|unknown
+#
+# #1789 (plan Rule 5 normalizer row): waiting_on_reviewer and a kept
+# expired-wait skip (optional third argument, the platform's NO_VERDICT_YET
+# flag) normalize to no_verdict_yet. The kept skip is recognized from the
+# flag, never from its reason.
 reviewer_loop_normalize_platform_outcome() {
   local raw_result="${1:-}"
   local raw_reason="${2:-}"
+  local no_verdict_flag="${3:-0}"
 
   case "$raw_result" in
     clean) printf 'clean\n' ;;
     needs_fixes) printf 'needs_fixes\n' ;;
+    needs_rerun) printf 'needs_rerun\n' ;;
+    waiting_on_reviewer) printf 'no_verdict_yet\n' ;;
     skipped)
+      if [ "$no_verdict_flag" = "1" ]; then
+        printf 'no_verdict_yet\n'
+        return 0
+      fi
       case "$raw_reason" in
         unavailable) printf 'unavailable\n' ;;
         not_configured) printf 'not_configured\n' ;;
@@ -9405,19 +11576,32 @@ reviewer_loop_normalize_platform_outcome() {
 }
 
 # Build one compact platform_results JSON object from raw RESULT/REASON.
+# Optional fourth argument: the platform output's NO_VERDICT_YET flag (#1789).
+# Optional fifth argument: a JSON object of D12 additive ledger keys
+# (outcome_class, wait_budget_seconds, wait_budget_source,
+# wait_budget_adjustment, requested_at, requested_at_source, request_ref,
+# elapsed_seconds, elapsed_kind, reused; #1789 plan D12) merged into the record.
+# Anything that is not a JSON object is ignored. The schema string is unchanged.
 reviewer_loop_platform_result_record_json() {
   local platform="${1:-}"
   local raw_result="${2:-}"
   local raw_reason="${3:-}"
+  local no_verdict_flag="${4:-0}"
+  local extra_json="${5:-}"
   local normalized
 
-  normalized="$(reviewer_loop_normalize_platform_outcome "$raw_result" "$raw_reason")"
+  if [ -z "$extra_json" ] \
+      || ! printf '%s' "$extra_json" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    extra_json='{}'
+  fi
+  normalized="$(reviewer_loop_normalize_platform_outcome "$raw_result" "$raw_reason" "$no_verdict_flag")"
   jq -nc \
     --arg platform "$platform" \
     --arg result "$normalized" \
     --arg raw_result "$raw_result" \
     --arg raw_reason "$raw_reason" \
-    '{platform: $platform, result: $result, raw_result: $raw_result, raw_reason: $raw_reason}'
+    --argjson extra "$extra_json" \
+    '{platform: $platform, result: $result, raw_result: $raw_result, raw_reason: $raw_reason} + $extra'
 }
 
 # reviewer_loop_replace_current_round_platform_record <platform_name>
@@ -9450,6 +11634,18 @@ reviewer_loop_replace_current_round_platform_record() {
       fi
     done
     platform_result_records=("${kept_records[@]+"${kept_records[@]}"}")
+  fi
+
+  # #1789 (plan D12): a second local pass replaces the first pass's timing.
+  if declare -p platform_timing_records >/dev/null 2>&1 \
+      && [ "${#platform_timing_records[@]}" -gt 0 ]; then
+    local kept_timing=()
+    for record in ${platform_timing_records[@]+"${platform_timing_records[@]}"}; do
+      if [ "$(printf '%s' "$record" | jq -r '.platform // ""')" != "$platform_name" ]; then
+        kept_timing+=("$record")
+      fi
+    done
+    platform_timing_records=("${kept_timing[@]+"${kept_timing[@]}"}")
   fi
 
   if declare -p platform_peer_evidence >/dev/null 2>&1 \
@@ -9585,7 +11781,9 @@ reviewer_loop_retain_local_evidence_for_current_run() {
   platform_reviewed_heads+=("local-ai-reviewer:${reviewed_head}")
   reason="retained_history"
   platform_peer_evidence+=("local-ai-reviewer|${outcome}|${reason}")
-  platform_result_records+=("$(reviewer_loop_platform_result_record_json local-ai-reviewer "$outcome" "$reason")")
+  local retained_metadata
+  retained_metadata="$(reviewer_loop_platform_evidence_metadata "$payload" local-ai-reviewer)"
+  platform_result_records+=("$(reviewer_loop_platform_result_record_json local-ai-reviewer "$outcome" "$reason" 0 "$retained_metadata")")
 }
 
 # reviewer_loop_local_latest_verdict <history_payload> <configured_platforms>
@@ -9653,13 +11851,13 @@ reviewer_loop_repo_configured_platforms() {
     return 0
   fi
   local cfg="${config_file:-$(workflow_config_file)}"
-  if [ ! -f "$cfg" ]; then
-    return 0
-  fi
+  local resolved_platforms
+  resolved_platforms="$(WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_platforms "$cfg")" || return 2
   while IFS= read -r line; do
     line="$(trim "$line")"
     [ -n "$line" ] && printf '%s\n' "$line"
-  done < <(WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_platforms "$cfg")
+  done <<< "$resolved_platforms"
+  return 0
 }
 
 # reviewer_loop_compose_current_round_payload <history_payload> <iteration>
@@ -9730,7 +11928,7 @@ reviewer_loop_prior_history_payload_from_pr() {
     printf '%s\n' "$payload"
     return 0
   fi
-  if printf '%s' "$body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; then
+  if grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$body"; then
     jq -nc --arg schema "$REVIEWER_LOOP_HISTORY_SCHEMA" \
       '{schema: $schema, history_status: "unavailable", history_unavailable_reason: "prior_unavailable", entries: []}'
     return 0
@@ -9746,6 +11944,116 @@ reviewer_loop_local_second_pass_failed_for_head() {
       | select((.local_second_pass_failed_head // "") == $head)
     ] | length
   '
+}
+
+# reviewer_loop_local_failed_head_decision <history_payload> <head_sha> <current_evidence_sha>
+#
+# #1853: decides whether failed local reviews recorded for <head_sha> still
+# refuse a re-review. The refusal is keyed on the head and on the review
+# inputs, not on the head alone. Prints exactly one of:
+#   none                   no failed review is recorded for the head
+#   refuse                 the anti-thrash refusal (REASON=failed_for_head)
+#   review_inputs_changed  every needs_fixes failure on the head reviewed
+#                          evidence (PR body and eligible comments) that differs
+#                          from <current_evidence_sha>
+#   infrastructure_retry   exactly one loop invocation on the head failed for
+#                          an infrastructure reason (timeout, crash, unavailable
+#                          pass), so the one bounded retry is still unspent.
+#                          Invocations are counted by ledger iteration, never
+#                          by run_id: PR_REVIEW_LOOP_RUN_ID is shared by every
+#                          invocation of one orchestration run.
+# Fail closed: a legacy record without the kind, a needs_fixes record without
+# its evidence, an unknown current evidence, a second infrastructure failure,
+# or an unreadable payload all print refuse.
+reviewer_loop_local_failed_head_decision() {
+  local payload="${1:-}" head="${2:-}" current="${3:-}" decision=""
+  [ -n "$payload" ] || payload='{}'
+  decision="$(printf '%s' "$payload" | jq -r --arg head "$head" --arg current "$current" '
+    [(.entries // []) | to_entries[]
+      | select((.value.local_second_pass_failed_head // "") == $head)
+      | .value + {_key: (if (.value.iteration | type) == "number"
+                         then "iteration:\(.value.iteration)" else "entry:\(.key)" end)}
+    ] as $failed
+    | [$failed[] | select(.local_second_pass_failed_kind == "needs_fixes")] as $findings
+    | ([$failed[] | select(.local_second_pass_failed_kind == "infrastructure") | ._key]
+       | unique | length) as $infra
+    | if ($failed | length) == 0 then "none"
+      elif any($failed[]; (.local_second_pass_failed_kind // "") as $kind
+             | $kind != "needs_fixes" and $kind != "infrastructure") then "refuse"
+      elif any($findings[]; (.local_second_pass_failed_evidence // "") as $seen
+             | $seen == "" or $current == "" or $seen == $current) then "refuse"
+      elif $infra >= 2 then "refuse"
+      elif ($findings | length) > 0 then "review_inputs_changed"
+      else "infrastructure_retry"
+      end
+  ' 2>/dev/null)" || decision=""
+  case "$decision" in
+    none|refuse|review_inputs_changed|infrastructure_retry) printf '%s\n' "$decision" ;;
+    *) printf 'refuse\n' ;;
+  esac
+}
+
+# reviewer_loop_current_review_evidence_sha <pr_number> <head_sha>
+#
+# #1853: the canonical review-evidence fingerprint (PR body plus eligible
+# conversation comments, the inputs the local reviewer's context bundle
+# carries) for the live head. Prints an empty string when the evidence cannot
+# be collected, which the failed-head decision treats as unchanged inputs.
+reviewer_loop_current_review_evidence_sha() {
+  local pr="${1:-}" head="${2:-}" context="" repo="" sha=""
+  context="$(mktemp)" || { printf '\n'; return 0; }
+  repo="$(repo_slug 2>/dev/null)" || repo=""
+  if [ -n "$repo" ] && [ -n "$pr" ] && [ -n "$head" ] &&
+      workflow_collect_review_evidence "$repo" "$pr" "$head" "$context" 2>/dev/null; then
+    sha="$(jq -r '.snapshot_sha256 // ""' "$context" 2>/dev/null)" || sha=""
+  fi
+  rm -f "$context"
+  printf '%s\n' "$sha"
+}
+
+# reviewer_loop_record_local_failed_head <needs_fixes|infrastructure> [evidence_sha]
+#
+# #1853: records this run's failed-head key: the head, the failure kind, and
+# for needs_fixes the review evidence the failing review saw. Within one run a
+# needs_fixes record is never downgraded to infrastructure, and two needs_fixes
+# failures that saw different evidence keep no evidence, so the record refuses.
+reviewer_loop_record_local_failed_head() {
+  local kind="${1:-infrastructure}" evidence="${2:-}"
+  [ "$kind" = needs_fixes ] || { kind=infrastructure; evidence=""; }
+  if [ "${local_second_pass_failed_head_record:-}" = "${loop_head_sha:-}" ] &&
+      [ "${local_second_pass_failed_kind_record:-}" = needs_fixes ]; then
+    if [ "$kind" = needs_fixes ] &&
+        [ "$evidence" != "${local_second_pass_failed_evidence_record:-}" ]; then
+      local_second_pass_failed_evidence_record=""
+    fi
+    return 0
+  fi
+  local_second_pass_failed_head_record="${loop_head_sha:-}"
+  local_second_pass_failed_kind_record="$kind"
+  local_second_pass_failed_evidence_record="$evidence"
+}
+
+# A retry authorizes review, never a verdict. Unknown history stays blocked
+# unless a legacy platform record retains the exact raw needs_rerun result.
+reviewer_loop_local_retry_allowed() {
+  local payload="$1" head="$2"
+  [ "${retry_local_review_head:-}" = "$head" ] || return 1
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s' "$payload" | jq -e --arg head "$head" '
+    .schema == "reviewer_loop_history.v1" and
+    (.history_status // "available") == "available" and
+    ([.entries[] | select(
+       (.local_second_pass_failed_head // "") == $head or
+       ((.classification_head // .head_sha) == $head and
+        any(.platform_results[]?; .platform == "local-ai-reviewer" and
+            (.result == "needs_fixes" or .result == "needs_rerun" or
+             (.result == "unknown" and .raw_result == "needs_rerun")))))] as $failed
+      | ($failed | length) > 0 and
+        all($failed[]; .result == "needs_fixes" or .result == "needs_rerun" or
+          (.result == "escalate" and
+           (.reason == "local_pass_unavailable" or .reason == "failed_for_head" or
+            .reason == "max_cycles_exceeded" or .reason == "max_total_cycles_exceeded"))))
+  ' >/dev/null 2>&1
 }
 
 # reviewer_loop_local_pass_required <history_payload> <loop_head_sha> <configured_platforms>
@@ -9766,13 +12074,17 @@ reviewer_loop_local_pass_required() {
 
   case "$outcome" in
     not_configured) printf 'no_local_reviewer\n'; return 0 ;;
-    not_yet_run|unknown) printf 'no_evidence\n'; return 0 ;;
+    # #1789: a local reviewer with no verdict yet left no evidence; a fresh
+    # local pass runs (not prior_findings).
+    not_yet_run|unknown|no_verdict_yet) printf 'no_evidence\n'; return 0 ;;
     clean) ;;
     *) printf 'prior_findings\n'; return 0 ;;
   esac
 
   if [ -n "$head" ] && [ "$verdict_head" = "$head" ]; then
-    printf 'not_required\n'
+    if [ "$(reviewer_loop_platform_clean_for_head "$payload" local-ai-reviewer "$head")" = clean_current ]; then
+      printf 'not_required\n'
+    else printf 'evidence_changed\n'; fi
   else
     printf 'head_changed\n'
   fi
@@ -9817,7 +12129,7 @@ reviewer_loop_platform_clean_for_head() {
           | . as $entry
           | ((.platform_results // [])[]
              | select(.platform == $platform)
-             | {outcome: (.result // "unknown"),
+             | {outcome: (.result // "unknown"), evidence_snapshot_sha256: (.evidence_snapshot_sha256 // ""),
                 head_sha: (
                   ($entry.reviewed_heads // [])
                   | map(select(.platform == $platform))
@@ -9845,6 +12157,30 @@ reviewer_loop_platform_clean_for_head() {
     *) printf 'not_clean\n'; return 0 ;;
   esac
 
+  if [ -z "$verdict_head" ] || [ "$verdict_head" != "$head" ]; then
+    printf 'head_changed\n'; return 0
+  fi
+  if [ "$platform" = local-ai-reviewer ] || [ "$platform" = pr-agent ]; then
+    local fingerprint context repo
+    fingerprint="$(printf '%s' "$verdict" | jq -r '.evidence_snapshot_sha256 // ""')"
+    if [ -z "$fingerprint" ]; then printf 'no_evidence\n'; return 0; fi
+    context="$(mktemp)" || { printf 'no_evidence\n'; return 0; }
+    repo="$(repo_slug)" || repo=""
+    if ! workflow_collect_review_evidence "$repo" "${pr_number:-}" "$head" "$context" ||
+        [ "$(jq -r .snapshot_sha256 "$context")" != "$fingerprint" ]; then
+      rm -f "$context"; printf 'no_evidence\n'; return 0
+    fi
+    if [ "$platform" = pr-agent ] && jq -e '
+        [.comments[]?.body // "", .body // ""] |
+        any(.[]; test("Requires\\s+further\\s+human\\s+verification|PR Code Verified"; "i"))
+      ' "$context" >/dev/null 2>&1; then
+      # This only withholds replay. The normal handler authenticates the
+      # selected request and rechecks current trusted proof through the shared
+      # predicate; a cached fingerprint alone grants no verification authority.
+      rm -f "$context"; printf 'no_evidence\n'; return 0
+    fi
+    rm -f "$context"
+  fi
   if [ -n "$verdict_head" ] && [ "$verdict_head" = "$head" ]; then
     printf 'clean_current\n'
   else
@@ -9902,18 +12238,22 @@ reviewer_loop_platform_pre_dispatch() {
       # Re-emit gate telemetry on the loop's stdout contract.
       printf '%s\n' "$expensive_gate_output"
       last_platform="$platform_name"
-      if [ "${expensive_gate_last_result:-}" = "deferral_cap" ]; then
+      if [ "${expensive_gate_last_result:-}" = "deferral_cap" ] \
+          || [ "${expensive_gate_last_result:-}" = "config_error" ]; then
         aggregate_result="escalate"
         _eg_escalation="$(kv_value_default EXPENSIVE_GATE_ESCALATION "$expensive_gate_output" "")"
-        if [ "$_eg_escalation" = "expensive_gate_deferral_budget_unreadable" ]; then
-          aggregate_reason="expensive_gate_deferral_budget_unreadable"
-        else
-          aggregate_reason="expensive_gate_deferral_cap"
-        fi
+        case "$_eg_escalation" in
+          expensive_gate_deferral_budget_unreadable|expensive_gate_local_reviewer_not_configured)
+            aggregate_reason="$_eg_escalation"
+            ;;
+          *)
+            aggregate_reason="expensive_gate_deferral_cap"
+            ;;
+        esac
         _eg_escalation=""
         aggregate_output="$(printf 'RESULT=escalate\nREASON=%s\nCOMMENT_COUNT=0\nBLOCKING_COUNT=0\nSUGGESTION_COUNT=0\n' "$aggregate_reason")"
         aggregate_status=2
-        platform_result_tokens+=("${platform_name}:deferred (${expensive_gate_last_reason:-cap})")
+        platform_result_tokens+=("${platform_name}:${expensive_gate_last_result/deferral_cap/deferred} (${expensive_gate_last_reason:-cap})")
       else
         aggregate_result="needs_fixes"
         aggregate_reason="expensive_gate_deferred"
@@ -9922,6 +12262,7 @@ reviewer_loop_platform_pre_dispatch() {
         platform_result_tokens+=("${platform_name}:deferred (${expensive_gate_last_reason:-unknown})")
       fi
       reviewer_loop_pre_dispatch_action="break"
+      reviewer_loop_gate_break_result="$aggregate_result"
       return 0
     fi
     stage_skip_gate_state="passed"
@@ -9931,7 +12272,7 @@ reviewer_loop_platform_pre_dispatch() {
       # contract, summary, or history — the same rule the ready-phase preflight
       # applies. The gate still ran: its live thread and baseline-check
       # conditions were satisfied for this head before the replay was allowed.
-      echo "INFO: expensive-gate passed for ${platform_name}; replaying the recorded current-head clean instead of dispatching" >&2
+      workflow_diagnostic "INFO: expensive-gate passed for ${platform_name}; replaying the recorded current-head clean instead of dispatching" >&2
       expensive_gate_last_platform=""
       expensive_gate_last_result=""
       expensive_gate_last_reason=""
@@ -9954,11 +12295,11 @@ reviewer_loop_platform_pre_dispatch() {
   # dispatch would have contributed.
   if [ "$stage_skip_replay" -eq 1 ] \
       && reviewer_loop_stage_skip_allowed_now "$platform_name" "$stage_skip_gate_state"; then
-    echo "INFO: skipping ${platform_name}: reviewer loop ledger already records it clean on ${loop_head_sha}" >&2
+    workflow_diagnostic "INFO: skipping ${platform_name}: reviewer loop ledger already records it clean on ${loop_head_sha}" >&2
     stage_skipped_platforms+=("$platform_name")
     reviewer_loop_platform_loop_should_break=0
     reviewer_loop_process_platform_output "$platform_name" "$platform_index" \
-      "$(reviewer_loop_stage_skip_output "$loop_head_sha")" 0 1
+      "$(reviewer_loop_stage_skip_output "$loop_head_sha" "$platform_name")" 0 1
     if [ "$reviewer_loop_platform_loop_should_break" -eq 1 ]; then
       reviewer_loop_pre_dispatch_action="break"
     else
@@ -10024,6 +12365,8 @@ reviewer_loop_stage_skip_resolve() {
     stage_skip_disabled_reason="disabled_by_env"
   elif [ "${compare_mode:-0}" -eq 1 ]; then
     stage_skip_disabled_reason="compare_mode"
+  elif [ -n "${retry_local_review_head:-}" ]; then
+    stage_skip_disabled_reason="explicit_local_retry"
   elif [ "${platform_selection_explicit:-0}" -eq 1 ]; then
     stage_skip_disabled_reason="explicit_platform_selection"
   elif [ "$platform_count" -eq 0 ] || [ -z "$pr_number_arg" ] || [ -z "${loop_head_sha:-}" ]; then
@@ -10049,8 +12392,22 @@ reviewer_loop_stage_skip_resolve() {
 # LOCAL_AI_HEAD_CURRENT / Protocol 91 Check 0.6 (#1648), and a
 # platform_results record for the ledger. The reviewed head is <head_sha> by
 # definition of the skip - it is the head the recorded clean verdict names.
+reviewer_loop_platform_evidence_metadata() {
+  printf '%s' "$1" | jq -c --arg platform "$2" '
+    [.entries[]? | .platform_results[]? | select(.platform == $platform)] | last // {} |
+    {evidence_snapshot_sha256, evidence_manifest, evidence_verification, evidence_verifier} |
+    with_entries(select(.value != null))'
+}
+
 reviewer_loop_stage_skip_output() {
-  local head="${1:-}"
+  local head="${1:-}" metadata
+  if [ -n "${2:-}" ]; then
+    metadata="$(reviewer_loop_platform_evidence_metadata "$stage_skip_history_payload" "$2")"
+    print_kv EVIDENCE_SNAPSHOT_SHA256 "$(printf '%s' "$metadata" | jq -r '.evidence_snapshot_sha256 // ""')"
+    print_kv EVIDENCE_MANIFEST_JSON "$(printf '%s' "$metadata" | jq -c '.evidence_manifest // {}')"
+    print_kv EVIDENCE_VERIFICATION_JSON "$(printf '%s' "$metadata" | jq -c '.evidence_verification // {}')"
+    print_kv EVIDENCE_VERIFIER "$(printf '%s' "$metadata" | jq -r '.evidence_verifier // ""')"
+  fi
   printf 'RESULT=clean\nREASON=%s\nDISPLAY_RESULT=clean (already clean on head)\nSTAGE_SKIP=1\nSTAGE_SKIP_REASON=%s\nREVIEWED_HEAD=%s\nCOMMENT_COUNT=0\nBLOCKING_COUNT=0\nSUGGESTION_COUNT=0\n' \
     "$REVIEWER_LOOP_STAGE_SKIP_REASON" "$REVIEWER_LOOP_STAGE_SKIP_REASON" "$head"
 }
@@ -10064,6 +12421,9 @@ reviewer_loop_second_local_pass_gate_result() {
     clean) printf 'proceed\t\n' ;;
     needs_fixes) printf 'needs_fixes\t%s\n' "${pass_reason:-}" ;;
     escalate) printf 'escalate\t%s\n' "${pass_reason:-}" ;;
+    # #1789 (plan Rule 5): a second pass with no verdict yet is waiting, not
+    # local_pass_unavailable, and is not recorded as failed for the head.
+    waiting_on_reviewer) printf 'waiting_on_reviewer\treviewer-no-verdict-yet\n' ;;
     skipped|needs_rerun|*)
       printf 'escalate\tlocal_pass_unavailable\n' ;;
   esac
@@ -10123,9 +12483,29 @@ reviewer_loop_second_local_pass_before_ready_gate() {
   _sl_prior_payload="$(reviewer_loop_prior_history_payload_from_pr "$pr_number_arg")"
   _sl_next_iteration="$(printf '%s\n' "$_sl_prior_payload" | jq '(.entries // []) | length + 1' 2>/dev/null)" || _sl_next_iteration=1
   [[ "$_sl_next_iteration" =~ ^[0-9]+$ ]] || _sl_next_iteration=1
-  _sl_configured="$(reviewer_loop_repo_configured_platforms)"
+  _sl_configured="$(reviewer_loop_repo_configured_platforms)" || {
+    local_second_pass_reason="local_pass_unavailable"
+    aggregate_result="escalate"
+    aggregate_reason="local_pass_unavailable"
+    aggregate_output="$(printf 'RESULT=escalate\nREASON=local_pass_unavailable\nCOMMENT_COUNT=0\nBLOCKING_COUNT=0\nSUGGESTION_COUNT=0\n')"
+    aggregate_status=2
+    last_platform="local-ai-reviewer"
+    return 1
+  }
   _sl_composed="$(reviewer_loop_compose_current_round_payload "$_sl_prior_payload" "$_sl_next_iteration")"
   _sl_required="$(reviewer_loop_local_pass_required "$_sl_composed" "$loop_head_sha" "$_sl_configured")"
+  if [ "${retry_local_review_head:-}" = "$loop_head_sha" ] && [ "${local_review_retry_head_record:-}" = "$loop_head_sha" ]; then
+    if [ "$_sl_required" = "not_required" ]; then
+      # #2153: the draft dispatch already re-ran the local reviewer for this
+      # head and the round holds a clean current evaluation, so the explicit
+      # retry is spent. Consume the authorization (the audit head record
+      # stays) instead of paying an identical second pass. Every other state
+      # remains explicit_retry.
+      retry_local_review_head=""
+    else
+      _sl_required=explicit_retry
+    fi
+  fi
   local_second_pass_reason="$_sl_required"
 
   if [ "$_sl_required" = "not_required" ] || [ "$_sl_required" = "no_local_reviewer" ]; then
@@ -10138,6 +12518,24 @@ reviewer_loop_second_local_pass_before_ready_gate() {
     return 1
   fi
 
+  # #2116: a valid human override for this head stands in for the second
+  # local pass, including after a failed local review on the head (the case a
+  # human overrides). It is recorded like any local result; the live head is
+  # re-confirmed before the ready phase.
+  local _sl_override_output=""
+  if _sl_override_output="$(reviewer_loop_local_ai_human_override_output "$pr_number_arg" "$branch_name")"; then
+    local_second_pass=1
+    local_second_pass_reason="human_override"
+    _sl_platform_index=$((${#platforms[@]} + 1))
+    reviewer_loop_platform_loop_should_break=0
+    reviewer_loop_process_platform_output "local-ai-reviewer" "$_sl_platform_index" "$_sl_override_output" 0 0
+    local_second_pass_result="$reviewer_loop_last_platform_result"
+    if ! reviewer_loop_second_local_pass_confirm_live_head "$pr_number_arg"; then
+      return 1
+    fi
+    return 0
+  fi
+
   if [ "$(printf '%s' "$_sl_prior_payload" | jq -r '.history_status // "available"')" = "unavailable" ]; then
     local_second_pass_reason="local_pass_unavailable"
     aggregate_result="escalate"
@@ -10148,22 +12546,54 @@ reviewer_loop_second_local_pass_before_ready_gate() {
     return 1
   fi
 
-  if [ "$(reviewer_loop_local_second_pass_failed_for_head "$_sl_prior_payload" "$loop_head_sha")" -gt 0 ] 2>/dev/null; then
-    local_second_pass=0
-    local_second_pass_reason="failed_for_head"
-    aggregate_result="escalate"
-    aggregate_reason="failed_for_head"
-    aggregate_output="$(printf 'RESULT=escalate\nREASON=failed_for_head\nCOMMENT_COUNT=0\nBLOCKING_COUNT=0\nSUGGESTION_COUNT=0\n')"
-    aggregate_status=2
-    last_platform="local-ai-reviewer"
-    return 1
+  # #1853: the refusal is keyed on the head and the review inputs. A probe value
+  # that can never equal a fingerprint shows whether the evidence can change
+  # the decision; only then is the current evidence collected.
+  local _sl_failed_decision
+  _sl_failed_decision="$(reviewer_loop_local_failed_head_decision "$_sl_prior_payload" "$loop_head_sha" "#probe")"
+  if [ "$_sl_failed_decision" = review_inputs_changed ]; then
+    _sl_failed_decision="$(reviewer_loop_local_failed_head_decision "$_sl_prior_payload" "$loop_head_sha" \
+      "$(reviewer_loop_current_review_evidence_sha "$pr_number_arg" "$loop_head_sha")")"
+  fi
+  if [ "$_sl_failed_decision" != none ]; then
+    if [ "${retry_local_review_head:-}" = "$loop_head_sha" ] && [ "${local_review_retry_head_record:-}" = "$loop_head_sha" ] && [ "${local_review_retry_attempt_json:-null}" != null ]; then
+      # Consume before dispatch, including failed/unknown-head attempts.
+      local_review_retry_head_record="$retry_local_review_head"
+      retry_local_review_head=""
+      if ! reviewer_loop_second_local_pass_confirm_live_head "$pr_number_arg"; then
+        return 1
+      fi
+      workflow_diagnostic "INFO: explicitly retrying failed local review for ${loop_head_sha}; prior history retained" >&2
+    elif [ "$_sl_failed_decision" = review_inputs_changed ] || [ "$_sl_failed_decision" = infrastructure_retry ]; then
+      local_second_pass_reason="$_sl_failed_decision"
+      workflow_diagnostic "INFO: re-reviewing ${loop_head_sha} after a failed local review (${_sl_failed_decision}); prior history retained" >&2
+    else
+      local_second_pass=0
+      local_second_pass_reason="failed_for_head"
+      aggregate_result="escalate"
+      aggregate_reason="failed_for_head"
+      aggregate_output="$(printf 'RESULT=escalate\nREASON=failed_for_head\nCOMMENT_COUNT=0\nBLOCKING_COUNT=0\nSUGGESTION_COUNT=0\n')"
+      aggregate_status=2
+      last_platform="local-ai-reviewer"
+      return 1
+    fi
   fi
 
   local_second_pass=1
+  # Per-platform budget and poll interval (#1789, plan D7/D14): the second
+  # pass waits with local-ai-reviewer's own budget, never another platform's.
+  local _sl_max_wait _sl_poll_interval _sl_budget_source _sl_budget_adjustment
+  read -r _sl_max_wait _sl_budget_source _sl_budget_adjustment < <(reviewer_wait_budget_for_platform "local-ai-reviewer")
+  _sl_poll_interval="$(reviewer_poll_interval_resolve "local-ai-reviewer" "$_sl_max_wait")"
+  reviewer_loop_rewait_prepare_platform "local-ai-reviewer"
+  # Wait start/end around the second pass's own dispatch (D12); its record
+  # replaces the first pass's (reviewer_loop_replace_current_round_platform_record).
+  reviewer_loop_timing_begin "$_sl_max_wait" "$_sl_budget_source" "$_sl_budget_adjustment"
   set +e
-  _sl_output="$(run_platform_review "local-ai-reviewer" "$pr_number_arg" "$branch_name" "$poll_interval" "$max_wait")"
+  _sl_output="$(run_platform_review "local-ai-reviewer" "$pr_number_arg" "$branch_name" "$_sl_poll_interval" "$_sl_max_wait")"
   _sl_status=$?
   set -e
+  reviewer_loop_timing_end
   _sl_platform_index=$((${#platforms[@]} + 1))
   reviewer_loop_platform_loop_should_break=0
   _sl_emit=1
@@ -10202,19 +12632,27 @@ reviewer_loop_second_local_pass_before_ready_gate() {
   if [ "$_sl_gate_result" = "escalate" ]; then
     local_second_pass_reason="local_pass_unavailable"
   fi
+  if [ "$_sl_gate_result" = "waiting_on_reviewer" ]; then
+    # #1789: no failed-for-head record, so the next run on this head runs a
+    # fresh local pass instead of being refused as failed_for_head.
+    aggregate_output="$_sl_pass_output"
+    aggregate_status="$_sl_pass_status"
+    last_platform="local-ai-reviewer"
+    return 1
+  fi
   if [ "$_sl_gate_result" = "needs_fixes" ]; then
     if ! reviewer_loop_confirm_local_blocker "$pr_number_arg" "$_sl_pass_output"; then
       reviewer_loop_sync_compare_first_blocking_after_local_confirmation "$_sl_pass_output"
       reviewer_loop_emit_platform_output_contract "local-ai-reviewer" "$_sl_platform_index" "$aggregate_output"
       if [ "$aggregate_reason" != "head_moved_during_run" ]; then
-        local_second_pass_failed_head_record="$loop_head_sha"
+        reviewer_loop_record_local_failed_head needs_fixes "$(kv_value_default EVIDENCE_SNAPSHOT_SHA256 "$_sl_output" "")"
       fi
       if [ "$compare_mode" -eq 1 ]; then
         return 0
       fi
       return 1
     fi
-    local_second_pass_failed_head_record="$loop_head_sha"
+    reviewer_loop_record_local_failed_head needs_fixes "$(kv_value_default EVIDENCE_SNAPSHOT_SHA256 "$_sl_output" "")"
     aggregate_output="$_sl_pass_output"
     aggregate_status="$_sl_pass_status"
     reviewer_loop_sync_compare_first_blocking_after_local_confirmation "$_sl_pass_output"
@@ -10223,7 +12661,7 @@ reviewer_loop_second_local_pass_before_ready_gate() {
       return 0
     fi
   else
-    local_second_pass_failed_head_record="$loop_head_sha"
+    reviewer_loop_record_local_failed_head infrastructure
     aggregate_output="$(reviewer_loop_rewrite_local_terminal_output "$_sl_pass_output" "escalate" "${_sl_gate_reason:-local_pass_unavailable}")"
     aggregate_status=2
   fi
@@ -10374,8 +12812,13 @@ reviewer_loop_confirm_local_blocker() {
   local_blocker_confirmation_reason="dispatched"
   local_blocker_confirmation_result=""
 
+  # Confirmation uses local-ai-reviewer's budget and poll interval (#1789),
+  # independently of whichever reviewer most recently ran in the main loop.
+  local _lc_max_wait _lc_poll_interval _lc_budget_source _lc_budget_adjustment
+  read -r _lc_max_wait _lc_budget_source _lc_budget_adjustment < <(reviewer_wait_budget_for_platform "local-ai-reviewer")
+  _lc_poll_interval="$(reviewer_poll_interval_resolve "local-ai-reviewer" "$_lc_max_wait")"
   set +e
-  _lc_output="$(run_platform_review "local-ai-reviewer" "$pr_number_arg" "$branch_name" "$poll_interval" "$max_wait")"
+  _lc_output="$(run_platform_review "local-ai-reviewer" "$pr_number_arg" "$branch_name" "$_lc_poll_interval" "$_lc_max_wait")"
   _lc_status=$?
   set -e
 
@@ -10565,7 +13008,38 @@ reviewer_loop_process_platform_output() {
   fi
   platform_reviewed_heads+=("${platform_name}:${_reviewed_head}")
   unset _reviewed_head
-  platform_result_records+=("$(reviewer_loop_platform_result_record_json "$platform_name" "$platform_result" "$platform_reason")")
+  # #1789 (plan D12): budget, request, and latency for this outcome (or the
+  # #1692 reused marker), printed and carried into the ledger record.
+  reviewer_loop_record_platform_timing "$platform_name" "$platform_index" "$platform_output" "$platform_result" "$platform_reason"
+  local proof_extra proof_timing human_override_json='{}'
+  proof_timing="$reviewer_loop_last_timing_json"
+  [ -n "$proof_timing" ] || proof_timing='{}'
+  # #2116: the human override (who, head, reason, comment) travels with the
+  # platform record into the ledger and the summary comment.
+  if [ "$platform_name" = local-ai-reviewer ] && [ "$platform_result" = skipped ] &&
+      [ "$platform_reason" = human_override ]; then
+    human_override_json="$(kv_value_default HUMAN_OVERRIDE_JSON "$platform_output" "{}" | jq -c 'if type == "object" then . else {} end' 2>/dev/null)" || human_override_json='{}'
+    [ -n "$human_override_json" ] || human_override_json='{}'
+    if [ "$human_override_json" != '{}' ]; then
+      human_override_records+=("$human_override_json")
+    fi
+  fi
+  proof_extra="$(jq -cn --argjson timing "$proof_timing" \
+    --arg verifier "$(kv_value_default EVIDENCE_VERIFIER "$platform_output" "")" \
+    --arg hash "$(kv_value_default EVIDENCE_SNAPSHOT_SHA256 "$platform_output" "")" \
+    --argjson manifest "$(kv_value_default EVIDENCE_MANIFEST_JSON "$platform_output" "{}")" \
+    --argjson proof "$(kv_value_default EVIDENCE_VERIFICATION_JSON "$platform_output" "{}")" \
+    --argjson override "$human_override_json" \
+    '$timing + (if $verifier != "" then {evidence_verifier:$verifier} else {} end) + (if $hash != "" then {evidence_snapshot_sha256:$hash} else {} end) +
+     (if $manifest != {} then {evidence_manifest:$manifest} else {} end) +
+     (if $proof != {} then {evidence_verification:$proof} else {} end) +
+     (if $override != {} then {human_override:$override} else {} end)')" || proof_extra="$reviewer_loop_last_timing_json"
+  platform_result_records+=("$(reviewer_loop_platform_result_record_json "$platform_name" "$platform_result" "$platform_reason" "$(kv_value_default NO_VERDICT_YET "$platform_output" 0)" "$proof_extra")")
+  if [ "$platform_name" = pr-agent ] &&
+      [ "$(kv_value_default EVIDENCE_REVIEW_FAILED_HEAD "$platform_output" "")" = "${loop_head_sha:-}" ] &&
+      { [ "$platform_result" = needs_fixes ] || [ "$platform_result" = needs_rerun ]; }; then
+    reviewer_loop_record_local_failed_head needs_fixes "$(kv_value_default EVIDENCE_SNAPSHOT_SHA256 "$platform_output" "")"
+  fi
   platform_blocking_outputs+=("${platform_name}"$'\036'"${platform_output}")
 
   _policy_status_available="$(kv_value_default POLICY_STATUS_AVAILABLE "$platform_output" 0)"
@@ -10712,6 +13186,7 @@ reviewer_loop_local_evidence_state() {
     unavailable) printf 'unavailable\n' ;;
     not_yet_run) printf 'not_yet_run\n' ;;
     not_configured) printf 'not_configured\n' ;;
+    no_verdict_yet) printf 'no_verdict_yet\n' ;;
     *) printf 'unknown\n' ;;
   esac
 }
@@ -10737,6 +13212,7 @@ reviewer_loop_local_evidence_state_label() {
     unavailable) printf 'Unavailable\n' ;;
     not_yet_run) printf 'Not yet run\n' ;;
     not_configured) printf 'Not configured\n' ;;
+    no_verdict_yet) printf 'No verdict yet\n' ;;
     *) printf 'Unknown\n' ;;
   esac
 }
@@ -10867,7 +13343,7 @@ reviewer_loop_print_blocking_from_unresolved_bot_threads() {
   local pr_number="$1"
   local repo="$2"
   local graphql_bot_login="$3"
-  local json st idx=0 path line body title row
+  local json st idx=0 path line body title row diagnostic_body
 
   set +e
   json="$(_reviewer_loop_blocking_unresolved_bot_threads_json \
@@ -10884,13 +13360,14 @@ reviewer_loop_print_blocking_from_unresolved_bot_threads() {
     path="$(printf '%s' "$row" | jq -r '.path // ""')"
     line="$(printf '%s' "$row" | jq -r '.line // 0')"
     body="$(printf '%s' "$row" | jq -r '.body // ""')"
-    title="$(printf '%s\n' "$body" | sed -n 's/^### //p;q')"
+    diagnostic_body="$(printf '%s' "$body" | workflow_redact_text)" || diagnostic_body="[diagnostic sanitization failed]"
+    title="$(printf '%s\n' "$diagnostic_body" | sed -n 's/^### //p;q')"
     if [ -z "$title" ]; then
-      title="$(printf '%.120s' "$(printf '%s\n' "$body" | tr '\n' ' ')")"
+      title="$(printf '%.120s' "$(printf '%s\n' "$diagnostic_body" | tr '\n' ' ')")"
     fi
     print_kv "BLOCKING_${idx}_PATH" "${path:-unknown}"
     print_kv "BLOCKING_${idx}_LINE" "$line"
-    print_kv_escaped "BLOCKING_${idx}_BODY" "$title"
+    workflow_diagnostic_kv_escaped "BLOCKING_${idx}_BODY" "$title"
   done < <(printf '%s\n' "$json" | jq -c '.[]?')
   return 0
 }
@@ -10922,7 +13399,7 @@ reviewer_loop_append_late_thread_missed_findings() {
   local pr_number="$1"
   local repo="$2"
   local platform_name bot_login graphql_bot_login count json head output_blob
-  local idx=0 row path line body title
+  local idx=0 row path line body title diagnostic_body
 
   for platform_name in "${platforms[@]:-}"; do
     bot_login="$(bot_login_for_platform "$platform_name")"
@@ -10961,9 +13438,10 @@ reviewer_loop_append_late_thread_missed_findings() {
       path="$(printf '%s' "$row" | jq -r '.path // ""')"
       line="$(printf '%s' "$row" | jq -r '.line // 0')"
       body="$(printf '%s' "$row" | jq -r '.body // ""')"
-      title="$(printf '%s\n' "$body" | sed -n 's/^### //p;q')"
+      diagnostic_body="$(printf '%s' "$body" | workflow_redact_text)" || diagnostic_body="[diagnostic sanitization failed]"
+      title="$(printf '%s\n' "$diagnostic_body" | sed -n 's/^### //p;q')"
       if [ -z "$title" ]; then
-        title="$(printf '%.120s' "$(printf '%s\n' "$body" | tr '\n' ' ')")"
+        title="$(printf '%.120s' "$(printf '%s\n' "$diagnostic_body" | tr '\n' ' ')")"
       fi
       output_blob="${output_blob}BLOCKING_${idx}_PATH=${path:-unknown}"$'\n'
       output_blob="${output_blob}BLOCKING_${idx}_LINE=${line}"$'\n'
@@ -11140,6 +13618,7 @@ reviewer_loop_missed_findings_from_history_payload() {
 # Render one summary line (<=200 chars) for a missed-finding record JSON object.
 reviewer_loop_missed_finding_summary_line() {
   local record_json="${1:-}"
+  record_json="$(printf '%s' "$record_json" | workflow_redact_json)" || return 2
   local reviewer short_sha blocking path_total state classification label
   local prefix suffix remainder_max budget named=0 path next_len rem rem_text line
   local -a paths=()
@@ -11798,7 +14277,9 @@ reviewer_loop_emit_local_ai_head_evidence_keys() {
   local local_ai_head_current=""
   local entry platform_name reviewed_head classification state
 
-  if [ "$(expensive_gate_local_ai_configured)" = "1" ]; then
+  local configured
+  configured="$(expensive_gate_local_ai_configured)" || return 2
+  if [ "$configured" = "1" ]; then
     local_ai_configured=1
   fi
 
@@ -11846,7 +14327,7 @@ reviewer_loop_history_current_head_sha() {
     # placeholder so this entry is always countable as its own distinct
     # event instead of silently vanishing from both counters.
     head_sha="unknown-$(date +%s 2>/dev/null || printf '0')-$$-${RANDOM:-0}"
-    echo "WARN: could not resolve current HEAD SHA for PR #${pr_number} while building a reviewer-loop history entry; using synthetic placeholder '$head_sha' so this cycle remains countable" >&2
+    workflow_diagnostic "WARN: could not resolve current HEAD SHA for PR #${pr_number} while building a reviewer-loop history entry; using synthetic placeholder '$head_sha' so this cycle remains countable" >&2
   fi
   printf '%s\n' "$head_sha"
 }
@@ -11983,6 +14464,10 @@ reviewer_loop_history_build_entry() {
     --arg localInfraElapsed "${reviewer_loop_local_infrastructure_elapsed_seconds:-}" \
     --arg localInfraGateReason "${expensive_gate_last_reason:-}" \
     --argjson localBlockingFindings "$local_blocking_findings_json" \
+    --arg localSecondPassFailedKind "${local_second_pass_failed_kind_record:-}" \
+    --arg localSecondPassFailedEvidence "${local_second_pass_failed_evidence_record:-}" \
+    --arg localReviewRetryHead "${local_review_retry_head_record:-}" \
+    --argjson localRetryAttempt "${local_review_retry_attempt_json:-null}" \
     '{
       iteration: $iteration,
       recorded_at: $recordedAt,
@@ -12013,6 +14498,7 @@ reviewer_loop_history_build_entry() {
       small_findings_required_rounds: $smallFindingsRequiredRounds,
       small_findings_paths: ($smallFindingsPaths | split("\n") | map(select(length > 0)))
     }
+    | if $localRetryAttempt != null then . + {local_review_retry_attempt: $localRetryAttempt} else . end
     | if ($egResult | length) > 0 then
         . + {expensive_gate: {platform: $egPlatform, result: $egResult, reason: $egReason, head: $egHead}}
       else
@@ -12092,10 +14578,15 @@ reviewer_loop_history_build_entry() {
       end
     | . + {
         local_second_pass: ($localSecondPass == 1),
-        local_second_pass_reason: $localSecondPassReason
+        local_second_pass_reason: $localSecondPassReason,
+        local_review_retry_head: $localReviewRetryHead
       }
     | if ($localSecondPassFailedHead | length) > 0 then
         . + {local_second_pass_failed_head: $localSecondPassFailedHead}
+        + (if ($localSecondPassFailedKind | length) > 0
+            then {local_second_pass_failed_kind: $localSecondPassFailedKind} else {} end)
+        + (if ($localSecondPassFailedEvidence | length) > 0
+            then {local_second_pass_failed_evidence: $localSecondPassFailedEvidence} else {} end)
       else
         .
       end
@@ -12160,7 +14651,7 @@ reviewer_loop_history_payload_from_existing() {
       unavailable_reason="$(printf '%s\n' "$payload" | jq -r '.history_unavailable_reason // "prior_unavailable"')"
       append_safe=0
     fi
-  elif printf '%s\n' "$existing_body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; then
+  elif grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$existing_body"; then
     history_status="unavailable"
     unavailable_reason="missing_history_json"
     append_safe=0
@@ -12209,7 +14700,7 @@ reviewer_loop_history_payload_from_existing() {
   # Expose append decision to the summary renderer (#1651).
   reviewer_loop_history_last_append_safe="$append_safe"
   reviewer_loop_history_last_unavailable_reason="$unavailable_reason"
-  if printf '%s\n' "$existing_body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; then
+  if grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$existing_body"; then
     reviewer_loop_history_had_prior_block=1
   else
     reviewer_loop_history_had_prior_block=0
@@ -12292,24 +14783,9 @@ reviewer_loop_history_select_summary_record() {
   '
 }
 
-# reviewer_loop_history_select_latest_summary_record
-#
-# Like reviewer_loop_history_select_summary_record, but WITHOUT the
-# render-continuity fallback to an older "available" history body when the
-# newest summary comment's own history is unavailable. Selects strictly the
-# newest "Automated Reviewer Loop Summary" comment by created_at and returns
-# ITS OWN body verbatim, regardless of whether its embedded history block
-# says available or unavailable.
-#
-# Use this selector for CYCLE-COUNTING purposes (reviewer_loop_resolve_
-# cycle_counts) — reviewer_loop_history_select_summary_record's older-
-# history fallback exists to keep the VISIBLE summary comment's rendered
-# history table from regressing when a transient write failure marks the
-# newest entry unavailable, but that same fallback would silently return a
-# STALE (and possibly under-counted) cycle count to the cap-enforcement
-# logic while masking the fact that the newest ledger state is actually
-# unreadable — defeating the fail-closed guarantee in reviewer_loop_
-# cycle_count_unavailable_should_escalate (found in review of PR #1507).
+# The shared latest-summary selector reconciles immutable history snapshots.
+# It never substitutes an older available history for an unavailable block.
+# Rendering-only fallback above is not used for persistence or cycle counts.
 reviewer_loop_history_extract_preserved_section() {
   local existing_body="$1"
   local prior=""
@@ -12331,7 +14807,7 @@ reviewer_loop_history_extract_preserved_section() {
     return 0
   fi
 
-  if ! printf '%s\n' "$existing_body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; then
+  if ! grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$existing_body"; then
     return 1
   fi
 
@@ -12347,7 +14823,8 @@ reviewer_loop_history_extract_preserved_section() {
 }
 
 reviewer_loop_history_append_to_summary() {
-  local comment_body="$1"
+  local comment_body
+  comment_body="$(printf '%s' "$1" | workflow_redact_text)" || return 2
   local existing_body="${2:-}"
   shift 2
   local payload
@@ -12365,7 +14842,7 @@ reviewer_loop_history_append_to_summary() {
   if ! reviewer_loop_history_payload_from_existing "$existing_body" "$@" >"$_payload_tmp" 2>/dev/null; then
     reviewer_loop_history_last_append_safe=0
     reviewer_loop_history_last_unavailable_reason="history_render_failed"
-    if printf '%s\n' "$existing_body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; then
+    if grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$existing_body"; then
       reviewer_loop_history_had_prior_block=1
     fi
     jq -n \
@@ -12382,14 +14859,14 @@ reviewer_loop_history_append_to_summary() {
         entries: []
       }' >"$_payload_tmp"
   fi
-  payload="$(cat "$_payload_tmp")"
+  payload="$(workflow_redact_file "$_payload_tmp" --json)" || { workflow_remove_diagnostic_file "$_payload_tmp"; return 2; }
   rm -f "$_payload_tmp"
 
   # #1651 AC-7a: when history cannot be appended and a prior block exists,
   # leave that block byte-for-byte unchanged — do not re-render a stub over it.
   if [ "${reviewer_loop_history_last_append_safe:-1}" -eq 0 ] \
       && [ "${reviewer_loop_history_had_prior_block:-0}" -eq 1 ]; then
-    prior_section="$(reviewer_loop_history_extract_preserved_section "$existing_body")"
+    prior_section="$(reviewer_loop_history_extract_preserved_section "$existing_body" | workflow_redact_text)" || return 2
     if [ -n "$prior_section" ]; then
       printf '%s\n\n%s\n' "$comment_body" "$prior_section"
       return 0
@@ -12437,7 +14914,12 @@ reviewer_loop_history_append_to_summary() {
 # structural backstop that does not depend on every caller correctly
 # threading a stable run identifier through every invocation.
 #
-# What is counted (both caps): fixer-dispatch-triggering cycles. Only prior
+# What is counted (both caps): historical fixer cycles plus distinct UUID
+# reservations in local_review_retry_attempt. Reservation/completion records
+# with one UUID count once, including interrupted attempts. Present malformed
+# or conflicting retry metadata makes both counts unavailable. The historical
+# partition (entries WITHOUT local_review_retry_attempt) keeps the exact
+# qualifying filters and deduplication below. Only historical
 # ledger entries whose `result` is `needs_fixes` or `needs_rerun` are
 # candidates — each such result is exactly the trigger condition for a
 # fixer dispatch (or, for needs_rerun, PR-Agent's equivalent auto-push
@@ -12546,6 +15028,10 @@ reviewer_loop_resolve_run_id() {
 #            auto-fix, then a different NEW issue found on that state) —
 #            see the block comment above for why deduping by head_sha
 #            alone would be too aggressive.
+#            An automatic same-head re-review (#1853:
+#            local_second_pass_reason review_inputs_changed or
+#            infrastructure_retry) adds its ledger iteration to the key, so
+#            every such re-review spends a cycle on both axes.
 #   run_count — the same DISTINCT-(head_sha,result)-PAIR count, but
 #            restricted to entries whose `run_id` field exactly equals
 #            <run_id> — i.e. the per-run-cap count (Protocol 91's `cycle`
@@ -12580,7 +15066,7 @@ reviewer_loop_history_entries_count() {
 
   json="$(printf '%s\n' "$body" | reviewer_loop_history_extract_latest_json)"
   if [ -z "$json" ]; then
-    if printf '%s\n' "$body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; then
+    if grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$body"; then
       # Marker present but no parseable ```json block — history is present
       # but unreadable; do not silently treat it as zero cycles.
       printf '%s %s %s\n' -1 -1 unavailable
@@ -12600,22 +15086,44 @@ reviewer_loop_history_entries_count() {
   fi
 
   counts="$(printf '%s\n' "$json" | jq -r --arg runId "$run_id" '
-        [
-          .entries[]?
+        # Additive retry records never enter the historical deduplication.
+        [.entries[] | select(has("local_review_retry_attempt"))] as $new
+        | if all($new[];
+            . as $entry | .local_review_retry_attempt as $attempt
+            | ($attempt | type) == "object"
+              and ($attempt.id | type) == "string"
+              and ($attempt.id | test("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"))
+              and ($attempt.head_sha | type) == "string"
+              and ($attempt.head_sha | test("^[0-9a-f]{40}$"))
+              and ($attempt.run_id | type) == "string"
+              and ($attempt.run_id | length) > 0
+              and $attempt.run_id == $entry.run_id
+              and $attempt.head_sha == ($entry.classification_head // $entry.head_sha))
+            and ([$new[].local_review_retry_attempt] | group_by(.id)
+                 | all(.[]; ([.[] | {head_sha, run_id}] | unique | length) == 1))
+          then . else error("invalid retry attempt") end
+        | [.entries[]
+          | select(has("local_review_retry_attempt") | not)
           | select((.result // "") == "needs_fixes" or (.result // "") == "needs_rerun")
-          # A head that moved during an otherwise clean run dispatches no
-          # fixer; it is a re-run, not a cycle (issue #1574).
           | select((.reason // "") != "head_moved_during_run")
         ] as $qualifying
+        # #1853: an automatic same-head re-review (review inputs changed, or
+        # the one infrastructure retry) is its own dispatch, so its key adds
+        # the ledger iteration instead of collapsing into (head_sha, result).
+        | def cycle_key:
+            (.head_sha // "") + "|" + (.result // "")
+            + (if ((.local_second_pass_reason // "") == "review_inputs_changed"
+                   or (.local_second_pass_reason // "") == "infrastructure_retry")
+               then "|rereview:" + ((.iteration // .recorded_at // "") | tostring)
+               else "" end);
+          ($qualifying
+            | [.[] | select((.head_sha // "") | length > 0) | cycle_key]
+            | unique | length) as $legacyLifetime
         | ($qualifying
-            | [.[] | select((.head_sha // "") | length > 0) | ((.head_sha // "") + "|" + (.result // ""))]
-            | unique
-            | length) as $lifetime
-        | ($qualifying
-            | [.[] | select(($runId | length) > 0 and (.run_id // "") == $runId and ((.head_sha // "") | length > 0)) | ((.head_sha // "") + "|" + (.result // ""))]
-            | unique
-            | length) as $run
-        | "\($lifetime) \($run)"
+            | [.[] | select(($runId | length) > 0 and (.run_id // "") == $runId and ((.head_sha // "") | length > 0)) | cycle_key]
+            | unique | length) as $legacyRun
+        | ($new | map(.local_review_retry_attempt) | unique_by(.id)) as $attempts
+        | "\($legacyLifetime + ($attempts | length)) \($legacyRun + ([$attempts[] | select(.run_id == $runId)] | length))"
       ' 2>/dev/null)" || counts=""
   read -r lifetime_count run_count <<<"$counts"
 
@@ -12625,6 +15133,632 @@ reviewer_loop_history_entries_count() {
   fi
 
   printf '%s %s %s\n' "$lifetime_count" "$run_count" available
+}
+
+# --- Automatic re-wait state and recorded requests (#1789, plan D11) ---
+#
+# REVIEWER_LOOP_INVOCATION_HEAD_JQ defines `invocation_head_matches($head)`
+# over one ledger entry. An entry's invocation head is its classification_head
+# (the loop head that invocation read before dispatching any platform), never
+# its persistence-time head_sha (V39). The match is case-insensitive and an
+# entry whose classification_head is missing or not a full SHA never matches
+# (the reviewer_loop_head_is_unknown_or_invalid rule, in jq).
+REVIEWER_LOOP_INVOCATION_HEAD_JQ='
+def invocation_head_matches($head):
+  ((.classification_head // "") | if type == "string" then . else "" end) as $ch
+  | ($ch | test("^[0-9a-fA-F]{40}$"))
+    and (($ch | ascii_downcase) == ($head | ascii_downcase));
+'
+
+# reviewer_loop_rewait_payload_usable <history_payload>
+# True when the payload is a readable reviewer_loop_history.v1 ledger.
+reviewer_loop_rewait_payload_usable() {
+  local payload="${1:-}"
+  [ -n "$payload" ] || return 1
+  printf '%s' "$payload" | jq -e --arg schema "$REVIEWER_LOOP_HISTORY_SCHEMA" '
+      .schema == $schema
+      and ((.entries | type) == "array")
+      and ((.history_status // "available") == "available")
+    ' >/dev/null 2>&1
+}
+
+# reviewer_loop_no_verdict_rewait_state <history_payload> <head_sha>
+#
+# Prints fresh, rewait, or untracked (plan D11):
+#   untracked — PR_REVIEW_LOOP_RUN_ID is unset (the run id is a per-invocation
+#               auto-… id), the loop head is unknown or not a full SHA, or the
+#               ledger is unavailable or unreadable;
+#   rewait    — the ledger holds an entry with this run_id, an invocation head
+#               equal to the loop head, result waiting_on_reviewer, and a reason
+#               in REVIEWER_LOOP_NO_VERDICT_REASONS;
+#   fresh     — otherwise.
+reviewer_loop_no_verdict_rewait_state() {
+  local payload="${1:-}"
+  local head="${2:-}"
+  local run_id="${PR_REVIEW_LOOP_RUN_ID:-}"
+  local reasons_json count
+
+  if [ -z "$run_id" ] || reviewer_loop_head_is_unknown_or_invalid "$head" \
+      || ! reviewer_loop_rewait_payload_usable "$payload"; then
+    printf 'untracked\n'
+    return 0
+  fi
+  reasons_json="$(printf '%s\n' ${REVIEWER_LOOP_NO_VERDICT_REASONS[@]+"${REVIEWER_LOOP_NO_VERDICT_REASONS[@]}"} | jq -R . | jq -sc .)" || reasons_json='[]'
+  if ! count="$(printf '%s' "$payload" | jq -r --arg rid "$run_id" --arg head "$head" \
+      --argjson reasons "$reasons_json" "$REVIEWER_LOOP_INVOCATION_HEAD_JQ"'
+        [ (.entries // [])[]
+          | select(type == "object")
+          | select((.run_id // "") == $rid)
+          | select(invocation_head_matches($head))
+          | select((.result // "") == "waiting_on_reviewer")
+          | select((.reason // "") as $r | any($reasons[]; . == $r))
+        ] | length' 2>/dev/null)" || ! [[ "$count" =~ ^[0-9]+$ ]]; then
+    printf 'untracked\n'
+    return 0
+  fi
+  if [ "$count" -gt 0 ]; then
+    printf 'rewait\n'
+  else
+    printf 'fresh\n'
+  fi
+}
+
+# reviewer_loop_rewait_recorded_request <history_payload> <head_sha> <platform>
+#
+# The outstanding request this loop recorded for <platform> (plan D11): the
+# platform's platform_results[] record, with requested_at_source "request", in
+# the newest ledger entry that makes the state rewait (same run_id, invocation
+# head equal to <head_sha>, waiting_on_reviewer with a No verdict yet reason).
+# Prints two key lines, RECORDED_REQUEST_REF=<ref> and
+# RECORDED_REQUESTED_AT=<time> (either value may be empty), or nothing. Key
+# lines, not a space-separated pair, so an empty ref cannot shift the time.
+reviewer_loop_rewait_recorded_request() {
+  local payload="${1:-}"
+  local head="${2:-}"
+  local platform="${3:-}"
+  local run_id="${PR_REVIEW_LOOP_RUN_ID:-}"
+  local reasons_json out=""
+
+  [ -n "$run_id" ] && [ -n "$platform" ] || return 0
+  reviewer_loop_head_is_unknown_or_invalid "$head" && return 0
+  reviewer_loop_rewait_payload_usable "$payload" || return 0
+  reasons_json="$(printf '%s\n' ${REVIEWER_LOOP_NO_VERDICT_REASONS[@]+"${REVIEWER_LOOP_NO_VERDICT_REASONS[@]}"} | jq -R . | jq -sc .)" || return 0
+  out="$(printf '%s' "$payload" | jq -r --arg rid "$run_id" --arg head "$head" \
+      --arg platform "$platform" --argjson reasons "$reasons_json" "$REVIEWER_LOOP_INVOCATION_HEAD_JQ"'
+        def oneline: (. // "") | tostring | gsub("[\r\n]"; "");
+        [ (.entries // [])[]
+          | select(type == "object")
+          | select((.run_id // "") == $rid)
+          | select(invocation_head_matches($head))
+          | select((.result // "") == "waiting_on_reviewer")
+          | select((.reason // "") as $r | any($reasons[]; . == $r))
+        ]
+        | last
+        | if . == null then empty else
+            [ (.platform_results // [])[]
+              | select(type == "object" and .platform == $platform
+                       and (.requested_at_source // "") == "request") ]
+            | last
+            | if . == null then empty else
+                "RECORDED_REQUEST_REF=\(.request_ref | oneline)\nRECORDED_REQUESTED_AT=\(.requested_at | oneline)"
+              end
+          end' 2>/dev/null)" || out=""
+  [ -n "$out" ] && printf '%s\n' "$out"
+  return 0
+}
+
+# reviewer_loop_head_recorded_request_refs <history_payload> <head_sha> <platform>
+#
+# Fresh-mode reuse (#1789, plan D15): the requests recorded for <head_sha>.
+# Prints, one per line, every non-empty request_ref held by a <platform>
+# platform_results[] record with requested_at_source "request", in any ledger
+# entry whose invocation head (classification_head, D11) is <head_sha> —
+# whatever the entry's run_id or result. Such a request was posted by an
+# invocation that had already read <head_sha> as its loop head, so its answer
+# belongs to that revision. Prints nothing when the ledger is unavailable or
+# unreadable, or the head is unknown. Re-wait adoption keeps
+# reviewer_loop_rewait_recorded_request (D11).
+reviewer_loop_head_recorded_request_refs() {
+  local payload="${1:-}"
+  local head="${2:-}"
+  local platform="${3:-}"
+  local out=""
+
+  [ -n "$platform" ] || return 0
+  reviewer_loop_head_is_unknown_or_invalid "$head" && return 0
+  reviewer_loop_rewait_payload_usable "$payload" || return 0
+  out="$(printf '%s' "$payload" | jq -r --arg head "$head" --arg platform "$platform" \
+      "$REVIEWER_LOOP_INVOCATION_HEAD_JQ"'
+        [ (.entries // [])[]
+          | select(type == "object")
+          | select(invocation_head_matches($head))
+          | (.platform_results // [])[]
+          | select(type == "object" and .platform == $platform
+                   and (.requested_at_source // "") == "request")
+          | (.request_ref // "")
+          | if type == "string" or type == "number" then tostring else "" end
+          | gsub("[\r\n]"; "")
+          | select(. != "")
+        ] | unique | .[]' 2>/dev/null)" || out=""
+  [ -n "$out" ] && printf '%s\n' "$out"
+  return 0
+}
+
+# reviewer_loop_head_refs_prepare_platform <platform> <pr_number>
+#
+# Called immediately before each dispatch (plan D15). For greptile and
+# pr-agent, loads reviewer_loop_head_request_refs — the request refs recorded
+# for the loop head — for the handler's fresh-mode trigger reuse; clears it
+# for every other platform. The ledger is read at most once per invocation,
+# reusing a payload the stage-skip or re-wait resolution already loaded.
+reviewer_loop_head_refs_payload=""
+reviewer_loop_head_refs_payload_loaded=0
+reviewer_loop_head_request_refs=""
+reviewer_loop_head_refs_prepare_platform() {
+  local platform="${1:-}"
+  local pr_number_arg="${2:-}"
+
+  reviewer_loop_head_request_refs=""
+  case "$platform" in
+    greptile|pr-agent) ;;
+    *) return 0 ;;
+  esac
+  reviewer_loop_head_is_unknown_or_invalid "${loop_head_sha:-}" && return 0
+  if [ "${reviewer_loop_head_refs_payload_loaded:-0}" -ne 1 ]; then
+    if [ -n "${reviewer_loop_rewait_history_payload:-}" ]; then
+      reviewer_loop_head_refs_payload="$reviewer_loop_rewait_history_payload"
+    elif [ "${stage_skip_enabled:-0}" -eq 1 ] && [ -n "${stage_skip_history_payload:-}" ]; then
+      reviewer_loop_head_refs_payload="$stage_skip_history_payload"
+    elif [ -n "$pr_number_arg" ]; then
+      reviewer_loop_head_refs_payload="$(reviewer_loop_prior_history_payload_from_pr "$pr_number_arg")"
+    else
+      reviewer_loop_head_refs_payload=""
+    fi
+    reviewer_loop_head_refs_payload_loaded=1
+  fi
+  reviewer_loop_head_request_refs="$(reviewer_loop_head_recorded_request_refs "$reviewer_loop_head_refs_payload" "$loop_head_sha" "$platform")"
+  return 0
+}
+
+# reviewer_loop_head_request_ref_listed <ref>
+# True when <ref> is one of the request refs recorded for the loop head
+# (reviewer_loop_head_request_refs, plan D15).
+reviewer_loop_head_request_ref_listed() {
+  local ref="${1:-}" line
+  [ -n "$ref" ] || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] && [ "$line" = "$ref" ] && return 0
+  done <<_HEAD_REQUEST_REFS_
+${reviewer_loop_head_request_refs:-}
+_HEAD_REQUEST_REFS_
+  return 1
+}
+
+# reviewer_loop_no_verdict_rewait_value <state> <post_summary_status>
+#
+# The NO_VERDICT_REWAIT value for a waiting_on_reviewer result with a No
+# verdict yet reason (plan D11): `used` in re-wait state; `available` only in
+# fresh state when this invocation's _post_review_summary returned 0 (the
+# waiting entry the next invocation needs to see state rewait was written);
+# `untracked` otherwise, so a ledger that can be read but not written never
+# turns the single re-wait into an unbounded series.
+reviewer_loop_no_verdict_rewait_value() {
+  local state="${1:-untracked}"
+  local post_status="${2:-1}"
+  case "$state" in
+    rewait) printf 'used\n' ;;
+    fresh)
+      if [ "$post_status" = "0" ]; then
+        printf 'available\n'
+      else
+        printf 'untracked\n'
+      fi
+      ;;
+    *) printf 'untracked\n' ;;
+  esac
+}
+
+# reviewer_loop_rewait_resolve <pr_number>
+#
+# Runs once per invocation after loop_head_sha is read (plan D11). Sets
+# reviewer_loop_rewait_state (fresh|rewait|untracked), reviewer_loop_rewait_mode
+# (1 only for rewait), and reviewer_loop_rewait_history_payload (the ledger the
+# handlers' recorded-request lookups read). The ledger is read only when the
+# state could be anything but untracked.
+reviewer_loop_rewait_resolve() {
+  local pr_number_arg="${1:-}"
+
+  reviewer_loop_rewait_state="untracked"
+  reviewer_loop_rewait_mode=0
+  reviewer_loop_rewait_history_payload=""
+  if [ -z "${PR_REVIEW_LOOP_RUN_ID:-}" ] || [ -z "$pr_number_arg" ] \
+      || reviewer_loop_head_is_unknown_or_invalid "${loop_head_sha:-}"; then
+    return 0
+  fi
+  if [ "${stage_skip_enabled:-0}" -eq 1 ] && [ -n "${stage_skip_history_payload:-}" ]; then
+    reviewer_loop_rewait_history_payload="$stage_skip_history_payload"
+  else
+    reviewer_loop_rewait_history_payload="$(reviewer_loop_prior_history_payload_from_pr "$pr_number_arg")"
+  fi
+  reviewer_loop_rewait_state="$(reviewer_loop_no_verdict_rewait_state "$reviewer_loop_rewait_history_payload" "$loop_head_sha")"
+  if [ "$reviewer_loop_rewait_state" = "rewait" ]; then
+    reviewer_loop_rewait_mode=1
+    workflow_diagnostic "INFO: re-wait mode — this run id already waited on ${loop_head_sha} with no verdict; recorded outstanding requests are adopted, not re-posted" >&2
+  fi
+  return 0
+}
+
+# reviewer_loop_rewait_prepare_platform <platform>
+#
+# Called immediately before each dispatch. In re-wait mode, loads the
+# platform's recorded outstanding request into
+# reviewer_loop_recorded_request_found / _ref / reviewer_loop_recorded_requested_at
+# for the handler (plan D11 adoption table); clears them otherwise.
+reviewer_loop_rewait_prepare_platform() {
+  local platform="${1:-}"
+  local recorded=""
+
+  reviewer_loop_recorded_request_found=0
+  reviewer_loop_recorded_request_ref=""
+  reviewer_loop_recorded_requested_at=""
+  [ "${reviewer_loop_rewait_mode:-0}" -eq 1 ] || return 0
+  recorded="$(reviewer_loop_rewait_recorded_request "${reviewer_loop_rewait_history_payload:-}" "${loop_head_sha:-}" "$platform")"
+  [ -n "$recorded" ] || return 0
+  reviewer_loop_recorded_request_found=1
+  reviewer_loop_recorded_request_ref="$(kv_value RECORDED_REQUEST_REF "$recorded")"
+  reviewer_loop_recorded_requested_at="$(kv_value RECORDED_REQUESTED_AT "$recorded")"
+  return 0
+}
+
+# reviewer_loop_rewait_adopts_recorded_request
+# True in re-wait mode when a recorded request was loaded for this dispatch.
+reviewer_loop_rewait_adopts_recorded_request() {
+  [ "${reviewer_loop_rewait_mode:-0}" -eq 1 ] \
+    && [ "${reviewer_loop_recorded_request_found:-0}" -eq 1 ]
+}
+
+# reviewer_loop_rewait_log_no_recorded_request <platform> <head>
+# In re-wait mode with nothing recorded, the handler requests a review as in a
+# fresh run and says so (plan D11).
+reviewer_loop_rewait_log_no_recorded_request() {
+  local platform="${1:-}" head="${2:-}"
+  if [ "${reviewer_loop_rewait_mode:-0}" -eq 1 ] \
+      && [ "${reviewer_loop_recorded_request_found:-0}" -ne 1 ]; then
+    workflow_diagnostic "INFO: no recorded outstanding request for ${platform} on ${head:-the current head}; requesting a review" >&2
+  fi
+  return 0
+}
+
+# --- Reviewer timing and the waiting-result keys (#1789, plan D12) ---
+#
+# Around each dispatch the loop records the wait start immediately before
+# run_platform_review and the end immediately after
+# (reviewer_loop_timing_begin / reviewer_loop_timing_end); the next
+# reviewer_loop_process_platform_output call consumes that context in
+# reviewer_loop_record_platform_timing, which prints the PLATFORM_<n>_* timing
+# keys, appends one JSON object to platform_timing_records (for the summary's
+# Reviewer timing section and the waiting keys), and leaves the D12 additive
+# ledger keys in reviewer_loop_last_timing_json for the platform_results[]
+# record. A #1692 replay (STAGE_SKIP=1) records only that the verdict was
+# reused.
+reviewer_loop_timing_pending=0
+reviewer_loop_timing_start_epoch=""
+reviewer_loop_timing_end_epoch=""
+reviewer_loop_timing_budget=""
+reviewer_loop_timing_budget_source=""
+reviewer_loop_timing_budget_adjustment=""
+reviewer_loop_last_timing_json=""
+
+# reviewer_loop_epoch_to_iso <epoch>: ISO-8601 UTC (BSD date, GNU date).
+reviewer_loop_epoch_to_iso() {
+  local epoch="${1:-}"
+  [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
+  date -u -r "$epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null && return 0
+  date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null && return 0
+  return 1
+}
+
+# reviewer_loop_timing_begin <budget_seconds> <budget_source> <budget_adjustment>
+reviewer_loop_timing_begin() {
+  reviewer_loop_timing_budget="${1:-}"
+  reviewer_loop_timing_budget_source="${2:-}"
+  reviewer_loop_timing_budget_adjustment="${3:-none}"
+  reviewer_loop_timing_start_epoch="$(date -u +%s)"
+  reviewer_loop_timing_end_epoch=""
+  reviewer_loop_timing_pending=1
+}
+
+# reviewer_loop_timing_end
+reviewer_loop_timing_end() {
+  reviewer_loop_timing_end_epoch="$(date -u +%s)"
+}
+
+# reviewer_loop_record_platform_timing <platform> <index> <output> <result> <reason>
+#
+# Prints the D12 PLATFORM_<n>_* keys for one platform outcome and records it.
+# Called from reviewer_loop_process_platform_output (never in a subshell: it
+# appends to platform_timing_records). Without a pending timing context and
+# without STAGE_SKIP=1 it records nothing.
+reviewer_loop_record_platform_timing() {
+  local platform="${1:-}" index="${2:-}" output="${3:-}" result="${4:-}" reason="${5:-}"
+  local no_verdict class requested_at requested_source request_ref
+  local start_epoch end_epoch requested_epoch seconds kind start_iso
+
+  reviewer_loop_last_timing_json=""
+  no_verdict="$(kv_value_default NO_VERDICT_YET "$output" 0)"
+  class="$(reviewer_loop_platform_outcome_class "$result" "$reason" "$no_verdict")"
+
+  if [ "$(kv_value STAGE_SKIP "$output")" = "1" ]; then
+    # #1692 replay: no budget, requested-at, or seconds key (D12).
+    reviewer_loop_timing_pending=0
+    print_kv "PLATFORM_${index}_OUTCOME_CLASS" "$class"
+    print_kv "PLATFORM_${index}_VERDICT_REUSED" 1
+    reviewer_loop_last_timing_json="$(jq -nc --arg class "$class" '{outcome_class: $class, reused: true}')"
+    platform_timing_records+=("$(jq -nc --arg p "$platform" --arg class "$class" --arg r "$result" --arg why "$reason" \
+      '{platform: $p, outcome_class: $class, result: $r, reason: $why, reused: true}')")
+    return 0
+  fi
+  [ "${reviewer_loop_timing_pending:-0}" -eq 1 ] || return 0
+  reviewer_loop_timing_pending=0
+
+  start_epoch="${reviewer_loop_timing_start_epoch:-}"
+  end_epoch="${reviewer_loop_timing_end_epoch:-}"
+  [[ "$start_epoch" =~ ^[0-9]+$ ]] || start_epoch="$(date -u +%s)"
+  [[ "$end_epoch" =~ ^[0-9]+$ ]] || end_epoch="$(date -u +%s)"
+  start_iso="$(reviewer_loop_epoch_to_iso "$start_epoch")" || start_iso=""
+
+  # The handler's own request record (it posted or adopted a request), else
+  # the wait start. An unparsable request time is not trusted.
+  requested_at="$(kv_value REVIEW_REQUESTED_AT "$output")"
+  requested_source="request"
+  requested_epoch=""
+  if [[ "$requested_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    requested_epoch="$(_iso8601_to_epoch "$requested_at")" || requested_epoch=""
+  fi
+  if ! [[ "$requested_epoch" =~ ^[0-9]+$ ]]; then
+    requested_at="$start_iso"
+    requested_source="wait_start"
+    requested_epoch="$start_epoch"
+  fi
+  request_ref="$(kv_value REVIEW_REQUEST_REF "$output")"
+
+  seconds=$(( end_epoch - requested_epoch ))
+  [ "$seconds" -ge 0 ] || seconds=0
+  case "$class" in
+    verdict_received|reviewer_failed|existing_handling) kind="latency" ;;
+    no_verdict_yet) kind="waited" ;;
+    *) kind="elapsed" ;;
+  esac
+
+  print_kv "PLATFORM_${index}_OUTCOME_CLASS" "$class"
+  print_kv "PLATFORM_${index}_WAIT_BUDGET_SECONDS" "$reviewer_loop_timing_budget"
+  print_kv "PLATFORM_${index}_WAIT_BUDGET_SOURCE" "$reviewer_loop_timing_budget_source"
+  print_kv "PLATFORM_${index}_WAIT_BUDGET_ADJUSTMENT" "${reviewer_loop_timing_budget_adjustment:-none}"
+  print_kv "PLATFORM_${index}_REQUESTED_AT" "$requested_at"
+  print_kv "PLATFORM_${index}_REQUESTED_AT_SOURCE" "$requested_source"
+  [ -n "$request_ref" ] && print_kv "PLATFORM_${index}_REQUEST_REF" "$request_ref"
+  case "$kind" in
+    latency) print_kv "PLATFORM_${index}_LATENCY_SECONDS" "$seconds" ;;
+    waited) print_kv "PLATFORM_${index}_WAITED_SECONDS" "$seconds" ;;
+    *) print_kv "PLATFORM_${index}_ELAPSED_SECONDS" "$seconds" ;;
+  esac
+
+  reviewer_loop_last_timing_json="$(jq -nc \
+    --arg class "$class" \
+    --arg budget "$reviewer_loop_timing_budget" \
+    --arg source "$reviewer_loop_timing_budget_source" \
+    --arg adjustment "${reviewer_loop_timing_budget_adjustment:-none}" \
+    --arg at "$requested_at" \
+    --arg at_source "$requested_source" \
+    --arg ref "$request_ref" \
+    --argjson seconds "$seconds" \
+    --arg kind "$kind" '
+      {
+        outcome_class: $class,
+        wait_budget_seconds: ($budget | tonumber? // null),
+        wait_budget_source: $source,
+        wait_budget_adjustment: $adjustment,
+        requested_at: $at,
+        requested_at_source: $at_source
+      }
+      + (if ($ref | length) > 0 then {request_ref: $ref} else {} end)
+      + {elapsed_seconds: $seconds, elapsed_kind: $kind, reused: false}')" || reviewer_loop_last_timing_json=""
+  if [ -n "$reviewer_loop_last_timing_json" ]; then
+    platform_timing_records+=("$(printf '%s' "$reviewer_loop_last_timing_json" \
+      | jq -c --arg p "$platform" --arg r "$result" --arg why "$reason" '. + {platform: $p, result: $r, reason: $why}')")
+  fi
+  return 0
+}
+
+# reviewer_loop_timing_summary_section
+#
+# The summary comment's "Reviewer timing" section (plan D12): one line per
+# recorded platform, at most 200 characters each, plus a one-time note that
+# latency is measured to the observing poll. Empty when nothing was recorded.
+reviewer_loop_timing_summary_section() {
+  local timing_lines=""
+  if ! declare -p platform_timing_records >/dev/null 2>&1 \
+      || [ "${#platform_timing_records[@]}" -eq 0 ]; then
+    return 0
+  fi
+  timing_lines="$(printf '%s\n' ${platform_timing_records[@]+"${platform_timing_records[@]}"} | jq -s . | workflow_redact_json | jq -c '.[]' | jq -r '
+      def source_label:
+        if . == "default" then "built-in default"
+        elif . == "configured" then "configured"
+        elif . == "override" then "one-run override"
+        else (. // "unknown") end;
+      def adjustment_label:
+        if . == "documentation_branch" then ", documentation branch"
+        elif . == "large_diff" then ", large diff"
+        else "" end;
+      def class_label:
+        (.reason // "") as $why
+        | if .outcome_class == "verdict_received" then "verdict received (\(.result))"
+          elif .outcome_class == "no_verdict_yet" then
+            (if .result == "skipped" then "no verdict yet (non-blocking skip: \($why))" else "no verdict yet" end)
+          elif .outcome_class == "reviewer_failed" then "reviewer failed (\(if $why == "" then .result else $why end))"
+          elif .outcome_class == "existing_handling" then "\(.result) (\($why))"
+          elif .outcome_class == "skipped_failure_evidence" then "skipped with failure evidence (\($why))"
+          else "skipped (\(if $why == "" then "no reason" else $why end))" end;
+      select(type == "object")
+      | (if .reused == true then
+           "- \(.platform): verdict reused from an earlier run on this revision"
+         else
+           "- \(.platform): \(class_label) — budget \(.wait_budget_seconds // "?")s (\(.wait_budget_source | source_label)\(.wait_budget_adjustment | adjustment_label)); requested \(.requested_at // "unknown")\(if .requested_at_source == "wait_start" then " (wait start)" else "" end); \(.elapsed_kind // "elapsed") \(.elapsed_seconds // 0)s"
+         end)
+      | if length > 200 then .[0:197] + "..." else . end
+    ' 2>/dev/null)" || timing_lines=""
+  [ -n "$timing_lines" ] || return 0
+  printf '\n\n**Reviewer timing:**\n%s\n_Latency is measured to the poll that observed the verdict, so it can overstate the platform'"'"'s own latency by up to one poll interval._' "$timing_lines"
+}
+
+# reviewer_loop_failed_peer_platforms
+#
+# One `<platform>|<reason>` line, in evaluation order, per platform_peer_evidence
+# entry that satisfies reviewer_failed_label_required_for_result (the entries
+# D9's reviewer_failed_required is set from). Feeds FAILED_PEER_PLATFORMS and
+# the summary's failure-evidence clause (plan D12).
+reviewer_loop_failed_peer_platforms() {
+  local entry peer_platform peer_result peer_reason
+  declare -p platform_peer_evidence >/dev/null 2>&1 || return 0
+  for entry in ${platform_peer_evidence[@]+"${platform_peer_evidence[@]}"}; do
+    [ -n "$entry" ] || continue
+    peer_platform="${entry%%|*}"
+    peer_result="${entry#*|}"
+    peer_reason="${peer_result#*|}"
+    peer_result="${peer_result%%|*}"
+    if reviewer_failed_label_required_for_result "$peer_result" "$peer_reason"; then
+      printf '%s|%s\n' "$peer_platform" "$peer_reason"
+    fi
+  done
+  return 0
+}
+
+# reviewer_loop_pending_review_fields
+#
+# For a waiting_on_reviewer aggregate with a No verdict yet reason, sets:
+#   pending_review_platform, pending_review_head_sha — from the aggregate
+#     output's PENDING_REVIEWER / PENDING_REVIEW_HEAD_SHA (else the last
+#     platform and the loop head);
+#   pending_review_requested_at, pending_review_waited_seconds,
+#   pending_review_budget, pending_review_budget_source — from that platform's
+#     newest timing record (empty when none was recorded);
+#   pending_no_failure_detected — 1 when no failure evidence was recorded in
+#     this run, else 0;
+#   pending_failed_peer_platforms — comma-separated failure-evidence peers;
+#   pending_failed_peer_clause — "<peer> (<reason>)[, …]".
+#
+# NO_FAILURE_DETECTED follows this invocation's D9 label decision. It is 0
+# when any peer carries failure evidence and also, defensively, when
+# reviewer_failed_required is set with no such peer listed — a state the
+# per-platform recording does not produce today (reviewer_failed_required is
+# set from the same peer entries). It fails closed: the loop never claims "no
+# failure detected" while the label decision says the label is required.
+reviewer_loop_pending_review_fields() {
+  local peers line peer reason
+  pending_review_platform="$(kv_value_default PENDING_REVIEWER "${aggregate_output:-}" "${last_platform:-}")"
+  pending_review_head_sha="$(kv_value_default PENDING_REVIEW_HEAD_SHA "${aggregate_output:-}" "${loop_head_sha:-}")"
+  pending_review_requested_at=""
+  pending_review_waited_seconds=""
+  pending_review_budget=""
+  pending_review_budget_source=""
+  if [ -n "$pending_review_platform" ] && declare -p platform_timing_records >/dev/null 2>&1 \
+      && [ "${#platform_timing_records[@]}" -gt 0 ]; then
+    local rec=""
+    rec="$(printf '%s\n' ${platform_timing_records[@]+"${platform_timing_records[@]}"} | jq -sc --arg p "$pending_review_platform" \
+      '[.[] | select(type == "object" and .platform == $p and (.reused // false) == false)] | last // empty' 2>/dev/null)" || rec=""
+    if [ -n "$rec" ]; then
+      pending_review_requested_at="$(printf '%s' "$rec" | jq -r '.requested_at // empty')"
+      pending_review_waited_seconds="$(printf '%s' "$rec" | jq -r '.elapsed_seconds // empty')"
+      pending_review_budget="$(printf '%s' "$rec" | jq -r '.wait_budget_seconds // empty')"
+      pending_review_budget_source="$(printf '%s' "$rec" | jq -r '.wait_budget_source // empty')"
+    fi
+  fi
+
+  pending_failed_peer_platforms=""
+  pending_failed_peer_clause=""
+  peers="$(reviewer_loop_failed_peer_platforms)"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    peer="${line%%|*}"
+    reason="${line#*|}"
+    pending_failed_peer_platforms="${pending_failed_peer_platforms:+${pending_failed_peer_platforms},}${peer}"
+    pending_failed_peer_clause="${pending_failed_peer_clause:+${pending_failed_peer_clause}, }${peer} (${reason:-unknown})"
+  done <<< "$peers"
+  if [ -n "$pending_failed_peer_platforms" ] || [ "${reviewer_failed_required:-0}" -eq 1 ]; then
+    pending_no_failure_detected=0
+  else
+    pending_no_failure_detected=1
+  fi
+  return 0
+}
+
+# reviewer_loop_failure_evidence_clause
+# The D12 summary clause after the waiting statement, from the fields above.
+reviewer_loop_failure_evidence_clause() {
+  if [ "${pending_no_failure_detected:-0}" = "1" ]; then
+    printf '; no reviewer failure was detected'
+  elif [ -n "${pending_failed_peer_clause:-}" ]; then
+    printf '; failure evidence from %s — reviewer-failed applied' "$pending_failed_peer_clause"
+  else
+    printf '; reviewer-failed applied'
+  fi
+}
+
+# reviewer_loop_no_verdict_result_line <reason>
+#
+# The summary result line for a waiting_on_reviewer aggregate with a No
+# verdict yet reason (plan D12). reviewer-no-verdict-yet:
+#   waiting_on_reviewer (reviewer-no-verdict-yet) — <platform> has not returned
+#   a verdict for <head> after <seconds>s (budget <budget>s, <source>); no
+#   reviewer failure was detected
+# with the last clause replaced by the failure-evidence clause when failure
+# evidence was recorded. The Codex wait reasons keep their existing line, with
+# the failure-evidence clause appended only when failure evidence exists.
+reviewer_loop_no_verdict_result_line() {
+  local reason="${1:-}"
+  local wait_clause budget_clause
+  reviewer_loop_pending_review_fields
+  if [ "$reason" = "reviewer-no-verdict-yet" ]; then
+    if [ -n "$pending_review_waited_seconds" ]; then
+      wait_clause="after ${pending_review_waited_seconds}s"
+    else
+      wait_clause="within its wait budget"
+    fi
+    budget_clause=""
+    if [ -n "$pending_review_budget" ]; then
+      budget_clause=" (budget ${pending_review_budget}s, ${pending_review_budget_source:-unknown})"
+    fi
+    printf 'waiting_on_reviewer (reviewer-no-verdict-yet) — %s has not returned a verdict for %s %s%s%s\n' \
+      "${pending_review_platform:-a reviewer}" "${pending_review_head_sha:-the current head}" \
+      "$wait_clause" "$budget_clause" "$(reviewer_loop_failure_evidence_clause)"
+    return 0
+  fi
+  if [ "${pending_no_failure_detected:-0}" = "1" ]; then
+    printf 'waiting_on_reviewer (%s) — current-head review trigger posted; reviewer has not returned terminal evidence yet\n' \
+      "${reason:-codex-github-review-pending}"
+  else
+    printf 'waiting_on_reviewer (%s) — current-head review trigger posted; reviewer has not returned terminal evidence yet%s\n' \
+      "${reason:-codex-github-review-pending}" "$(reviewer_loop_failure_evidence_clause)"
+  fi
+}
+
+# reviewer_loop_emit_waiting_keys
+#
+# The D12 keys printed with a waiting_on_reviewer result whose reason is in
+# REVIEWER_LOOP_NO_VERDICT_REASONS: PENDING_REVIEWER, PENDING_REVIEW_HEAD_SHA,
+# PENDING_REVIEW_REQUESTED_AT and PENDING_REVIEW_WAITED_SECONDS (when
+# recorded), NO_FAILURE_DETECTED, and FAILED_PEER_PLATFORMS (only when
+# non-empty).
+reviewer_loop_emit_waiting_keys() {
+  reviewer_loop_pending_review_fields
+  print_kv PENDING_REVIEWER "$pending_review_platform"
+  print_kv PENDING_REVIEW_HEAD_SHA "$pending_review_head_sha"
+  [ -n "$pending_review_requested_at" ] && print_kv PENDING_REVIEW_REQUESTED_AT "$pending_review_requested_at"
+  [ -n "$pending_review_waited_seconds" ] && print_kv PENDING_REVIEW_WAITED_SECONDS "$pending_review_waited_seconds"
+  print_kv NO_FAILURE_DETECTED "$pending_no_failure_detected"
+  [ -n "$pending_failed_peer_platforms" ] && print_kv FAILED_PEER_PLATFORMS "$pending_failed_peer_platforms"
+  return 0
 }
 
 # reviewer_loop_resolve_max_cycles <config_value>
@@ -12658,7 +15792,7 @@ reviewer_loop_resolve_max_cycles() {
     source="default"
   fi
   if ! [[ "$configured" =~ ^[1-9][0-9]{0,5}$ ]]; then
-    echo "WARN: max_cycles value '$configured' (source: $source) is not a positive integer within the supported range (1-999999); defaulting to 10" >&2
+    workflow_diagnostic "WARN: configuration validation error; key=review.max_cycles" >&2
     configured=10
   fi
   printf '%s\n' "$configured"
@@ -12689,7 +15823,7 @@ reviewer_loop_resolve_max_total_cycles() {
     source="default"
   fi
   if ! [[ "$configured" =~ ^[1-9][0-9]{0,5}$ ]]; then
-    echo "WARN: max_total_cycles value '$configured' (source: $source) is not a positive integer within the supported range (1-999999); defaulting to 25" >&2
+    workflow_diagnostic "WARN: configuration validation error; key=review.max_total_cycles" >&2
     configured=25
   fi
   printf '%s\n' "$configured"
@@ -12766,29 +15900,15 @@ reviewer_loop_cycle_count_unavailable_should_escalate() {
 
 # reviewer_loop_persist_failure_should_escalate <post_summary_exit_code> <result>
 #
-# Returns 0 (true — escalate) when this cycle's reviewer_loop_history.v1
-# ledger entry could not be persisted (<post_summary_exit_code> is non-zero
-# — both _post_review_summary's PATCH and create-fallback failed) AND this
-# cycle's own result was needs_fixes or needs_rerun (dispatch-triggering).
-# A "clean" or already-"escalate" result is never affected — no fixer
-# dispatch is at risk of going uncounted in those cases. Fails CLOSED,
-# matching the same rationale as reviewer_loop_cycle_count_unavailable_
-# should_escalate: a persistence failure that silently lets the caller
-# dispatch an uncounted fixer defeats both caps exactly as much as an
-# unreadable ledger does (found in review of PR #1507).
-#
-# Kept as its own pure, directly-testable function (defined before the
-# HARNESS_MODE return point) because _post_review_summary itself is defined
-# after that point (it does real gh API side effects) and is not directly
-# unit-testable from the harness — this function isolates the decision
-# logic so it can be verified without a full main-loop subprocess run.
+# Failed creation/readback must prevent both uncounted fixer dispatch and
+# clean readiness. Already-stopped outcomes keep their original reason.
 reviewer_loop_persist_failure_should_escalate() {
   local post_summary_exit_code="$1"
   local result="$2"
   local reason="${3:-}"
 
   case "$result" in
-    needs_fixes|needs_rerun) : ;;
+    clean|needs_fixes|needs_rerun) : ;;
     *) return 1 ;;
   esac
   # A head that moved during a clean run dispatches no fixer and is not
@@ -12834,6 +15954,66 @@ reviewer_loop_persist_failure_should_escalate() {
 # restore_regression_label_if_missing) so it is directly unit-testable via the
 # MOCK_GH_COMMENTS_OUTPUT / MOCK_GH_COMMENTS_EXIT harness conventions, without
 # requiring a full main-loop subprocess run.
+# Prepare the one explicit retry before any main-loop platform can dispatch.
+reviewer_loop_prepare_local_retry() {
+  local configured_local
+  local_retry_preparation_failed=0
+  if [ -n "$retry_local_review_head" ]; then
+    configured_local="$(reviewer_loop_repo_configured_platforms)" || configured_local=""
+    if grep -Fxq local-ai-reviewer <<<"$configured_local" &&
+        reviewer_loop_reserve_local_retry_attempt "$1"; then
+      export LOCAL_AI_REVIEWER_REQUIRE_EVIDENCE=1
+    else
+      local_retry_preparation_failed=1
+      aggregate_result=escalate
+      aggregate_reason="${local_review_retry_failure_reason:-cycle_count_unavailable}"
+      aggregate_status=2
+      last_platform=local-ai-reviewer
+    fi
+  fi
+}
+
+# Reserve a retry durably under the existing PR lock before any dispatch.
+# An uncertain write is never retried: its UUID remains spent if persisted.
+reviewer_loop_reserve_local_retry_attempt() {
+  local pr="$1" repo record body rendered_file attempt
+  local lifetime run status
+  local_review_retry_failure_reason="cycle_count_unavailable"
+  repo="$(repo_slug)" || return 1
+  record="$(set -o pipefail; gh api "repos/$repo/issues/$pr/comments" --paginate 2>/dev/null |
+    reviewer_loop_history_select_latest_summary_record)" || return 1
+  body="$(printf '%s' "$record" | jq -r '.body // ""')" || return 1
+  read -r lifetime run status < <(reviewer_loop_history_entries_count "$body" "$current_run_id")
+  [ "$status" = available ] || return 1
+  if [ "$run" -ge "$max_cycles" ]; then
+    local_review_retry_failure_reason="max_cycles_exceeded"; return 1
+  fi
+  if [ "$lifetime" -ge "$max_total_cycles" ]; then
+    local_review_retry_failure_reason="max_total_cycles_exceeded"; return 1
+  fi
+  reviewer_loop_local_retry_allowed "$(printf '%s' "$body" | reviewer_loop_history_extract_latest_json)" "$loop_head_sha" || {
+    local_review_retry_failure_reason="failed_for_head"; return 1;
+  }
+  attempt="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  local_review_retry_attempt_json="$(jq -cn --arg id "$attempt" --arg head "$loop_head_sha" --arg run "$current_run_id" \
+    '{id:$id, head_sha:$head, run_id:$run}')" || return 1
+  local_review_retry_head_record="$loop_head_sha"
+  rendered_file="$(mktemp)" || return 1
+  # File arguments avoid transporting the accumulating ledger in argv.
+  if ! reviewer_loop_history_append_to_summary \
+      $'### Automated Reviewer Loop Summary\n\nRESULT=needs_fixes\nREASON=local_review_retry_reserved\n\n*Posted automatically by `pr-review-loop.sh`.*' \
+      "$body" needs_fixes local_review_retry_reserved local-ai-reviewer 0 0 >"$rendered_file"; then
+    rm -f "$rendered_file"; return 1
+  fi
+  if ! reviewer_loop_history_publish "$repo" "$pr" "$rendered_file"; then
+    rm -f "$rendered_file"; return 1
+  fi
+  rm -f "$rendered_file"
+  lifetime_cycle_count=$((lifetime + 1))
+  cycle_count=$((run + 1))
+  local_review_retry_failure_reason=""
+}
+
 reviewer_loop_resolve_cycle_counts() {
   local pr_number_arg="$1"
   local run_id_arg="${2:-}"
@@ -12846,7 +16026,7 @@ reviewer_loop_resolve_cycle_counts() {
   fi
 
   if ! repo="$(repo_slug 2>/dev/null)" || [ -z "$repo" ]; then
-    echo "WARN: could not resolve repo slug while resolving reviewer cycle counts for PR #${pr_number_arg}; treating prior cycle counts as unavailable" >&2
+    workflow_diagnostic "WARN: could not resolve repo slug while resolving reviewer cycle counts for PR #${pr_number_arg}; treating prior cycle counts as unavailable" >&2
     printf '%s %s\n' -1 -1
     return 0
   fi
@@ -12881,11 +16061,11 @@ reviewer_loop_resolve_cycle_counts() {
       break
     fi
     if [ "$attempt" -gt "$max_retries" ]; then
-      echo "WARN: failed to fetch existing summary comments for PR ${pr_number_arg} while resolving reviewer cycle counts (attempt $attempt/$((max_retries + 1))); treating prior cycle counts as unavailable" >&2
+      workflow_diagnostic "WARN: failed to fetch existing summary comments for PR ${pr_number_arg} while resolving reviewer cycle counts (attempt $attempt/$((max_retries + 1))); treating prior cycle counts as unavailable" >&2
       printf '%s %s\n' -1 -1
       return 0
     fi
-    echo "WARN: failed to fetch existing summary comments for PR ${pr_number_arg} while resolving reviewer cycle counts (attempt $attempt/$((max_retries + 1))) — retrying" >&2
+    workflow_diagnostic "WARN: failed to fetch existing summary comments for PR ${pr_number_arg} while resolving reviewer cycle counts (attempt $attempt/$((max_retries + 1))) — retrying" >&2
     [ "$retry_wait" -gt 0 ] && sleep "$retry_wait"
   done
 
@@ -12922,18 +16102,17 @@ reviewer_loop_fetch_latest_summary_body() {
 # ---------------------------------------------------------------------------
 # _check_release_pr_guard <pr_number> [<branch_name>]
 #
-# Determines whether the given PR is a release or hotfix PR that should skip
+# Determines whether the given PR is a release PR that should skip
 # the automated reviewer loop. Returns 0 (guard fires → skip) or 1 (guard
 # does not fire → continue normally).
 #
 # Detection is based exclusively on the head branch name:
 #   release/* — release PR (release/vX.Y.Z → main or develop backport)
-#   hotfix/*  — hotfix PR (hotfix/vX.Y.Z → main)
+#   hotfix/* runs the configured draft and ready reviewers, like fix/*.
 #
 # Relying on the head branch name (not base branch) avoids false-positive
 # matches for non-release PRs that might target main outside the standard
-# gitflow workflow. In this workflow, all release and hotfix PRs use the
-# release/* or hotfix/* prefix by convention.
+# gitflow workflow. Only release/* carries already-reviewed release content.
 #
 # Output (stdout, key=value lines):
 #   RELEASE_GUARD_HEAD=<head branch or empty>
@@ -12956,7 +16135,7 @@ _check_release_pr_guard() {
     #
     # Fail-safe design: if the branch cannot be determined (gh failure, empty
     # JSON, or jq error), guard_head stays empty. An empty guard_head does NOT
-    # match release/* or hotfix/*, so the guard does not fire and the reviewer
+    # match release/*, so the guard does not fire and the reviewer
     # loop runs normally. For this SKIP guard (not a BLOCK guard), failing open
     # means running the reviewer loop — the safe default, not a dangerous one.
     local _gh_json=""
@@ -12977,7 +16156,7 @@ _check_release_pr_guard() {
   fi
 
   case "$guard_head" in
-    release/*|hotfix/*) is_release=1 ;;
+    release/*) is_release=1 ;;
   esac
 
   printf 'RELEASE_GUARD_HEAD=%s\n' "$guard_head"
@@ -12993,11 +16172,8 @@ _check_release_pr_guard() {
 #
 # Prints the directory whose .ai-dev-workflow.local.yaml carries the review
 # policy for this run, or nothing when the policy is the shared config. The
-# resolver reports LOCAL_OVERRIDE_FILE, which is the initiating root's own file
-# or — when the initiating root is a linked worktree without one — the main
-# clone's (#1560). Printing the file's directory rather than the initiating
-# root keeps the exported WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT pointing at a
-# directory that actually holds the file.
+# resolver reports only the deliberately selected file. Validate the entire
+# selected source before exporting its directory to a handoff.
 resolve_local_review_override_root() {
   local initiating_root="$1"
   local caller_override_root="${WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT:-}"
@@ -13006,15 +16182,14 @@ resolve_local_review_override_root() {
   local override_file=""
 
   if [ -n "$caller_override_root" ]; then
-    if [ ! -d "$caller_override_root" ]; then
-      return 1
-    fi
-    printf '%s\n' "$caller_override_root"
+    local selected_file
+    selected_file="$(workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" local-source --repo-root "$initiating_root")" || return 2
+    dirname -- "$selected_file"
     return 0
   fi
 
   if ! override_context="$(workflow_review_override_context "$initiating_root")"; then
-    return 1
+    return 2
   fi
   override_source="$(workflow_context_value "LOCAL_OVERRIDE_SOURCE" "$override_context")"
   override_file="$(workflow_context_value "LOCAL_OVERRIDE_FILE" "$override_context")"
@@ -13251,6 +16426,85 @@ _bot_activity_since() {
   printf '%s' "$(( issue_n + comment_n + review_n ))"
 }
 
+# reviewer_loop_dispatch_pr_policy <pr_number> [repo_slug]
+#
+# After the canonical Automated Reviewer Loop Summary is posted or updated,
+# best-effort dispatch `.github/workflows/pr-policy.yml` via workflow_dispatch
+# so the Reviewer-loop completion guard and regression-readiness path refresh
+# without an issue_comment trigger (#1998). Never fails the loop: prints
+# PR_POLICY_DISPATCH=requested|skipped|failed and returns 0.
+#
+# Opt out with PR_REVIEW_LOOP_POLICY_DISPATCH=0. Skips when the target repo has
+# no pr-policy.yml on its default branch. Until the workflow on the default
+# branch gains workflow_dispatch, gh may fail with a missing-trigger error —
+# that is logged as failed and ignored (the old issue_comment path still works
+# on unreleased consumers).
+reviewer_loop_dispatch_pr_policy() {
+  local pr_number_arg="${1:-}"
+  local repo_arg="${2:-}"
+  local default_branch=""
+  local workflow_path=".github/workflows/pr-policy.yml"
+  local workflow_path_found=""
+  local dispatch_err=""
+  local opt_out="${PR_REVIEW_LOOP_POLICY_DISPATCH:-1}"
+
+  if [ -z "$pr_number_arg" ]; then
+    echo "PR_POLICY_DISPATCH=skipped reason=missing_pr_number"
+    return 0
+  fi
+
+  case "$opt_out" in
+    0|false|FALSE|no|NO)
+      echo "PR_POLICY_DISPATCH=skipped reason=opt_out"
+      return 0
+      ;;
+  esac
+
+  if [ -z "$repo_arg" ]; then
+    repo_arg="$(repo_slug 2>/dev/null)" || repo_arg=""
+  fi
+  if [ -z "$repo_arg" ]; then
+    echo "PR_POLICY_DISPATCH=skipped reason=repo_unresolved"
+    return 0
+  fi
+
+  if ! default_branch="$(gh api "repos/${repo_arg}" --jq '.default_branch' 2>/dev/null)" \
+      || [ -z "$default_branch" ] \
+      || ! [[ "$default_branch" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    echo "PR_POLICY_DISPATCH=failed reason=default_branch_unresolved"
+    return 0
+  fi
+
+  # Require the contents API to name the workflow path (not merely exit 0):
+  # stubbed gh harnesses often return [] for unmatched calls.
+  workflow_path_found="$(
+    gh api "repos/${repo_arg}/contents/${workflow_path}?ref=${default_branch}" \
+      --jq '.path' 2>/dev/null
+  )" || workflow_path_found=""
+  if [ "$workflow_path_found" != "$workflow_path" ]; then
+    echo "PR_POLICY_DISPATCH=skipped reason=pr_policy_workflow_absent"
+    return 0
+  fi
+
+  if dispatch_err="$(
+      workflow_command_with_safe_stderr gh workflow run pr-policy.yml \
+        --repo "$repo_arg" \
+        --ref "$default_branch" \
+        -f "pr_number=${pr_number_arg}" 2>&1
+    )"; then
+    echo "PR_POLICY_DISPATCH=requested"
+    return 0
+  fi
+
+  # Both captured streams become diagnostics on failure. Redact complete values
+  # before collapsing whitespace (including multi-line private-key blocks).
+  dispatch_err="$(printf '%s' "$dispatch_err" | workflow_redact_text)" || dispatch_err="workflow_dispatch_failed"
+  # Collapse multi-line gh errors into one loggable reason token.
+  dispatch_err="$(printf '%s' "$dispatch_err" | tr '\n' ' ' | sed 's/[[:space:]]\{1,\}/ /g')"
+  echo "PR_POLICY_DISPATCH=failed reason=${dispatch_err:-workflow_dispatch_failed}"
+  return 0
+}
+
 [ "$_HARNESS_MODE_EFFECTIVE" -eq 1 ] && return 0 2>/dev/null || true
 
 if [ "$#" -lt 1 ]; then
@@ -13264,11 +16518,15 @@ repo_selector=""
 repo_root="$(workflow_repo_root)"
 repo_root_explicit=0
 local_review_override_root=""
+retry_local_review_head=""
+local_review_retry_head_record=""
+local_review_retry_attempt_json=null
 review_policy_source="shared"
-poll_interval=120
-poll_interval_explicit=0
-max_wait=1200
-max_wait_explicit=0
+# One-run overrides (#1789): set only by --poll-interval / --max-wait. Without
+# them every platform waits with its own resolved budget and poll interval
+# (reviewer_wait_budget_resolve / reviewer_poll_interval_resolve).
+poll_interval_override=""
+max_wait_override=""
 codex_github_pre_trigger_wait=""
 post_final_summary=0
 compare_mode=0
@@ -13282,7 +16540,7 @@ phase_after_clean_filtered_out=""
 require_option_value() {
   local option="$1"
   if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
-    echo "$option requires a value." >&2
+    workflow_diagnostic "$option requires a value." >&2
     usage >&2
     exit 64
   fi
@@ -13290,6 +16548,15 @@ require_option_value() {
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --retry-local-review-head)
+      require_option_value "$@"
+      retry_local_review_head="$2"
+      if ! [[ "$retry_local_review_head" =~ ^[0-9a-f]{40}$ ]]; then
+        workflow_diagnostic "ERROR: --retry-local-review-head requires a full lowercase 40-character SHA." >&2
+        exit 64
+      fi
+      shift 2
+      ;;
     --branch)
       require_option_value "$@"
       branch_name="$2"
@@ -13337,14 +16604,12 @@ while [ "$#" -gt 0 ]; do
       ;;
     --poll-interval)
       require_option_value "$@"
-      poll_interval="$2"
-      poll_interval_explicit=1
+      poll_interval_override="$2"
       shift 2
       ;;
     --max-wait)
       require_option_value "$@"
-      max_wait="$2"
-      max_wait_explicit=1
+      max_wait_override="$2"
       shift 2
       ;;
     --pre-trigger-wait)
@@ -13365,12 +16630,12 @@ while [ "$#" -gt 0 ]; do
       exit 0
       ;;
     -*)
-      echo "Unknown option: $1" >&2
+      workflow_diagnostic "Unknown option: $1" >&2
       exit 64
       ;;
     *)
       if [ -n "$pr_number" ]; then
-        echo "Only one PR number may be provided." >&2
+        workflow_diagnostic "Only one PR number may be provided." >&2
         exit 64
       fi
       pr_number="$1"
@@ -13379,8 +16644,19 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# --max-wait validation (#1789, plan D13): refuse an invalid one-run override
+# before any gh call, so no review request is posted for a run that could
+# never wait correctly. 1-999999 keeps the budget inside bash integer tests.
+if [ -n "$max_wait_override" ] && ! reviewer_wait_seconds_is_valid "$max_wait_override"; then
+  workflow_diagnostic "ERROR: configuration validation error; key=--max-wait" >&2
+  usage >&2
+  exit 64
+fi
+
+workflow_bind_local_config_root "$repo_root" || exit 2
+repo_root="$(workflow_local_config_root)"
 if ! local_review_override_root="$(resolve_local_review_override_root "$repo_root")"; then
-  echo "ERROR: could not resolve the initiating checkout's local reviewer policy." >&2
+  workflow_diagnostic "ERROR: could not resolve the initiating checkout's local reviewer policy." >&2
   exit 2
 fi
 if [ -n "$local_review_override_root" ]; then
@@ -13403,7 +16679,7 @@ if [ -n "$repo_selector" ]; then
     target_github_repo="$(workflow_github_repo_from_context "$repo_context")"
   fi
   if [ -z "$target_github_repo" ]; then
-    echo "ERROR: could not resolve GitHub repository for PR review loop; pass --repo owner/repo or --product-repo <name>." >&2
+    workflow_diagnostic "ERROR: could not resolve GitHub repository for PR review loop; pass --repo owner/repo or --product-repo <name>." >&2
     exit 64
   fi
   export WORKFLOW_TARGET_GITHUB_REPO="$target_github_repo"
@@ -13457,7 +16733,7 @@ if [ -z "$_ownership_expected_branch" ]; then
     print_kv PR_OWNERSHIP_BRANCH_SOURCE "$_ownership_branch_source"
     print_kv PR_OWNERSHIP_CHECKOUT_BRANCH "${_ownership_expected_branch:-<detached-or-unreadable>}"
     print_kv PR_OWNERSHIP_REQUIRED_ACTION "Pass --branch <item-branch>, or run from the item's workflow-branch checkout (or pass its --repo-root)."
-    echo "STOP: no --branch was given and ${_ownership_checkout} is not on a workflow branch (${_ownership_expected_branch:-detached HEAD or not a checkout}), so PR #${pr_number} cannot be verified; no reviewer ran and the PR was not modified." >&2
+    workflow_diagnostic "STOP: no --branch was given and ${_ownership_checkout} is not on a workflow branch (${_ownership_expected_branch:-detached HEAD or not a checkout}), so PR #${pr_number} cannot be verified; no reviewer ran and the PR was not modified." >&2
     exit 2
   fi
 fi
@@ -13540,8 +16816,8 @@ if [ "$_ownership_status" -ne 0 ]; then
   # grep would abort this block under `set -e` before the exit 2 below.
   printf '%s\n' "$_ownership_output" \
     | awk '/^(RESULT|PR_HEAD_BRANCH|PR_HEAD_REPO|MISMATCH|REQUIRED_ACTION)=/ { print "PR_OWNERSHIP_" $0 }'
-  echo "STOP: PR #${pr_number} was not verified as the PR of branch '${_ownership_expected_branch}'; no reviewer ran and the PR was not modified." >&2
-  printf '%s\n' "$_ownership_output" | awk '/^(REFUSED|ERROR):/' >&2
+  workflow_diagnostic "STOP: PR #${pr_number} was not verified as the PR of branch '${_ownership_expected_branch}'; no reviewer ran and the PR was not modified." >&2
+  printf '%s\n' "$_ownership_output" | awk '/^(REFUSED|ERROR):/' | workflow_redact_text >&2
   exit 2
 fi
 print_kv PR_OWNERSHIP_RESULT owned
@@ -13568,15 +16844,9 @@ if ! _check_execution_budget; then
 fi
 
 # --- Release PR early-exit guard ---
-# Release PRs (release/* -> main) and hotfix PRs (hotfix/* -> main) carry
-# large diffs that were already reviewed when each feature/fix PR merged into
-# develop. Running external reviewer tools (Haystack, CodeRabbit, PR-Agent,
-# etc.) on these PRs produces no review value and wastes the poll timeout
-# (historically ~40 min for large-diff Haystack waits). Skip the reviewer
-# loop entirely for these PR types and return RESULT=skipped so callers treat
-# the result as a clean non-blocking outcome.
-#
-# Detection: head branch matches release/* or hotfix/*
+# Release PRs (release/*) carry changes already reviewed on implementation PRs.
+# Hotfix PRs carry new code cut from main and run draft and ready reviewers.
+# Detection: head branch matches release/* only.
 _release_guard_output=""
 set +e
 _release_guard_output="$(_check_release_pr_guard "$pr_number" "${branch_name:-}")"
@@ -13594,7 +16864,7 @@ fi
 post_release_guard_summary() {
   local _pr_number="$1"
   local _branch_name="$2"
-  local _repo _existing_comment_id _patch_payload _comment_posted _body_tmpfile
+  local _repo _comment_posted _body_tmpfile
   local _comment_body
   local _existing_comment_body=""
   local _existing_comment_record=""
@@ -13606,10 +16876,10 @@ post_release_guard_summary() {
   _comment_body="$(cat <<EOF
 ### Automated Reviewer Loop Summary
 
-**Result:** skipped — release/hotfix PR reviewer loop intentionally skipped
+**Result:** skipped — release PR reviewer loop intentionally skipped
 **Platforms:** none
 **Findings:** 0 blocking, 0 suggestions
-**Release readiness:** Review happens on develop-targeting feature/fix PRs. For \`${_branch_name:-release/hotfix}\` PRs targeting \`main\`, validate release artifacts, run \`pr-ci-loop.sh\`, then apply \`ready-for-human-review\` when CI is green.
+**Release readiness:** Review happens on develop-targeting feature/fix PRs. For \`${_branch_name:-release}\` PRs targeting \`main\`, validate release artifacts, run \`pr-ci-loop.sh\`, then apply \`ready-for-human-review\` when CI is green.
 
 *Posted automatically by \`pr-review-loop.sh\`.*
 EOF
@@ -13617,58 +16887,54 @@ EOF
 
   set +e
 
-  _existing_comment_id=""
   _repo="$(repo_slug 2>/dev/null)"
   if [ -n "$_repo" ]; then
     if ! _existing_comment_record="$(
         set -o pipefail
         gh api "repos/$_repo/issues/$_pr_number/comments" --paginate 2>/dev/null \
-          | reviewer_loop_history_select_summary_record
+          | reviewer_loop_history_select_latest_summary_record
       )"; then
-      echo "WARN: failed to fetch existing summary comments for PR ${_pr_number}; will create a new comment with unavailable history" >&2
+      workflow_diagnostic "WARN: failed to fetch existing summary comments for PR ${_pr_number}; will create a new comment with unavailable history" >&2
       _existing_comment_record=""
       _existing_comment_body="$(reviewer_loop_history_unavailable_stub_body comment_read_failed)"
     fi
     if [ -n "$_existing_comment_record" ]; then
-      _existing_comment_id="$(printf '%s\n' "$_existing_comment_record" | jq -r '.id // empty' 2>/dev/null)" || _existing_comment_id=""
       _existing_comment_body="$(printf '%s\n' "$_existing_comment_record" | jq -r '.body // ""' 2>/dev/null)" || _existing_comment_body=""
     fi
+  fi
+
+  local _history_counts _history_status
+  _history_counts="$(reviewer_loop_history_entries_count "$_existing_comment_body" "${current_run_id:-}")"
+  _history_status="${_history_counts##* }"
+  if [ -z "$_repo" ] || [ "$_history_status" != available ]; then
+    workflow_diagnostic "WARN: release-guard cumulative history unavailable; no summary written" >&2
+    set -e
+    return 1
   fi
 
   _comment_body="$(reviewer_loop_history_append_to_summary "$_comment_body" "$_existing_comment_body" \
     "skipped" "release_pr" "none" "0" "0" "0" "" "0" "0" "")"
 
-  _patch_payload="$(jq -n --arg body "$_comment_body" '{body: $body}')"
   _comment_posted=0
-  if [ -n "$_repo" ] && [ -n "$_existing_comment_id" ]; then
-    if gh api "repos/$_repo/issues/comments/$_existing_comment_id" \
-        --method PATCH \
-        --input - <<< "$_patch_payload" >/dev/null 2>&1; then
-      _comment_posted=1
-    fi
+  _body_tmpfile="$(mktemp)"
+  if [ -n "$_repo" ] && printf '%s' "$_comment_body" >"$_body_tmpfile" && reviewer_loop_history_publish "$_repo" "$_pr_number" "$_body_tmpfile"; then
+    _comment_posted=1
   fi
-  if [ "$_comment_posted" -eq 0 ]; then
-    _body_tmpfile="$(mktemp)"
-    printf '%s' "$_comment_body" > "$_body_tmpfile"
-    if gh pr comment "$_pr_number" --body-file "$_body_tmpfile" >/dev/null 2>&1; then
-      _comment_posted=1
-    else
-      echo "WARN: failed to post release guard summary comment for PR ${_pr_number}" >&2
-    fi
-    rm -f "$_body_tmpfile"
-  fi
+  rm -f "$_body_tmpfile"
 
   set -e
   if [ "$_comment_posted" -eq 0 ]; then
     return 1
   fi
+  # Refresh PR policy (guard + regression) without an issue_comment trigger (#1998).
+  reviewer_loop_dispatch_pr_policy "$_pr_number" "${_repo:-}"
   return 0
 }
 
 if [ "$_release_guard_fired" -eq 0 ]; then
-  echo "Release PR detected — reviewer loop skipped." >&2
-  echo "Review happens on develop-targeting feature/fix PRs, not on release/* or hotfix/* branches." >&2
-  echo "Release readiness path: validate release artifacts → run pr-ci-loop.sh → apply ready-for-human-review when CI is green." >&2
+  workflow_diagnostic "Release PR detected — reviewer loop skipped." >&2
+  workflow_diagnostic "Review happens on develop-targeting feature/fix PRs, not on release/* branches." >&2
+  workflow_diagnostic "Release readiness path: validate release artifacts → run pr-ci-loop.sh → apply ready-for-human-review when CI is green." >&2
   # Remove any stale reviewer-failed label left from a prior failed run so the
   # PR is not misleadingly labeled after a clean release-guard skip exit.
   sync_reviewer_failed_label "$pr_number" 0
@@ -13698,9 +16964,9 @@ set -e
 _pr_base=""
 if [ "$_pr_base_exit" -eq 0 ]; then
   _pr_base="$_pr_base_raw"
-elif ! printf '%s\n' "$_pr_base_raw" | grep -qi "Could not resolve\|not found"; then
+elif ! grep -qi "Could not resolve\|not found" <<< "$_pr_base_raw"; then
   printf 'WARNING: failed to resolve PR base branch (exit %d): %s — falling back to working-tree config\n' \
-    "$_pr_base_exit" "$_pr_base_raw" >&2
+    "$_pr_base_exit" "$_pr_base_raw" | workflow_redact_text >&2
 fi
 if [ -n "$_pr_base" ]; then
   if _PR_CONFIG_TMPFILE="$(mktemp 2>/dev/null)"; then
@@ -13714,16 +16980,15 @@ if [ -n "$_pr_base" ]; then
   fi
 fi
 config_file="${_PR_CONFIG_TMPFILE:-$(workflow_config_file)}"
-if [ -f "$config_file" ]; then
-  if [ "$review_lifecycle_duplicate_warnings_emitted" -eq 0 ]; then
-    WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 emit_review_lifecycle_duplicate_warnings "$config_file"
-    review_lifecycle_duplicate_warnings_emitted=1
-  fi
-  while IFS= read -r line; do
-    line="$(trim "$line")"
-    [ -n "$line" ] && repo_review_platforms+=("$line")
-  done < <(WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_platforms "$config_file")
+if [ "$review_lifecycle_duplicate_warnings_emitted" -eq 0 ]; then
+  WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 emit_review_lifecycle_duplicate_warnings "$config_file" || exit 2
+  review_lifecycle_duplicate_warnings_emitted=1
 fi
+resolved_repo_platforms="$(WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_platforms "$config_file")" || exit 2
+while IFS= read -r line; do
+  line="$(trim "$line")"
+  [ -n "$line" ] && repo_review_platforms+=("$line")
+done <<< "$resolved_repo_platforms"
 
 if [ "${#platforms[@]}" -eq 0 ] && [ "${#repo_review_platforms[@]}" -gt 0 ]; then
   platforms=("${repo_review_platforms[@]}")
@@ -13731,16 +16996,15 @@ fi
 
 if [ "${#phase_after_clean_platforms[@]}" -eq 0 ]; then
   config_file="${config_file:-$(workflow_config_file)}"
-  if [ -f "$config_file" ]; then
-    if [ "$review_lifecycle_duplicate_warnings_emitted" -eq 0 ]; then
-      WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 emit_review_lifecycle_duplicate_warnings "$config_file"
-      review_lifecycle_duplicate_warnings_emitted=1
-    fi
-    while IFS= read -r line; do
-      line="$(trim "$line")"
-      [ -n "$line" ] && phase_after_clean_platforms+=("$line")
-    done < <(WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_phase_after_clean_platforms "$config_file")
+  if [ "$review_lifecycle_duplicate_warnings_emitted" -eq 0 ]; then
+    WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 emit_review_lifecycle_duplicate_warnings "$config_file" || exit 2
+    review_lifecycle_duplicate_warnings_emitted=1
   fi
+  resolved_ready_platforms="$(WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_phase_after_clean_platforms "$config_file")" || exit 2
+  while IFS= read -r line; do
+    line="$(trim "$line")"
+    [ -n "$line" ] && phase_after_clean_platforms+=("$line")
+  done <<< "$resolved_ready_platforms"
 fi
 
 print_kv REVIEW_POLICY_SOURCE "$review_policy_source"
@@ -13762,91 +17026,75 @@ reorder_expensive_reviewers_last
 
 if [ "${#platforms[@]}" -gt 0 ]; then
   require_gh
-  cd "$repo_root" || exit 1
+  workflow_command_with_safe_stderr cd "$repo_root" || exit 1
 
   if [ -z "$branch_name" ]; then
-    if ! branch_name="$(gh pr view "$pr_number" --json headRefName --jq '.headRefName')"; then
-      echo "ERROR: could not resolve PR #$pr_number head branch." >&2
+    if ! branch_name="$(workflow_command_with_safe_stderr gh pr view "$pr_number" --json headRefName --jq '.headRefName')"; then
+      workflow_diagnostic "ERROR: could not resolve PR #$pr_number head branch." >&2
       exit 1
     fi
   fi
 fi
 
-# Branch-type-aware timeout: spec/* and implementation-plan/* branches produce
-# REASON=no_check_run immediately when Devin has no trigger condition (non-implementation
-# branches). Waiting the full 1200-second default wastes orchestrator budget.
-# Apply a bounded doc-branch max_wait / poll_interval=30 default when the caller
-# did not pass --max-wait / --poll-interval explicitly. poll_interval must be
-# less than max_wait so the per-loop timeout check can fire within the budget.
-if [ "$max_wait_explicit" -eq 0 ]; then
-  case "$branch_name" in
-    spec/*|implementation-plan/*)
-      max_wait="$(doc_branch_default_max_wait)"
-      if [ "$poll_interval_explicit" -eq 0 ]; then
-        poll_interval="$(doc_branch_default_poll_interval "$max_wait")"
-      fi
-      ;;
-  esac
-fi
-
-if codex_github_defaults_should_apply; then
-  if [ "$max_wait_explicit" -eq 0 ]; then
-    max_wait="$(codex_github_default_max_wait)"
-  fi
-  if [ "$poll_interval_explicit" -eq 0 ]; then
-    poll_interval="$(codex_github_default_poll_interval "$max_wait")"
-  fi
-fi
-
+# --- Per-platform wait budgets (#1789, plan D1/D2/D6/D7/D14) ---
+# Every platform waits for its own budget: --max-wait when given (applies to
+# all platforms, never adjusted), else review.wait_budgets.<platform> from the
+# PR-base config snapshot, else the platform's built-in default. Only Devin's
+# built-in default is shortened to PR_REVIEW_LOOP_DOC_MAX_WAIT on spec/* and
+# implementation-plan/* branches (the only platform that does not review
+# them); every other platform, local-ai-reviewer included, keeps its own
+# budget there. Poll intervals are resolved per platform at each dispatch
+# (reviewer_poll_interval_resolve).
+#
 # Large-diff poll-window extension.
 # CodeRabbit takes significantly longer to post its review on large-diff PRs
-# (e.g. release PRs with hundreds of changed files). The default max_wait=1200 s
-# was calibrated for typical feature PRs and is too short for large release diffs:
-# during release v0.27.0 (PR #665, 185-file diff), the loop returned RESULT=clean
-# before CodeRabbit finished posting 16 findings.
-#
-# When the caller did not pass --max-wait explicitly, fetch the PR's changed-files
-# count and extend max_wait to LARGE_DIFF_MAX_WAIT (default 2400 s) when the count
-# exceeds LARGE_DIFF_THRESHOLD (default 50 files). A case guard excludes spec/* and
-# implementation-plan/* branches — those are already handled by the branch-type-aware
-# timeout block above and must not have their bounded doc-branch budget overridden.
+# (e.g. release PRs with hundreds of changed files): during release v0.27.0
+# (PR #665, 185-file diff), the loop returned RESULT=clean before CodeRabbit
+# finished posting 16 findings. When the caller did not pass --max-wait and the
+# branch is not spec/* or implementation-plan/*, fetch the PR's changed-files
+# count; a platform whose budget is below LARGE_DIFF_MAX_WAIT (default 2400 s)
+# is lengthened to it when the count exceeds LARGE_DIFF_THRESHOLD (default 50
+# files). The extension never shortens a budget.
 large_diff_threshold="${LARGE_DIFF_THRESHOLD:-50}"
 large_diff_max_wait="${LARGE_DIFF_MAX_WAIT:-2400}"
 if ! [[ "$large_diff_threshold" =~ ^[1-9][0-9]*$ ]]; then
-  echo "WARN: LARGE_DIFF_THRESHOLD must be a positive integer; defaulting to 50" >&2
+  workflow_diagnostic "WARN: LARGE_DIFF_THRESHOLD must be a positive integer; defaulting to 50" >&2
   large_diff_threshold=50
 fi
-if ! [[ "$large_diff_max_wait" =~ ^[1-9][0-9]*$ ]]; then
-  echo "WARN: LARGE_DIFF_MAX_WAIT must be a positive integer; defaulting to 2400" >&2
+if ! reviewer_wait_seconds_is_valid "$large_diff_max_wait"; then
+  workflow_diagnostic "WARN: LARGE_DIFF_MAX_WAIT must be a positive integer; defaulting to 2400" >&2
   large_diff_max_wait=2400
 fi
 changed_files_count=-1
 large_diff_extended=0
-if [ "$max_wait_explicit" -eq 0 ]; then
-  case "$branch_name" in
-    spec/*|implementation-plan/*)
-      # Already handled by the branch-type rule above — do not extend.
-      ;;
-    *)
-      if [ -n "$pr_number" ] && [ "${#platforms[@]}" -gt 0 ]; then
-        set +e
-        changed_files_count="$(gh api "repos/$(repo_slug)/pulls/$pr_number" \
-          --jq '.changed_files // -1' 2>/dev/null)"
-        set -e
-        if ! [[ "${changed_files_count:-}" =~ ^-?[0-9]+$ ]]; then
-          echo "WARN: failed to fetch changed_files count for PR #$pr_number — skipping large-diff extension" >&2
-          changed_files_count=-1
-        fi
-        if [ "$changed_files_count" -ge 0 ] && [ "$changed_files_count" -gt "$large_diff_threshold" ]; then
-          if [ "$large_diff_max_wait" -gt "$max_wait" ]; then
-            echo "INFO: PR #$pr_number has ${changed_files_count} changed files (threshold: ${large_diff_threshold}) — extending max_wait from ${max_wait}s to ${large_diff_max_wait}s for large-diff poll window" >&2
-            max_wait="$large_diff_max_wait"
-            large_diff_extended=1
-          fi
-        fi
-      fi
-      ;;
-  esac
+if [ -z "$max_wait_override" ] && ! reviewer_wait_branch_is_documentation "$branch_name"; then
+  if [ -n "$pr_number" ] && [ "${#platforms[@]}" -gt 0 ]; then
+    set +e
+    changed_files_count="$(gh api "repos/$(repo_slug)/pulls/$pr_number" \
+      --jq '.changed_files // -1' 2>/dev/null)"
+    set -e
+    if ! [[ "${changed_files_count:-}" =~ ^-?[0-9]+$ ]]; then
+      workflow_diagnostic "WARN: failed to fetch changed_files count for PR #$pr_number — skipping large-diff extension" >&2
+      changed_files_count=-1
+    fi
+  fi
+fi
+
+platform_wait_budgets_summary=""
+if [ "${#platforms[@]}" -gt 0 ]; then
+  reviewer_wait_budget_config_warnings
+  reviewer_wait_budget_cache_fill ${platforms[@]+"${platforms[@]}"}
+  _wb_index=0
+  while [ "$_wb_index" -lt "${#reviewer_wait_budget_cache_platforms[@]}" ]; do
+    read -r _wb_seconds _wb_source _wb_adjustment <<< "${reviewer_wait_budget_cache_values[$_wb_index]}"
+    if [ "$_wb_adjustment" = "large_diff" ]; then
+      large_diff_extended=1
+      workflow_diagnostic "INFO: PR #$pr_number has ${changed_files_count} changed files (threshold: ${large_diff_threshold}) — extending the ${reviewer_wait_budget_cache_platforms[$_wb_index]} wait budget to ${_wb_seconds}s for large-diff poll window" >&2
+    fi
+    _wb_index=$((_wb_index + 1))
+  done
+  unset _wb_index _wb_seconds _wb_source _wb_adjustment
+  platform_wait_budgets_summary="$(reviewer_wait_budgets_summary ${platforms[@]+"${platforms[@]}"})"
 fi
 
 # Step 7b regression-label auto-restore (implementation PRs only).
@@ -13917,16 +17165,29 @@ loop_head_sha=""
 if [ -n "$pr_number" ]; then
   if ! loop_head_sha="$(gh pr view "$pr_number" --json headRefOid --jq '.headRefOid' 2>/dev/null)"; then
     loop_head_sha=""
-    echo "WARN: could not read the PR head before dispatching reviewers; POST_CLEAN_HEAD_SHA will be empty and Protocol 91 Check 0.6 will refuse this verdict" >&2
+    workflow_diagnostic "WARN: could not read the PR head before dispatching reviewers; POST_CLEAN_HEAD_SHA will be empty and Protocol 91 Check 0.6 will refuse this verdict" >&2
   fi
+fi
+if [ -n "$retry_local_review_head" ] && [ "$retry_local_review_head" != "$loop_head_sha" ]; then
+  print_kv RESULT escalate
+  print_kv REASON local_review_retry_head_mismatch
+  exit 2
 fi
 # Per-platform result tokens for the PR summary comment.
 # Each entry is "platform_name:display_token" (e.g. "haystack:unavailable").
 declare -a platform_result_tokens=()
+# #2116: valid human overrides applied in this run (JSON objects), for the
+# summary comment's audit section.
+declare -a human_override_records=()
 # Per-platform reviewed heads for head-evidence surfaces (issue #1648).
 declare -a platform_reviewed_heads=()
 # Per-platform raw outcomes for missed-finding telemetry (issue #1651).
 declare -a platform_result_records=()
+# Per-platform budget, request, and latency records (#1789, plan D12): one
+# JSON object per evaluated platform, for the summary's Reviewer timing
+# section and the waiting-result keys.
+declare -a platform_timing_records=()
+reviewer_loop_timing_pending=0
 # Parallel platform outputs for path extraction when building missed_findings.
 declare -a platform_blocking_outputs=()
 missed_findings_json='[]'
@@ -13941,12 +17202,19 @@ expensive_gate_last_head=""
 # Per-platform review-policy status notes for the PR summary comment. Haystack
 # emits these from `pr-status`; other platforms normally leave this empty.
 declare -a platform_policy_status_notes=()
-# Compare-mode: track the first blocking platform seen so later clean platforms
-# do not overwrite the aggregate. These variables are set once and never reset.
+# Compare-mode: track the first blocking platform seen. These variables are set
+# once and never reset; they gate the #1656 second pass in compare mode, mark
+# that some platform blocked (so reviewer_loop_compare_restore_aggregate applies
+# the #1789 D10 precedence), and are its defensive fallback.
 compare_first_blocking_result=""
 compare_first_blocking_reason=""
 compare_first_blocking_output=""
 compare_first_blocking_status=0
+# Loop-level gate outcome (#1789, BR 5 / plan D10): set to the aggregate_result a
+# gate (pre-dispatch expensive gate, #1656 second pass, ready-phase preflight,
+# ensure_pr_ready) produced when it broke the platform loop. A gate escalation
+# keeps precedence over every platform row in the compare restore.
+reviewer_loop_gate_break_result=""
 phase_after_clean_enabled=0
 phase_after_clean_started=0
 phase_after_clean_net_new_blocker=0
@@ -13960,6 +17228,8 @@ local_second_pass_failed_head_record=""
 local_blocker_confirmation=0
 local_blocker_confirmation_reason="not_required"
 local_blocker_confirmation_result=""
+local_second_pass_failed_kind_record=""
+local_second_pass_failed_evidence_record=""
 reviewer_loop_platform_loop_should_break=0
 reviewer_loop_last_platform_result=""
 reviewer_loop_last_platform_reason=""
@@ -13990,6 +17260,9 @@ print_kv PHASE_AFTER_CLEAN_ENABLED "$phase_after_clean_enabled"
   print_kv PHASE_AFTER_CLEAN_PLATFORM_LIST "$(IFS=,; printf '%s' "${phase_after_clean_platforms[*]}")"
 print_kv CHANGED_FILES_COUNT "${changed_files_count:--1}"
 [ "$large_diff_extended" -eq 1 ] && print_kv LARGE_DIFF_EXTENDED 1
+# Per-platform wait budgets (#1789, plan D7):
+# <platform>:<seconds>:<source>[:<adjustment>],…
+[ -n "$platform_wait_budgets_summary" ] && print_kv PLATFORM_WAIT_BUDGETS "$platform_wait_budgets_summary"
 # Reviewer cycle cap telemetry (#1502, dual-cap): CYCLE_COUNT is the number
 # of fixer dispatches already issued THIS ORCHESTRATION RUN (resets to 0 at
 # each run boundary — see RUN_ID above); TOTAL_CYCLE_COUNT is the same
@@ -14019,7 +17292,20 @@ reviewer_loop_stage_skip_resolve "$pr_number"
 print_kv STAGE_SKIP_ENABLED "$stage_skip_enabled"
 [ -n "$stage_skip_disabled_reason" ] && print_kv STAGE_SKIP_DISABLED_REASON "$stage_skip_disabled_reason"
 
+# --- Automatic re-wait state (#1789, plan D11) ---
+# Once per invocation, after loop_head_sha is read: fresh, rewait (this run id
+# already waited on this head with no verdict), or untracked. In rewait mode
+# the handlers adopt the request this loop recorded instead of posting a new
+# one (reviewer_loop_rewait_prepare_platform runs before each dispatch).
+reviewer_loop_recorded_request_found=0
+reviewer_loop_recorded_request_ref=""
+reviewer_loop_recorded_requested_at=""
+reviewer_loop_rewait_resolve "$pr_number"
+
+reviewer_loop_prepare_local_retry "$pr_number"
+
 for index in "${!platforms[@]}"; do
+  [ "$local_retry_preparation_failed" -eq 0 ] || break
   platform_index=$((index + 1))
   platform_name="${platforms[$index]}"
 
@@ -14031,6 +17317,7 @@ for index in "${!platforms[@]}"; do
       if reviewer_loop_second_local_pass_before_ready_gate "$pr_number"; then
         :
       else
+        reviewer_loop_gate_break_result="$aggregate_result"
         break
       fi
       # Issue #1649: preflight expensive ready-phase gates BEFORE gh pr ready.
@@ -14060,7 +17347,7 @@ for index in "${!platforms[@]}"; do
           # EXPENSIVE_GATE_RESULT=dispatched/forced (or any new enum value) into
           # the machine-consumed stdout contract / summary / history. Deferrals
           # still emit the full EXPENSIVE_GATE_* block below.
-          echo "INFO: expensive-gate ready preflight passed for ${_eg_plat} (earlier_buckets); full gate still runs before dispatch" >&2
+          workflow_diagnostic "INFO: expensive-gate ready preflight passed for ${_eg_plat} (earlier_buckets); full gate still runs before dispatch" >&2
           expensive_gate_last_platform=""
           expensive_gate_last_result=""
           expensive_gate_last_reason=""
@@ -14071,18 +17358,22 @@ for index in "${!platforms[@]}"; do
         printf '%s\n' "$expensive_gate_output"
         if [ "$expensive_gate_status" -ne 0 ]; then
           last_platform="$_eg_plat"
-          if [ "${expensive_gate_last_result:-}" = "deferral_cap" ]; then
+          if [ "${expensive_gate_last_result:-}" = "deferral_cap" ] \
+              || [ "${expensive_gate_last_result:-}" = "config_error" ]; then
             aggregate_result="escalate"
             _eg_escalation="$(kv_value_default EXPENSIVE_GATE_ESCALATION "$expensive_gate_output" "")"
-            if [ "$_eg_escalation" = "expensive_gate_deferral_budget_unreadable" ]; then
-              aggregate_reason="expensive_gate_deferral_budget_unreadable"
-            else
-              aggregate_reason="expensive_gate_deferral_cap"
-            fi
+            case "$_eg_escalation" in
+              expensive_gate_deferral_budget_unreadable|expensive_gate_local_reviewer_not_configured)
+                aggregate_reason="$_eg_escalation"
+                ;;
+              *)
+                aggregate_reason="expensive_gate_deferral_cap"
+                ;;
+            esac
             unset _eg_escalation
             aggregate_output="$(printf 'RESULT=escalate\nREASON=%s\nCOMMENT_COUNT=0\nBLOCKING_COUNT=0\nSUGGESTION_COUNT=0\n' "$aggregate_reason")"
             aggregate_status=2
-            platform_result_tokens+=("${_eg_plat}:deferred (${expensive_gate_last_reason:-cap})")
+            platform_result_tokens+=("${_eg_plat}:${expensive_gate_last_result/deferral_cap/deferred} (${expensive_gate_last_reason:-cap})")
           else
             aggregate_result="needs_fixes"
             aggregate_reason="expensive_gate_deferred"
@@ -14099,6 +17390,7 @@ for index in "${!platforms[@]}"; do
       unset _eg_i _eg_plat
       if [ "$_eg_ready_preflight_failed" -eq 1 ]; then
         unset _eg_ready_preflight_failed
+        reviewer_loop_gate_break_result="$aggregate_result"
         break
       fi
       unset _eg_ready_preflight_failed
@@ -14129,6 +17421,7 @@ for index in "${!platforms[@]}"; do
           aggregate_output="$(printf 'RESULT=escalate\nREASON=ready_for_review_failed\nCOMMENT_COUNT=0\nBLOCKING_COUNT=0\nSUGGESTION_COUNT=0\n')"
         fi
         aggregate_status=2
+        reviewer_loop_gate_break_result="escalate"
         break
       fi
       unset ready_status
@@ -14143,10 +17436,19 @@ for index in "${!platforms[@]}"; do
     replay) continue ;;
   esac
 
+  # Per-platform budget and poll interval (#1789, plan D7/D14).
+  read -r platform_max_wait platform_budget_source platform_budget_adjustment < <(reviewer_wait_budget_for_platform "$platform_name")
+  platform_poll_interval="$(reviewer_poll_interval_resolve "$platform_name" "$platform_max_wait")"
+  reviewer_loop_rewait_prepare_platform "$platform_name"
+  # Fresh-mode trigger reuse reads the requests recorded for the loop head (D15).
+  reviewer_loop_head_refs_prepare_platform "$platform_name" "$pr_number"
+  # Wait start immediately before the dispatch, end immediately after (D12).
+  reviewer_loop_timing_begin "$platform_max_wait" "$platform_budget_source" "$platform_budget_adjustment"
   set +e
-  platform_output="$(run_platform_review "$platform_name" "$pr_number" "$branch_name" "$poll_interval" "$max_wait")"
+  platform_output="$(run_platform_review "$platform_name" "$pr_number" "$branch_name" "$platform_poll_interval" "$platform_max_wait")"
   platform_status=$?
   set -e
+  reviewer_loop_timing_end
 
   reviewer_loop_platform_loop_should_break=0
   _platform_result="$(kv_value_default RESULT "$platform_output" skipped)"
@@ -14175,9 +17477,8 @@ done
 # hasReviewSummary check is satisfied automatically. The comment body matches
 # the regex used by workflow-next-action.sh and Protocol 90 Step 5.1:
 #   "Automated Reviewer Loop Summary|Reviewer Loop Summary|No blocking PR feedback"
-# Post on `clean`, `escalate`, and `needs_fixes` exits. The summary comment is
-# updated in place, so posting on fixable `needs_fixes` cycles does not create
-# duplicates and prevents stale clean summaries from masking active findings.
+# Post on `clean`, `escalate`, and `needs_fixes` exits. Each new cumulative
+# summary preserves earlier evidence and names the latest findings.
 # `skipped` exits (no platforms configured) also do not post per protocol spec.
 post_reviewer_loop_completion_guard_status() {
   local repo="$1"
@@ -14249,7 +17550,13 @@ _post_review_summary() {
       result_line="escalated (${reason:-unknown})"
       ;;
     waiting_on_reviewer)
-      result_line="waiting_on_reviewer (${reason:-codex-github-review-pending}) — current-head review trigger posted; reviewer has not returned terminal evidence yet"
+      if reviewer_loop_reason_in_list "$reason" ${REVIEWER_LOOP_NO_VERDICT_REASONS[@]+"${REVIEWER_LOOP_NO_VERDICT_REASONS[@]}"}; then
+        # #1789 (plan D12): waited seconds, budget and source, and either "no
+        # reviewer failure was detected" or the failure-evidence clause.
+        result_line="$(reviewer_loop_no_verdict_result_line "$reason")"
+      else
+        result_line="waiting_on_reviewer (${reason:-codex-github-review-pending}) — current-head review trigger posted; reviewer has not returned terminal evidence yet"
+      fi
       ;;
     skipped)
       result_line="skipped — no GitHub reviewers configured in review.on_draft.github or review.on_ready.github"
@@ -14318,7 +17625,7 @@ _ADVISORY_ENTRY_LINES_
   fi
 
   # Step 7b regression-label assertion (clean path, implementation PRs only).
-  # When the reviewer loop exits clean for a feature/fix/refactor/hotfix branch,
+  # When the reviewer loop exits clean for an implementation branch,
   # the next required step is Step 7b (apply ready-for-regression before Step 8).
   # Check whether the label is already present and append a warning to the summary
   # comment if it is missing. This makes the missing label visible to agents and
@@ -14327,12 +17634,16 @@ _ADVISORY_ENTRY_LINES_
   # the script's exit code or prevent the summary comment from being posted.
   local regression_label_section=""
   if [ "$result" = "clean" ]; then
-    case "${branch_name:-}" in
-      feature/*|fix/*|refactor/*|hotfix/*)
+    # Implementation-ness comes from branch_prefix() (#2183), so feat/* and
+    # backport/* PRs get the same Step 7b assertion.
+    local _step7b_branch_class="other"
+    workflow_branch_is_implementation "${branch_name:-}" && _step7b_branch_class="implementation"
+    case "$_step7b_branch_class" in
+      implementation)
         local _has_regression_label
         _has_regression_label="$(gh pr view "$pr_number" --json labels \
           --jq '[.labels[].name] | any(. == "ready-for-regression")' 2>/dev/null)" \
-          || { echo "WARN: gh pr view failed for ready-for-regression check (PR ${pr_number}); label check skipped" >&2; _has_regression_label=""; }
+          || { workflow_diagnostic "WARN: gh pr view failed for ready-for-regression check (PR ${pr_number}); label check skipped" >&2; _has_regression_label=""; }
         if [ "${_has_regression_label:-}" = "false" ]; then
           regression_label_section="
 
@@ -14375,6 +17686,10 @@ Protocol 91 Step 7b requires this label on all \`${branch_name%%/*}/*\` PRs afte
 $(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_heads[@]}")"
   fi
 
+  # #1789 (plan D12): per-platform budget, source, request time, and latency.
+  local reviewer_timing_section=""
+  reviewer_timing_section="$(reviewer_loop_timing_summary_section)"
+
   local expensive_gate_section=""
   if [ -n "${expensive_gate_last_result:-}" ]; then
     case "${expensive_gate_last_result}" in
@@ -14387,6 +17702,11 @@ $(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_h
         expensive_gate_section="
 
 **Expensive reviewer gate:** ${expensive_gate_last_platform} — deferral cap reached (${expensive_gate_last_reason}) at head \`${expensive_gate_last_head}\`. Escalating so a human can unblock."
+        ;;
+      config_error)
+        expensive_gate_section="
+
+**Expensive reviewer gate:** ${expensive_gate_last_platform} — configuration error (${expensive_gate_last_reason}) at head \`${expensive_gate_last_head}\`. This platform requires \`local-ai-reviewer\` in \`review.on_draft.github\` or \`review.on_ready.github\`, and no retry can change that, so the loop escalates now instead of deferring. Add \`local-ai-reviewer\` to the effective config, remove the expensive platform, or set \`PR_REVIEW_LOOP_FORCE_EXPENSIVE_REVIEWERS=1\` for a justified one-off run."
         ;;
       forced)
         expensive_gate_section="
@@ -14434,6 +17754,12 @@ $(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_h
     local_blocker_confirmation_section="
 
 **Local blocker confirmation:** ${local_blocker_confirmation_reason:-unknown}${local_blocker_confirmation_result:+ → ${local_blocker_confirmation_result}}"
+  fi
+
+  # #2116: human overrides applied in this run (audit trail).
+  local human_override_section=""
+  if declare -p human_override_records >/dev/null 2>&1 && [ "${#human_override_records[@]}" -gt 0 ]; then
+    human_override_section="$(reviewer_loop_human_override_summary_section ${human_override_records[@]+"${human_override_records[@]}"})"
   fi
 
   local phase_section=""
@@ -14498,14 +17824,8 @@ $(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_h
   # failures are visible in CI logs without being fatal.
   set +e
 
-  # Update-in-place: find an existing script-posted summary comment and edit it
-  # rather than creating a new one. This prevents redundant intermediate summary
-  # comments when the orchestrator invokes the script multiple times (e.g. once
-  # per fix cycle). Only one "Automated Reviewer Loop Summary" comment should
-  # ever exist on the PR timeline at a time.
-  # The marker string "*Posted automatically by `pr-review-loop.sh`.*" is unique
-  # to this script and is present in every comment it posts.
-  local _existing_comment_id=""
+  # Reconcile all immutable snapshots, then create a new cumulative comment.
+  # Never update or delete previous comments or review evidence.
   local _existing_comment_body=""
   local _repo
   local _existing_comment_record=""
@@ -14518,11 +17838,10 @@ $(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_h
   # still never actually recorded. A later "clean" cycle's OWN posting-time
   # history_select_summary_record's deliberate render-continuity fallback is used
   # ONLY for missed-finding derivation input (_mf_prior_payload), never for the
-  # comment id/body chosen for update-in-place — mixing newest id with an older
-  # substituted body would patch over unappendable latest history (AC-7a).
+  # cumulative history used for persistence or cycle counting (AC-7a).
   local _existing_read_failed=0
   _repo="$(repo_slug 2>/dev/null)" \
-    || { echo "WARN: repo_slug failed in _post_review_summary; will post new comment without update-in-place check" >&2; _repo=""; _existing_read_failed=1; }
+    || { workflow_diagnostic "WARN: repo_slug failed in _post_review_summary; summary history is unavailable" >&2; _repo=""; _existing_read_failed=1; }
   if [ -n "$_repo" ]; then
     _existing_comment_record="$(
       set -o pipefail
@@ -14530,13 +17849,12 @@ $(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_h
         | reviewer_loop_history_select_latest_summary_record
     )" \
       || {
-        echo "WARN: failed to fetch existing summary comments for PR ${pr_number}; will create a new comment with unavailable history" >&2
+        workflow_diagnostic "WARN: failed to fetch existing summary comments for PR ${pr_number}; will create a new comment with unavailable history" >&2
         _existing_comment_record=""
         _existing_comment_body="$(reviewer_loop_history_unavailable_stub_body comment_read_failed)"
         _existing_read_failed=1
       }
     if [ -n "$_existing_comment_record" ]; then
-      _existing_comment_id="$(printf '%s\n' "$_existing_comment_record" | jq -r '.id // empty' 2>/dev/null)" || _existing_comment_id=""
       _existing_comment_body="$(printf '%s\n' "$_existing_comment_record" | jq -r '.body // ""' 2>/dev/null)" || _existing_comment_body=""
     fi
   fi
@@ -14564,7 +17882,7 @@ $(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_h
   _mf_prior_payload="$_prior_payload"
   if [ "$(printf '%s\n' "$_prior_payload" | jq -r '.history_status // "available"')" = "unavailable" ] \
       || { [ -z "$_prior_history_json" ] \
-           && printf '%s\n' "$_existing_comment_body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; }; then
+           && grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$_existing_comment_body"; }; then
     local _mf_fallback_record="" _mf_fallback_body="" _mf_fallback_json=""
     if [ -n "$_repo" ]; then
       _mf_fallback_record="$(
@@ -14632,7 +17950,7 @@ ${_attr_line}"
       _hist_append_safe=0
       _hist_unavail_reason="$(printf '%s\n' "$_prior_payload" | jq -r '.history_unavailable_reason // "prior_unavailable"')"
     fi
-  elif printf '%s\n' "$_existing_comment_body" | grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER"; then
+  elif grep -Fq "$REVIEWER_LOOP_HISTORY_MARKER" <<< "$_existing_comment_body"; then
     _hist_append_safe=0
     _hist_unavail_reason="missing_history_json"
   fi
@@ -14652,6 +17970,12 @@ ${_attr_line}"
     missed_findings_section=""
     missed_finding_telemetry_section="
 **Missed-finding telemetry:** could not be recorded this round (${_hist_unavail_reason:-unknown}). Existing reviewer-loop history was left unchanged."
+  fi
+
+  if [ "$_hist_append_safe" -eq 0 ] || [ "$_existing_read_failed" -eq 1 ]; then
+    workflow_diagnostic "WARN: cumulative reviewer-loop history unavailable; no summary written" >&2
+    set -e
+    return 1
   fi
 
   local _display_missed_findings_json='[]'
@@ -14682,7 +18006,7 @@ ${_attr_line}"
 **Result:** ${result_line}
 **Platforms:** ${platform_list:-none}${policy_status_section}
 **Findings:** ${blocking} blocking, ${suggestions} suggestions
-${local_blocking_findings_section}${small_findings_section}${missed_findings_section}${attribution_section}${missed_finding_telemetry_section}${head_evidence_section}${expensive_gate_section}${local_infrastructure_section}${second_local_pass_section}${local_blocker_confirmation_section}${phase_section}${compare_section}${advisory_section}${advisory_checks_section}${strict_spec_summary_section}${strict_plan_summary_section}${regression_label_section}
+${local_blocking_findings_section}${small_findings_section}${missed_findings_section}${attribution_section}${missed_finding_telemetry_section}${head_evidence_section}${reviewer_timing_section}${expensive_gate_section}${local_infrastructure_section}${second_local_pass_section}${human_override_section}${local_blocker_confirmation_section}${phase_section}${compare_section}${advisory_section}${advisory_checks_section}${strict_spec_summary_section}${strict_plan_summary_section}${regression_label_section}
 
 *Posted automatically by \`pr-review-loop.sh\`.*
 EOF
@@ -14693,31 +18017,14 @@ EOF
     "$phase_enabled" "$phase_platform_list" "$phase_started" \
     "$phase_net_new_blocker" "$phase_blocking_platform")"
 
-  local _patch_payload
-  _patch_payload="$(jq -n --arg body "$comment_body" '{body: $body}')"
-  local _comment_posted=0
-  if [ -n "$_existing_comment_id" ]; then
-    # Edit the existing comment in place; fall back to creating a new comment
-    # if the PATCH fails (e.g. comment was deleted or a transient API error).
-    if gh api "repos/$_repo/issues/comments/$_existing_comment_id" \
-        --method PATCH \
-        --input - <<< "$_patch_payload" >/dev/null 2>&1; then
-      _comment_posted=1
-    else
-      echo "WARN: failed to update existing summary comment ${_existing_comment_id} for PR ${pr_number}; falling back to create" >&2
-    fi
+  local _comment_posted=0 _body_tmpfile
+  _body_tmpfile="$(mktemp)"
+  if [ -n "$_repo" ] && printf '%s' "$comment_body" >"$_body_tmpfile" && reviewer_loop_history_publish "$_repo" "$pr_number" "$_body_tmpfile"; then
+    _comment_posted=1
+  else
+    workflow_diagnostic "WARN: reviewer-loop summary write/readback unavailable for PR ${pr_number}" >&2
   fi
-  if [ "$_comment_posted" -eq 0 ]; then
-    local _body_tmpfile
-    _body_tmpfile="$(mktemp)"
-    printf '%s' "$comment_body" > "$_body_tmpfile"
-    if gh pr comment "$pr_number" --body-file "$_body_tmpfile" >/dev/null 2>&1; then
-      _comment_posted=1
-    else
-      echo "WARN: failed to post reviewer loop summary comment for PR ${pr_number}" >&2
-    fi
-    rm -f "$_body_tmpfile"
-  fi
+  rm -f "$_body_tmpfile"
 
   if [ "$_comment_posted" -eq 1 ] && [ "$_existing_read_failed" -eq 0 ]; then
     if ! post_reviewer_loop_completion_guard_status \
@@ -14730,8 +18037,8 @@ EOF
 
   set -e
 
-  # Persistence failure signal (#1502 dual-cap follow-up): when BOTH the
-  # PATCH and the create-fallback fail, this cycle's reviewer_loop_history.v1
+  # Persistence failure signal (#1502 dual-cap follow-up): when creation or
+  # independent readback fails, this cycle's reviewer_loop_history.v1
   # entry (built by reviewer_loop_history_append_to_summary above and folded
   # into $comment_body) was never actually written to the PR. If the caller
   # does not react to this, the next invocation's reviewer_loop_resolve_
@@ -14755,13 +18062,24 @@ EOF
   # refuses to append onto) even though the comment POST succeeded — the
   # write succeeding is not sufficient evidence that this cycle is
   # actually countable.
-  if [ "$_comment_posted" -eq 0 ] || [ "$_existing_read_failed" -eq 1 ]; then
+  #
+  # When the summary comment was written, refresh PR policy via
+  # workflow_dispatch (#1998) even if ledger persistence later fails closed:
+  # the comment on the PR is what the guard reads.
+  if [ "$_comment_posted" -eq 1 ]; then
+    reviewer_loop_dispatch_pr_policy "$pr_number" "${_repo:-}"
+  fi
+  if [ "$_comment_posted" -eq 0 ] || [ "$_existing_read_failed" -eq 1 ] || [ "$_hist_append_safe" -eq 0 ]; then
     return 1
   fi
   return 0
 }
 
 if [ -z "$last_platform" ]; then
+  local_ai_head_evidence_output="$(reviewer_loop_emit_local_ai_head_evidence_keys)" || {
+    printf 'configuration: configuration validation error; key=review.on_draft.runner\n' >&2
+    exit 2
+  }
   print_kv LOCAL_SECOND_PASS 0
   print_kv LOCAL_SECOND_PASS_REASON not_required
   print_kv LOCAL_BLOCKER_CONFIRMATION 0
@@ -14776,26 +18094,20 @@ if [ -z "$last_platform" ]; then
   print_kv UNRESOLVED_THREAD_COUNT 0
   _post_review_summary "skipped" "not_configured" "none" "0" "0" "" "" "0" "" "0" "0" "" "0"
   sync_reviewer_failed_label "$pr_number" 0
-  reviewer_loop_emit_local_ai_head_evidence_keys
+  printf '%s\n' "$local_ai_head_evidence_output"
   exit 0
 fi
 
-# --- Compare mode: restore first-blocking aggregate, emit output, write metrics ---
-# When compare mode is active, all platforms ran to completion. Later clean platforms
-# may have overwritten aggregate_result after the first blocking platform set it.
-# Restore the first-blocking state now to ensure the overall result is identical to
-# what normal mode would have produced (BR-1: first blocking platform in config order
-# governs).
+# --- Compare mode: select the governing aggregate, emit output, write metrics ---
+# When compare mode is active, all platforms ran to completion, so later
+# platforms may have overwritten aggregate_result. The overall result is now
+# chosen by the cross-platform precedence (#1789, plan D10): Reviewer failed,
+# then findings, then No verdict yet, then clean/skipped, ties to the earliest
+# platform in evaluation order (reviewer_loop_compare_restore_aggregate).
 if [ "$compare_mode" -eq 1 ] && [ "${#compare_verdicts[@]}" -gt 0 ]; then
-  # Restore aggregate from the first blocking platform, if any.
-  if [ -n "$compare_first_blocking_result" ]; then
-    aggregate_result="$compare_first_blocking_result"
-    aggregate_reason="$compare_first_blocking_reason"
-    aggregate_output="$compare_first_blocking_output"
-    aggregate_status=$compare_first_blocking_status
-  fi
-  # aggregate_result is now clean/skipped (if no platform blocked) or the result
-  # of the first blocking platform in config order.
+  reviewer_loop_compare_restore_aggregate
+  # aggregate_result is now clean/skipped (if no platform blocked) or the
+  # highest-precedence platform outcome.
 
   # Emit compare-mode key=value output lines.
   print_kv COMPARE_MODE 1
@@ -14871,7 +18183,7 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
       thread_check_status=$?
       set -e
       if [ "$thread_check_status" -eq 3 ] && [ "$thread_audit_attempt" -le "$thread_audit_max_retries" ]; then
-        echo "WARN: check_unresolved_threads GraphQL failure (aggregate gate, attempt $thread_audit_attempt/$thread_audit_max_retries) — retrying" >&2
+        workflow_diagnostic "WARN: check_unresolved_threads GraphQL failure (aggregate gate, attempt $thread_audit_attempt/$thread_audit_max_retries) — retrying" >&2
         sleep 5
         continue
       fi
@@ -14881,7 +18193,7 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
       # Exit 2 = page-cap exceeded. Escalate: the audit was incomplete so we cannot
       # confirm threads past page 10 are resolved. This is not a fixable finding —
       # sending it through the fixer loop is pointless. Hard-stop for human inspection.
-      echo "WARN: check_unresolved_threads exceeded page cap — escalating for manual inspection" >&2
+      workflow_diagnostic "WARN: check_unresolved_threads exceeded page cap — escalating for manual inspection" >&2
       aggregate_result="escalate"
       aggregate_reason="unresolved_thread_check_incomplete"
       unresolved_thread_count=-1
@@ -14890,7 +18202,7 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
       # Escalate: we cannot confirm threads are resolved, so RESULT=clean must not be
       # emitted. Never degrade gracefully — a silent bypass of the thread audit can
       # allow PRs with unresolved review threads to be labeled ready-for-human-review.
-      echo "ERROR: check_unresolved_threads failed (exit $thread_check_status, $thread_audit_attempt attempts / $thread_audit_max_retries retries) — escalating (thread audit required)" >&2
+      workflow_diagnostic "ERROR: check_unresolved_threads failed (exit $thread_check_status, $thread_audit_attempt attempts / $thread_audit_max_retries retries) — escalating (thread audit required)" >&2
       aggregate_result="escalate"
       aggregate_reason="review_thread_audit_failed"
       unresolved_thread_count=-1
@@ -14933,7 +18245,7 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
     if [ "$(printf '%s' "$_sf_terminal_json" | jq -r '.small_findings_stop // false')" = "true" ]; then
       aggregate_status=0
       small_findings_stop=1
-      echo "INFO: small-findings stop — ${small_findings_rounds}/${small_findings_required_rounds} consecutive rounds only touched small non-shipped findings on the current head; strict thread audit found zero unresolved threads" >&2
+      workflow_diagnostic "INFO: small-findings stop — ${small_findings_rounds}/${small_findings_required_rounds} consecutive rounds only touched small non-shipped findings on the current head; strict thread audit found zero unresolved threads" >&2
     fi
     unset reviewer_loop_latest_summary_body _sf_terminal_json
   fi
@@ -14991,9 +18303,9 @@ if [ "$aggregate_result" = "clean" ] \
   print_kv POST_CLEAN_SETTLE_QUIET_SECONDS "$settle_quiet"
   print_kv POST_CLEAN_REQUIRE_REVIEW "$settle_require_review"
   if [ "$settle_require_review" -eq 1 ]; then
-    echo "INFO: post-clean settle — awaiting a submitted review for this HEAD, then ${settle_quiet}s of silence (max ${settle_window}s), polling every ${settle_poll}s" >&2
+    workflow_diagnostic "INFO: post-clean settle — awaiting a submitted review for this HEAD, then ${settle_quiet}s of silence (max ${settle_window}s), polling every ${settle_poll}s" >&2
   else
-    echo "INFO: post-clean settle — requiring ${settle_quiet}s of platform silence (max ${settle_window}s), polling every ${settle_poll}s" >&2
+    workflow_diagnostic "INFO: post-clean settle — requiring ${settle_quiet}s of platform silence (max ${settle_window}s), polling every ${settle_poll}s" >&2
   fi
   # since_iso for the settle probes is the HEAD commit time, not "now": a review
   # submitted between the loop starting and the settle beginning still counts as
@@ -15013,7 +18325,7 @@ if [ "$aggregate_result" = "clean" ] \
   fi
   if [ -z "$settle_head_iso" ]; then
     settle_head_iso="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-    echo "WARN: post-clean settle — head commit time unavailable; a submitted review must land after ${settle_head_iso} to count" >&2
+    workflow_diagnostic "WARN: post-clean settle — head commit time unavailable; a submitted review must land after ${settle_head_iso} to count" >&2
   fi
   settle_review_seen=0
   # The head this settle is about. Emitted as POST_CLEAN_HEAD_SHA so Protocol
@@ -15046,13 +18358,13 @@ if [ "$aggregate_result" = "clean" ] \
     set -e
 
     if [ "$late_thread_check_status" -eq 2 ]; then
-      echo "WARN: post-clean settle: check_unresolved_threads exceeded page cap — escalating" >&2
+      workflow_diagnostic "WARN: post-clean settle: check_unresolved_threads exceeded page cap — escalating" >&2
       aggregate_result="escalate"
       aggregate_reason="post_clean_recheck_thread_check_incomplete"
       late_thread_count=-1
       break
     elif [ "$late_thread_check_status" -ne 0 ]; then
-      echo "WARN: post-clean settle: check_unresolved_threads failed (exit $late_thread_check_status) — escalating" >&2
+      workflow_diagnostic "WARN: post-clean settle: check_unresolved_threads failed (exit $late_thread_check_status) — escalating" >&2
       aggregate_result="escalate"
       aggregate_reason="post_clean_recheck_thread_audit_failed"
       late_thread_count=-1
@@ -15061,7 +18373,7 @@ if [ "$aggregate_result" = "clean" ] \
 
     late_thread_count="$late_thread_check_output"
     if [ "$late_thread_count" -gt 0 ]; then
-      echo "INFO: post-clean settle — found $late_thread_count late unresolved thread(s) after ${settle_elapsed}s; switching to needs_fixes" >&2
+      workflow_diagnostic "INFO: post-clean settle — found $late_thread_count late unresolved thread(s) after ${settle_elapsed}s; switching to needs_fixes" >&2
       aggregate_result="needs_fixes"
       aggregate_reason="late_review_threads"
       reviewer_loop_append_late_thread_missed_findings "$pr_number" "$settle_repo"
@@ -15081,24 +18393,24 @@ if [ "$aggregate_result" = "clean" ] \
     if [ "$settle_activity" = "-1" ]; then
       # A failed probe is not silence. Do not let it satisfy the quiet period.
       settle_probe_failed=1
-      echo "WARN: post-clean settle: activity probe failed; not counting this interval as quiet" >&2
+      workflow_diagnostic "WARN: post-clean settle: activity probe failed; not counting this interval as quiet" >&2
     elif [ "${settle_activity:-0}" -gt 0 ]; then
       settle_activity_seen=1
       settle_quiet_elapsed=0
       settle_since="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-      echo "INFO: post-clean settle — $settle_activity new platform action(s) at ${settle_elapsed}s; quiet timer reset" >&2
+      workflow_diagnostic "INFO: post-clean settle — $settle_activity new platform action(s) at ${settle_elapsed}s; quiet timer reset" >&2
     elif [ "$settle_require_review" -eq 1 ] && [ "$settle_review_seen" -eq 0 ]; then
       # Silence before the review lands is the platform thinking, not finishing.
       # Do not let it accumulate toward the quiet period.
-      settle_review_probe="$(_bot_review_submitted_since "$settle_repo" "$pr_number" "$settle_head_iso" "$settle_head_sha" "${unresolved_bot_logins[@]}")"
+      settle_review_probe="$(_bot_review_submitted_since "$settle_repo" "$pr_number" "$settle_head_iso" "$settle_head_sha" ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
       if [ "$settle_review_probe" = "1" ]; then
         settle_review_seen=1
-        echo "INFO: post-clean settle — submitted review detected at ${settle_elapsed}s; quiet period starts now" >&2
+        workflow_diagnostic "INFO: post-clean settle — submitted review detected at ${settle_elapsed}s; quiet period starts now" >&2
       elif [ "$settle_review_probe" = "-1" ]; then
         settle_probe_failed=1
-        echo "WARN: post-clean settle: review probe failed; not counting this interval as quiet" >&2
+        workflow_diagnostic "WARN: post-clean settle: review probe failed; not counting this interval as quiet" >&2
       else
-        echo "INFO: post-clean settle — no submitted review yet at ${settle_elapsed}s of ${settle_window}s; still waiting" >&2
+        workflow_diagnostic "INFO: post-clean settle — no submitted review yet at ${settle_elapsed}s of ${settle_window}s; still waiting" >&2
       fi
     else
       settle_quiet_elapsed=$((settle_quiet_elapsed + settle_poll))
@@ -15108,7 +18420,7 @@ if [ "$aggregate_result" = "clean" ] \
   if [ "$aggregate_result" = "clean" ]; then
     if [ "$settle_quiet_elapsed" -ge "$settle_quiet" ]; then
       print_kv POST_CLEAN_SETTLED 1
-      echo "INFO: post-clean settle — platform quiet for ${settle_quiet_elapsed}s; result remains clean" >&2
+      workflow_diagnostic "INFO: post-clean settle — platform quiet for ${settle_quiet_elapsed}s; result remains clean" >&2
     else
       # The window ran out before the quiet period was satisfied. The verdict is
       # still clean (no unresolved thread was ever found) but it is weaker than
@@ -15118,10 +18430,10 @@ if [ "$aggregate_result" = "clean" ] \
       print_kv POST_CLEAN_SETTLE_TIMEOUT 1
       if [ "$settle_require_review" -eq 1 ] && [ "$settle_review_seen" -eq 0 ]; then
         print_kv POST_CLEAN_NO_SUBMITTED_REVIEW 1
-        echo "WARN: post-clean settle — window (${settle_window}s) exhausted and the platform never submitted a review for this HEAD." >&2
-        echo "  Its walkthrough comment alone does not mean it finished. Verdict is clean but UNSETTLED — re-query threads before labelling." >&2
+        workflow_diagnostic "WARN: post-clean settle — window (${settle_window}s) exhausted and the platform never submitted a review for this HEAD." >&2
+        workflow_diagnostic "  Its walkthrough comment alone does not mean it finished. Verdict is clean but UNSETTLED — re-query threads before labelling." >&2
       else
-        echo "WARN: post-clean settle — window (${settle_window}s) exhausted before ${settle_quiet}s of silence; the platform was still active. Verdict is clean but UNSETTLED." >&2
+        workflow_diagnostic "WARN: post-clean settle — window (${settle_window}s) exhausted before ${settle_quiet}s of silence; the platform was still active. Verdict is clean but UNSETTLED." >&2
       fi
     fi
     [ "$settle_probe_failed" -eq 1 ] && print_kv POST_CLEAN_ACTIVITY_PROBE_FAILED 1
@@ -15166,10 +18478,17 @@ if [ "$aggregate_result" = "clean" ] && [ -n "$pr_number" ] && [ -n "$loop_head_
   live_head_sha=""
   if live_head_sha="$(gh pr view "$pr_number" --json headRefOid --jq '.headRefOid' 2>/dev/null)" \
     && [ -n "$live_head_sha" ] && [ "$live_head_sha" != "$loop_head_sha" ]; then
-    echo "WARN: PR head moved from ${loop_head_sha} to ${live_head_sha} while this loop ran; the clean verdict describes the old head — re-run the loop for the current HEAD" >&2
+    workflow_diagnostic "WARN: PR head moved from ${loop_head_sha} to ${live_head_sha} while this loop ran; the clean verdict describes the old head — re-run the loop for the current HEAD" >&2
     aggregate_result="needs_fixes"
     aggregate_reason="head_moved_during_run"
   fi
+fi
+
+# This guard is independent of POST_CLEAN_RECHECK: comment-only reviewers can
+# change evidence even when no platform exposes a review-thread login.
+if ! reviewer_loop_final_evidence_guard; then
+  aggregate_result=escalate
+  aggregate_reason=evidence_context_unavailable
 fi
 
 if [ "$aggregate_result" != "clean" ]; then
@@ -15210,10 +18529,10 @@ fi
 # reached. A "clean" result is never overridden. An already-"escalate"
 # result keeps its own (more specific) reason rather than being relabeled.
 # This MUST run before the persistence step, compare-mode metrics-row
-# append, and the single RESULT= print below: --compare mode's own
-# contract is "the overall exit code and RESULT are identical to what
-# normal mode would produce" (see the script's usage doc), and these
-# overrides are unconditional (they also apply in --compare mode) — so the
+# append, and the single RESULT= print below: --compare mode's overall
+# exit code and RESULT follow the cross-platform precedence and then the
+# loop-level escalations (see the script's usage doc, #1789 plan D10), and
+# these overrides are unconditional (they also apply in --compare mode) — so the
 # metrics row and the printed RESULT must reflect the post-override
 # result, not a stale pre-cap value.
 #
@@ -15228,15 +18547,15 @@ if [ "$aggregate_reason" = "head_moved_during_run" ]; then
   # count it (reviewer_loop_history_entries_count excludes this reason).
   :
 elif reviewer_loop_cycle_count_unavailable_should_escalate "$lifetime_cycle_count" "$aggregate_result"; then
-  echo "WARN: reviewer cycle counts could not be read (ledger unavailable after retries) with aggregate_result=$aggregate_result — escalating (cycle_count_unavailable) rather than allowing an unbounded number of unverifiable retries" >&2
+  workflow_diagnostic "WARN: reviewer cycle counts could not be read (ledger unavailable after retries) with aggregate_result=$aggregate_result — escalating (cycle_count_unavailable) rather than allowing an unbounded number of unverifiable retries" >&2
   aggregate_result="escalate"
   aggregate_reason="cycle_count_unavailable"
 elif reviewer_loop_cap_exceeded "$cycle_count" "$max_cycles" "$aggregate_result"; then
-  echo "WARN: reviewer per-run cycle count ($cycle_count) reached max_cycles ($max_cycles) for run_id=$current_run_id with aggregate_result=$aggregate_result — escalating (max_cycles_exceeded)" >&2
+  workflow_diagnostic "WARN: reviewer per-run cycle count ($cycle_count) reached max_cycles ($max_cycles) for run_id=$current_run_id with aggregate_result=$aggregate_result — escalating (max_cycles_exceeded)" >&2
   aggregate_result="escalate"
   aggregate_reason="max_cycles_exceeded"
 elif reviewer_loop_cap_exceeded "$lifetime_cycle_count" "$max_total_cycles" "$aggregate_result"; then
-  echo "WARN: reviewer lifetime cycle count ($lifetime_cycle_count) reached max_total_cycles ($max_total_cycles) with aggregate_result=$aggregate_result — escalating (max_total_cycles_exceeded)" >&2
+  workflow_diagnostic "WARN: reviewer lifetime cycle count ($lifetime_cycle_count) reached max_total_cycles ($max_total_cycles) with aggregate_result=$aggregate_result — escalating (max_total_cycles_exceeded)" >&2
   aggregate_result="escalate"
   aggregate_reason="max_total_cycles_exceeded"
 fi
@@ -15283,6 +18602,10 @@ fi
 #
 # Skipped for "skipped" (no ledger entry is ever written for that result —
 # see the not-configured early-exit path above, which never reaches here).
+local_ai_head_evidence_output="$(reviewer_loop_emit_local_ai_head_evidence_keys)" || {
+  printf 'configuration: configuration validation error; key=review.on_draft.runner\n' >&2
+  exit 2
+}
 if [ "$aggregate_result" != "skipped" ]; then
   _post_summary_exit=0
   _post_review_summary "$aggregate_result" "$aggregate_reason" \
@@ -15295,7 +18618,7 @@ if [ "$aggregate_result" != "skipped" ]; then
     "$phase_after_clean_blocking_platform" "$pre_after_clean_only" \
     "$advisory_checks_section" || _post_summary_exit=$?
   if reviewer_loop_persist_failure_should_escalate "$_post_summary_exit" "$aggregate_result" "$aggregate_reason"; then
-    echo "WARN: reviewer-loop summary comment could not be persisted for a dispatch-triggering result ($aggregate_result) — escalating (ledger_persist_failed) rather than letting an uncounted fixer/retry dispatch happen" >&2
+    workflow_diagnostic "WARN: reviewer-loop summary write/readback unavailable ($aggregate_result) — escalating (ledger_persist_failed); readiness and fixer/retry dispatch withheld" >&2
     aggregate_result="escalate"
     aggregate_reason="ledger_persist_failed"
   fi
@@ -15321,15 +18644,18 @@ if [ "$compare_mode" -eq 1 ] && [ "${#compare_verdicts[@]}" -gt 0 ]; then
   done
   append_compare_metrics_row "${_metrics_args[@]}" 2>/dev/null && \
     _compare_metrics_appended=1 || \
-    echo "WARN: append_compare_metrics_row failed — metrics row not written" >&2
+    workflow_diagnostic "WARN: append_compare_metrics_row failed — metrics row not written" >&2
   set -e
 fi
 
-if reviewer_failed_label_required_for_result "$aggregate_result" "$aggregate_reason"; then
-  reviewer_failed_required=1
-fi
-sync_reviewer_failed_label "$pr_number" "$reviewer_failed_required"
+# #1789 (plan D9): reconcile reviewer-failed from this run's per-platform
+# failure evidence and the final aggregate — every platform-evaluating run
+# reaches this point, including one whose platforms were all replayed from the
+# ledger (#1692), so a stale label is removed once the evidence is clean.
+reviewer_loop_reconcile_reviewer_failed_label "$pr_number" "$aggregate_result" "$aggregate_reason"
 
+print_kv LOCAL_REVIEW_RETRY_HEAD "${local_review_retry_head_record:-}"
+print_kv LOCAL_REVIEW_RETRY_ATTEMPT_ID "$(printf '%s' "${local_review_retry_attempt_json:-null}" | jq -r '.id // ""')"
 print_kv LOCAL_SECOND_PASS "${local_second_pass:-0}"
 print_kv LOCAL_SECOND_PASS_REASON "${local_second_pass_reason:-not_required}"
 print_kv LOCAL_BLOCKER_CONFIRMATION "${local_blocker_confirmation:-0}"
@@ -15347,13 +18673,24 @@ print_kv PLATFORM "$last_platform"
 print_kv COMMENT_COUNT "$total_comment_count"
 print_kv BLOCKING_COUNT "$total_blocking_count"
 print_kv SUGGESTION_COUNT "$total_suggestion_count"
+# #1789 (plan D11): whether the runner may re-run Step 7 once, immediately,
+# for this No verdict yet result (available), already did (used), or cannot
+# bound the re-wait (untracked).
+if [ "$aggregate_result" = "waiting_on_reviewer" ] \
+    && reviewer_loop_reason_in_list "$aggregate_reason" ${REVIEWER_LOOP_NO_VERDICT_REASONS[@]+"${REVIEWER_LOOP_NO_VERDICT_REASONS[@]}"}; then
+  print_kv NO_VERDICT_REWAIT "$(reviewer_loop_no_verdict_rewait_value "${reviewer_loop_rewait_state:-untracked}" "${_post_summary_exit:-1}")"
+  # #1789 (plan D12): who is pending, since when, for how long, and whether
+  # this run recorded failure evidence (NO_FAILURE_DETECTED /
+  # FAILED_PEER_PLATFORMS follow this run's reviewer-failed decision).
+  reviewer_loop_emit_waiting_keys
+fi
 
 if [ -n "$aggregate_output" ]; then
   review_comment_id="$(kv_value REVIEW_COMMENT_ID "$aggregate_output")"
   [ -n "$review_comment_id" ] && print_kv REVIEW_COMMENT_ID "$review_comment_id"
 fi
 
-reviewer_loop_emit_local_ai_head_evidence_keys
+printf '%s\n' "$local_ai_head_evidence_output"
 
 # _post_review_summary has already run above (using the pre-correction
 # aggregate_result as its own "result"/"reason" arguments intentionally —

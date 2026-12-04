@@ -69,6 +69,99 @@ above that level triggers a stop, regardless of mode.
 
 ---
 
+## Project Path Risk Maps
+
+The classifier accepts optional project-owned categories in the shared
+`.ai-dev-workflow.yaml`. A rule has exactly `glob`, `risk` and `reason`, all
+nonblank single-line strings. Risk is `low`, `medium` or `high`; reasons explain
+the category to the operator. Machine-local workflow overrides do not supply
+risk rules.
+
+```yaml
+guardrails:
+  risk_paths:
+    - glob: "docs/store/**"
+      risk: medium
+      reason: "Store review package documentation"
+    - glob: "apps/**"
+      risk: medium
+      reason: "Application implementation"
+```
+
+For ordinary paths, matching project rules replace the built-in category. When
+several match, the highest risk wins regardless of order or specificity; every
+matched reason is reported. Unmatched paths use built-ins. The PR's path risk
+is the highest resulting risk across its changed files.
+
+High floors always win over project rules: auth/authentication,
+secret/secrets, credential/credentials and permission/permissions path
+categories, branch-deletion tooling, actual release tooling and non-test/lint
+CI workflows. These protections also apply inside docs and tests. Release
+tooling is identified under script, workflow, command and skill roots; a word
+such as `release` in `docs/store/first-review/release-checklist.json` alone is
+not release tooling. Existing CI filename inspection remains conservative.
+
+Patterns are case-sensitive full-path matches against repository-relative
+POSIX paths:
+
+| Pattern | Meaning |
+| --- | --- |
+| `*` | Zero or more characters except slash |
+| `**` | Zero or more characters including slash |
+| `?` | One character except slash |
+| Other supported characters | Literal characters; dotfiles are not excluded |
+
+For example, `docs/*` covers direct children and `docs/**` covers descendants.
+`**/file` requires a slash and does not cover the root file `file`; add a
+separate rule for that root file. Bracket classes, braces, backslashes, control
+characters, absolute paths, empty path segments and dot/dot-dot segments are
+unsupported. Quote patterns in YAML, especially ones starting with `*`.
+
+An absent map or `risk_paths: []` uses built-ins. Null, a bare key, a non-list,
+invalid rule or unsupported YAML syntax stops classification with a nonzero
+exit and a field/rule diagnostic. Invalid unmatched rules also stop the run;
+repair the configuration before retrying. Diagnostics do not echo raw invalid
+values. Use the dependency-free strict framework YAML reader and its supported
+subset: no tags, anchors, aliases, duplicate keys or multiline scalars. Review
+conversion/shape checks remain separate; no PyYAML is needed for this map.
+Missing or empty changed-file evidence preserves High risk, without adding a
+new independent merge prohibition; the existing risk ceiling and other gates
+continue to decide permission.
+
+In `single_repo` and `product_repo` modes, the root's shared file owns the map.
+In `workflow_hub` mode, the top-level map is for hub-owned files. A product map
+belongs in that product's existing hub configuration entry:
+
+```yaml
+workflow_hub:
+  product_repos:
+    - name: app
+      github_repo: example/app
+      guardrails:
+        risk_paths:
+          - glob: "docs/**"
+            risk: low
+            reason: "Product documentation"
+```
+
+The selected product's map replaces the hub map; absent product rules use
+built-ins and never inherit sibling or hub categories. An explicit product
+selector takes precedence over the evidence's product name; any evidence
+repository slug must agree. An exact hub-remote slug without a product selector
+uses hub policy. Git resolves that remote in ordinary checkouts and linked
+worktrees. Live PR evidence uses the target repository from the PR URL, so
+fork source repositories do not select a different product map.
+With product maps configured, missing, unknown, inconsistent
+or ambiguous project identity stops classification. With no maps anywhere,
+existing no-map hub runs do not need a new selector or local product checkout.
+
+Template sync ships classifier support and examples. Keep consumer-specific
+rule values in project-owned shared configuration and preserve them during
+special-handling config sync. A path map does not waive reviews, CI, sensitive
+advisories, budgets, checkpoints, risk ceilings or merge/deletion authorization.
+
+---
+
 ## Per-Stage Permissions
 
 Permissions can be configured independently for each of the three authored stages:
@@ -202,7 +295,7 @@ The following stop conditions are always in force:
 
 | Condition                             | When it fires                                                                          |
 | ------------------------------------- | -------------------------------------------------------------------------------------- |
-| `unclear_requirements`                | A requirement or acceptance criterion is ambiguous and cannot be safely resolved.      |
+| `unclear_requirements`                | A requirement or acceptance criterion is ambiguous, or an established access refusal cannot be classified as a tool/path or credential denial, and needs a human decision.      |
 | `architecture_decision`               | The work requires a human decision on architecture or technology.                      |
 | `failing_ci`                          | Required CI checks are red.                                                            |
 | `unresolved_blocking_review`          | A blocking review thread (from a reviewer or automated tool) is unresolved.            |
@@ -212,6 +305,7 @@ The following stop conditions are always in force:
 | `security_sensitive_advisory_pending` | A security-sensitive advisory finding (per the classifier in `scripts/development-workflow/security-advisory-classifier.sh`) lacks a fixed commit or a verified human accept/reject decision at the PR's current head SHA. |
 | `missing_tracker_context`             | The work item is missing required tracker metadata (status, type, or linked spec).     |
 | `missing_required_secret_or_permission` | A required credential or GitHub permission is absent.                                |
+| `stage_role_tool_or_path_denied` | A reachable stage role reports an explicit harness tool or local-path denial; stop until access is corrected and the same role resumes. |
 | `push_verification_failed`            | A branch push could not be verified: the branch's upstream would send it somewhere other than its own remote branch, or the pushed commit is not present on the remote. |
 
 **These stops hold in all modes, including `autonomous`.** A repository cannot
@@ -362,6 +456,7 @@ guardrails:
     - missing_tracker_context
     - missing_required_secret_or_permission
     - push_verification_failed
+    - stage_role_tool_or_path_denied
   audit:
     pr_disposition_record: required
     work_item_ledger_record: required

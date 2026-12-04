@@ -47,6 +47,10 @@
 # NOTE: If a new framework file is added to the template, add a corresponding entry here.
 # Files absent from this manifest will not be included in always-sync batches.
 # (CI-enforced manifest completeness is out of scope for this iteration — see issue #252.)
+# One slice is enforced: every file a synced test suite reads must be shipped here,
+# be project-owned, or be listed in sync_coverage_exemptions with a reason.
+# scripts/development-workflow/tests/test-check-sync-manifest-coverage.sh fails
+# otherwise (#1874).
 
 schema_version: 1
 
@@ -106,6 +110,9 @@ categories:
       glob: "**/*"
       mode_scope: hub_only
       note: workflow helper scripts (state inspection, PR/CI loops, etc.)
+    - path: scripts/development-workflow/pr-agent-runtime.py
+      mode_scope: shared
+      note: PR-Agent publication runtime required alongside the shared pr-agent.yml workflow (#1953)
     - path: scripts/development-workflow/workflow-config-resolver.py
       mode_scope: product_repo_injection
       note: product-repo runtime helper for repository mode and release contract resolution
@@ -127,6 +134,18 @@ categories:
     - path: scripts/development-workflow/validate-workflow-config.sh
       mode_scope: product_repo_injection
       note: product-repo runtime helper for non-secret workflow configuration validation
+    - path: scripts/development-workflow/workflow-merge-budget.py
+      mode_scope: product_repo_injection
+      note: durable GraphQL budget admission and recovery for composed merge sessions
+    - path: scripts/development-workflow/workflow-project-reader.py
+      mode_scope: product_repo_injection
+      note: bounded target project lookup shared by workflow-lib and portfolio scans
+    - path: scripts/development-workflow/workflow-portfolio-scan.py
+      mode_scope: hub_only
+      note: GraphQL budget-aware scan coordinator and invocation snapshot validation
+    - path: scripts/development-workflow/workflow-portfolio-scan.sh
+      mode_scope: hub_only
+      note: canonical no-target GitHub Projects portfolio scan entrypoint
     - path: scripts/development-workflow/workflow-lib.sh
       mode_scope: product_repo_injection
       note: shared shell helpers required by product-repo runtime scripts
@@ -136,6 +155,12 @@ categories:
     - path: scripts/development-workflow/pr-ownership-guard.sh
       mode_scope: product_repo_injection
       note: PR ownership guard (#1444) required by pr-review-loop.sh before any PR mutation
+    - path: scripts/development-workflow/reviewer-loop-history.py
+      mode_scope: product_repo_injection
+      note: immutable cumulative history reconciliation required by workflow-lib.sh (#2061)
+    - path: scripts/development-workflow/review-evidence-context.py
+      mode_scope: product_repo_injection
+      note: complete evidence identity and verification required by local reviewers (#2061)
     - path: scripts/development-workflow/pr-review-loop.sh
       mode_scope: product_repo_injection
       note: product-repo runtime reviewer loop for product-owned PRs
@@ -181,6 +206,21 @@ categories:
     - path: sync-manifest.yaml
       mode_scope: shared
       note: this manifest file itself; must be synced so downstream projects receive manifest updates
+    - path: docs/testing/workflow/dsh-model-routing.smoke-test.md
+      mode_scope: hub_only
+      note: DSH layered routing and actual child model dispatch smoke evidence (#1927)
+    - path: docs/testing/workflow/codex-model-routing.smoke-test.md
+      mode_scope: hub_only
+      note: Codex adapter configuration and capability smoke evidence (#1761)
+    - path: docs/testing/workflow/retrospective-protocol.smoke-test.md
+      mode_scope: hub_only
+      note: protocol-level runbook that test-framework-mode-type-routing.sh asserts on (#1874)
+    - path: docs/testing/workflow/tracker-type-field-classification.smoke-test.md
+      mode_scope: hub_only
+      note: protocol-level runbook that test-framework-mode-type-routing.sh asserts on (#1874)
+    - path: docs/testing/workflow/review-backlog-protocol.smoke-test.md
+      mode_scope: hub_only
+      note: protocol-level runbook that test-review-backlog-protocol.sh asserts on (#2155)
 
   special_handling:
     - path: .claude/settings.json
@@ -208,8 +248,51 @@ categories:
     - path: .cursor/BUGBOT.md
       mode_scope: hub_only
       note: project-specific Cursor Bugbot review rules; customize when enabling Bugbot
+    - path: .github/workflows/pr-policy.yml
+      mode_scope: shared
+      note: >
+        framework PR policy checks (readiness labels, reviewer-loop guard) on
+        pull_request_target plus workflow_dispatch from pr-review-loop.sh (#1998);
+        do not re-add issue_comment — it bills a runner per comment; synced
+        suites assert on its jobs (#1874)
+    - path: .github/workflows/shellcheck.yml
+      mode_scope: hub_only
+      note: framework shell lint workflow for scripts/development-workflow and scripts/lint; synced suites assert on its path filters (#1874)
+    - path: .github/workflows/workflow-tests.yml
+      mode_scope: hub_only
+      note: >
+        runs the workflow test suites chosen by select-test-suites.sh; replaces the
+        legacy test-pr-review-loop.yml, which a consumer adopting this file should delete (#1537, #1834, #1874).
+        When merging into a consumer, preserve the job-level schedule gate and
+        WORKFLOW_TESTS_NIGHTLY_ENABLED opt-in (#1996), and preserve the pull_request
+        path filter (#1997: scripts/development-workflow/** and this workflow file only):
+        adopting the template version keeps the cron entry but does not start nightly
+        runners unless the repository variable compares equal to 'true' under Actions'
+        case-insensitive `==` (true/True/TRUE opt in; any other value or absence keeps
+        the nightly off), and does not re-broaden pull_request to unfiltered.
+    - path: .github/workflows/markdown-lint.yml
+      mode_scope: hub_only
+      note: >
+        framework markdown and changelog-fragment lint; consumers often customise the
+        package-manager setup (for example pnpm), so merge rather than overwrite (#1874)
+    - path: .github/workflows/closing-keyword-scope.yml
+      mode_scope: hub_only
+      note: advisory closing-keyword scope check run by validate-closing-keyword-scope.sh (#1874)
+    - path: .github/workflows/pr-agent.yml
+      mode_scope: shared
+      note: PR-Agent reviewer workflow; adopt only when pr-agent is a configured reviewer (#1874)
+    - path: .github/workflows/claude-code-review.yml
+      mode_scope: shared
+      note: Claude Code Action reviewer workflow dispatched by claude-code-action-reviewer.sh; adopt only when that reviewer is configured (#1874)
+    - path: hooks/
+      glob: "**/*"
+      mode_scope: shared
+      note: optional Haystack agent commit hooks; test-haystack-commit-msg-hook.sh asserts on hooks/commit-msg (#1874)
 
   project_specific:
+    - path: .ai-dev-workflow.sync-state.json
+      mode_scope: shared
+      note: consumer-owned exact per-path upstream baselines; never copy template state
     - path: AGENTS.md
       mixed_content: true
       annotation_scheme: html_comments
@@ -223,6 +306,10 @@ categories:
     - path: CHANGELOG.md
       mode_scope: shared
       note: project maintains its own changelog; never overwrite
+    - path: changelog.d/
+      glob: "**/*"
+      mode_scope: shared
+      note: project-owned pending release fragments; template artifact checks are template-gated
     - path: .ai-dev-workflow.yaml
       mixed_content: true
       annotation_scheme: html_comments
@@ -247,6 +334,9 @@ categories:
     - path: .gitignore
       mode_scope: shared
       note: project-specific ignore rules
+    - path: LLM_RULES.md
+      mode_scope: shared
+      note: agent commit rules read by the optional Haystack hooks; each project customises its own rules
     - path: CLAUDE.md
       mode_scope: hub_only
       note: symlink to AGENTS.md; project-specific
@@ -284,6 +374,73 @@ categories:
 #   applies_if_syncing_from_before - show this note when last_synced_version < this value
 #   manual_steps                  - ordered list of shell commands or instructions the maintainer must run
 migration_notes:
+  - version: "0.51.0"
+    title: "local-ai-reviewer Claude backend replaces local Claude patches"
+    description: >
+      From #1957, local-ai-reviewer.sh ships a bundled claude backend
+      (scripts/development-workflow/local-claude-review-command.sh, Claude Code
+      CLI, read-only, throwaway review copy) and reads a shared default backend
+      from review.local_ai_reviewer.backend in .ai-dev-workflow.yaml. The
+      built-in default stays codex. A consumer that patched local-ai-reviewer.sh
+      to add a Claude backend or change the default loses that patch on sync,
+      the template's local-claude-review-command.sh overwrites a local file
+      with the same name, and the default returns to codex until the shared key
+      is set. Consumers that never patched the reviewer see no change.
+    applies_if_syncing_from_before: "0.51.0"
+    manual_steps:
+      - "Before syncing, look for a local patch to scripts/development-workflow/local-ai-reviewer.sh that adds a claude backend or changes the default backend, and for a local scripts/development-workflow/local-claude-review-command.sh, which the template file with the same name overwrites."
+      - "After syncing, decide by what the local patch did. If it made Claude the repository default (or you want Claude as the default now), set review.local_ai_reviewer.backend: claude in .ai-dev-workflow.yaml and merge that change to the base branch; pr-review-loop.sh reads the base branch's copy, so it takes effect on later pull requests. If it only added a Claude backend and Codex stayed the default, leave the key unset and keep exporting LOCAL_AI_REVIEWER_BACKEND=claude on the machines that review with Claude."
+      - "LOCAL_CLAUDE_REVIEWER_* settings keep working. Set LOCAL_CLAUDE_REVIEWER_MODEL to keep a pinned model, because the template uses the Claude Code CLI's default model."
+      - "REVIEW.md and agent guidance now stay in the review copy; drop any local step that removed them."
+      - "Drop any doc_branch_default_max_wait patch for local-ai-reviewer; local-ai-reviewer already gets 1200 s on every branch."
+      - "Raise review.wait_budgets.local-ai-reviewer when strict checks share the budget with a Claude pass of about 900 s."
+  - version: "0.48.5"
+    title: "workflow-tests nightly/path-filter; pr-policy drops issue_comment"
+    description: >
+      From #1996, the scheduled nightly in .github/workflows/workflow-tests.yml
+      is gated at job level: runners start only in lhpaul/ai-dev-framework-template
+      or when the repository variable WORKFLOW_TESTS_NIGHTLY_ENABLED compares
+      equal to 'true' under GitHub Actions' case-insensitive `==` (true/True/TRUE
+      opt in; any other value or absence keeps the nightly off). From #1997,
+      pull_request is path-filtered to scripts/development-workflow/** and
+      .github/workflows/workflow-tests.yml so docs-only PRs start no harness
+      runners; the nightly (template or opted-in) and workflow_dispatch remain
+      the full-run backstop. Consumers that already carry an ungated or
+      unfiltered copy keep billing minutes until they merge the template file.
+      Adopting the template preserves the cron entry, leaves the nightly off by
+      default, and keeps the PR path filter; syncing must not re-enable the
+      nightly or drop the path filter. From #1998, adopt the template
+      .github/workflows/pr-policy.yml together with the always_sync/product-injection
+      pr-review-loop.sh: the template pr-policy.yml drops issue_comment and
+      refreshes the reviewer-loop guard via workflow_dispatch after each
+      canonical summary. Old pr-policy.yml + new loop: dispatch fails harmlessly
+      and the old comment trigger still works. New pr-policy.yml + old loop: the
+      guard is not refreshed after the summary — adopt both.
+    applies_if_syncing_from_before: "0.48.5"
+    manual_steps:
+      - "If the consumer has .github/workflows/workflow-tests.yml, merge the template schedule gate on jobs select, test, and result, and preserve the pull_request paths filter (scripts/development-workflow/** and .github/workflows/workflow-tests.yml), or replace the file with the template version while preserving any approved project-specific customizations."
+      - "Confirm no repository variable WORKFLOW_TESTS_NIGHTLY_ENABLED is set to true unless the maintainer explicitly wants the nightly full suite in that consumer."
+      - "Optional opt-in: Settings → Secrets and variables → Actions → Variables → WORKFLOW_TESTS_NIGHTLY_ENABLED = true."
+      - "If branch protection requires the check name 'workflow test harnesses', either stop requiring it or add a matching no-op that always passes when the path filter skips the harness (#1997)."
+      - "When syncing pr-policy.yml or pr-review-loop.sh for #1998, adopt both together. Do not re-add an issue_comment trigger to pr-policy.yml. Until the new pr-policy.yml is on the repository default branch, workflow_dispatch from the new loop fails harmlessly while an older comment-triggered pr-policy.yml (if still present) continues to work."
+  - version: "0.45.1"
+    title: "Replace the legacy workflow test harness before adopting workflow-tests.yml"
+    description: >
+      workflow-tests.yml replaced .github/workflows/test-pr-review-loop.yml (#1537).
+      The replacement is offered through special_handling for single_repo and
+      workflow_hub consumers (#1874), but syncing does not delete the legacy file.
+      Both workflows and their aggregate jobs use the name "workflow test harnesses".
+      If both remain enabled, pr-ci-loop.sh can collapse their same-named checks
+      and report a false green when the legacy workflow succeeds after the new
+      workflow fails (#1834). Retire the legacy workflow when adopting the replacement;
+      the special_handling note alone is not the pre-sync migration checklist.
+    applies_if_syncing_from_before: "0.45.1"
+    manual_steps:
+      - "Inspect .github/workflows/test-pr-review-loop.yml and .github/workflows/workflow-tests.yml in the consumer. If the legacy file is absent, there is no cleanup to perform."
+      - "Confirm that workflow-tests.yml is selected for this repository role and that the maintainer approves adopting it. If it is not selected (for example product_repo), or adoption is deferred, retain the legacy workflow and do not add the replacement alongside it."
+      - "Before retiring an existing legacy file, compare it with the template replacement and preserve any project-specific test steps, permissions, branch/path filters, and required-check expectations in the planned replacement. Ask the maintainer to explicitly approve removal of .github/workflows/test-pr-review-loop.yml; sync must never delete it automatically."
+      - "For approved adoption from an existing legacy workflow, install the reviewed .github/workflows/workflow-tests.yml with the preserved project-specific behavior, remove .github/workflows/test-pr-review-loop.yml with the maintainer's explicit approval, and commit both changes as the local migration before continuing the sync. This prepares the replacement before the later special_handling comparison; do not wait for the sync diff to perform this required pre-sync migration."
+      - "Before acknowledging an applicable migration, verify locally that .github/workflows/workflow-tests.yml exists and .github/workflows/test-pr-review-loop.yml is absent, or that adoption was deferred with only the legacy workflow retained. If the legacy file was already absent, record cleanup as not applicable and let special_handling offer the replacement normally. All applicable migration changes must already be committed. The subsequent sync PR follows the existing reviewer and CI readiness gates; its future CI results are not a prerequisite to finish this pre-sync checklist."
   - version: "0.23.0"
     title: "docs/ai/ renamed to docs/workflow/"
     description: >
@@ -340,3 +497,65 @@ rename_detections:
     description: >
       docs/ai/ was renamed to docs/workflow/ in template v0.23.0. The stale docs/ai/
       directory still exists in the project alongside the new docs/workflow/ tree.
+
+# required_additions: additive updates a project-owned file needs before the synced
+# tests and protocols that depend on it can pass (#1874).
+#
+# project_specific files are never overwritten, so a new key the template adds
+# outside a TEMPLATE-OWNED block never reaches a consumer on its own. Each entry
+# names one such addition. Sync-template Step 0.5 evaluates every entry against
+# the project with:
+#
+#   python3 <template>/scripts/development-workflow/check-sync-manifest-coverage.py \
+#     --repo-root <template> --role <role> --consumer-root .
+#
+# and Step 3 lists each REQUIRED_ADDITION_MISSING line under "Required additive
+# updates". The maintainer applies them by hand, preserving all project content.
+#
+# Fields:
+#   path          - project-owned file the addition belongs in
+#   when_pattern  - Python regex (multiline); the addition applies only when the file
+#                   matches it (for example, only when the project declares the list)
+#   must_contain  - required literal text; with yaml_list_path, an exact list item
+#   yaml_list_path - optional guardrails.stop_conditions selector; malformed or
+#                   unreadable declared YAML is a diagnostic gap, not a clean result
+#   introduced_in - template version that introduced the requirement
+#   read_by       - synced test or protocol that fails without it
+#   description   - what to add and why
+required_additions:
+  - path: .ai-dev-workflow.yaml
+    when_pattern: '^\s*stop_conditions:'
+    must_contain: push_verification_failed
+    introduced_in: "0.45.0"
+    read_by: scripts/development-workflow/tests/test-worktree-recipe.sh
+    description: >
+      guardrails.stop_conditions gained push_verification_failed in v0.45.0 (#1700). The
+      baseline stop conditions are additive and never removable, so a project that
+      declares its own stop_conditions list must add "- push_verification_failed" to it.
+
+  - path: .ai-dev-workflow.yaml
+    yaml_list_path: guardrails.stop_conditions
+    must_contain: stage_role_tool_or_path_denied
+    introduced_in: "unreleased"
+    read_by: docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md
+    description: >
+      Add stage_role_tool_or_path_denied to a declared guardrails.stop_conditions
+      list. Baseline stops remain in force even when a local list omits them.
+
+# sync_coverage_exemptions: tracked paths a synced test names without reading them,
+# so check-sync-manifest-coverage.py does not report them as manifest gaps. Every
+# entry needs a reason. Do not use this list to silence a real dependency: ship the
+# file in categories instead, or gate the assertion with workflow_template_is_template.
+sync_coverage_exemptions:
+  - path: .ai-dev-workflow.local.env.example
+    reason: runner-secret-prevention tests use this public filename only as synthetic Git ignore-engine input; its actual contents are never read
+  - path: .coderabbit.yaml
+    reason: repository-local CodeRabbit config (see its header); tests write their own fixture copies
+  - path: docs/README.md
+    reason: test-run-epic-risk-classifier.sh uses the name only as a changed-file data value
+  - path: docs/specs/developments/20260714165420_1206-block-implementation-code-in-plan-prs/1_1206-block-implementation-code-in-plan-prs_specs.md
+    reason: test-check-documentation-stage-alignment.sh uses the name only inside mocked PR file lists
+  - path: docs/specs/developments/20260714165420_1206-block-implementation-code-in-plan-prs/2_1206-block-implementation-code-in-plan-prs_implementation-plan.md
+    reason: test-check-documentation-stage-alignment.sh uses the name only inside mocked PR file lists
+  - path: docs/testing/workflow/1655-strict-plan-review-mode.smoke-test.md
+    reason: test-local-ai-reviewer.sh passes the name only to a gh mock as a changed-file value

@@ -12,6 +12,7 @@ import {
 } from "../domain/review-pass.types.js";
 import type { DurabilityModeResolution } from "../review/durability-mode.js";
 import type { ExcludedFile } from "../review/path-exclusion.js";
+import { REFUTATION_COMMAND } from "../review/refutation-marker.js";
 
 export interface SeverityCounts {
   blocking: number;
@@ -32,6 +33,12 @@ export interface ReviewSummaryInput {
   malformedCount: number;
   coercedSeverityCount: number;
   duplicateCount: number;
+  /**
+   * Findings not re-posted because a maintainer refuted them with
+   * `/ronda refuted` on unchanged code (#174). Rendered so a suppression is
+   * never silent.
+   */
+  refutedCount?: number;
   durabilityMode?: DurabilityModeResolution;
   /**
    * The active category-forced sweep (#105, AC3). The review body states only
@@ -157,10 +164,12 @@ export function buildReviewSummary(input: ReviewSummaryInput): string {
     }
   }
 
+  const refutedCount = input.refutedCount ?? 0;
   if (
     input.malformedCount > 0 ||
     input.coercedSeverityCount > 0 ||
-    input.duplicateCount > 0
+    input.duplicateCount > 0 ||
+    refutedCount > 0
   ) {
     lines.push("");
     lines.push("### Parsing notes");
@@ -176,6 +185,11 @@ export function buildReviewSummary(input: ReviewSummaryInput): string {
     }
     if (input.duplicateCount > 0) {
       lines.push(`- ${input.duplicateCount} duplicate finding(s) were removed.`);
+    }
+    if (refutedCount > 0) {
+      lines.push(
+        `- ${refutedCount} finding(s) a maintainer marked \`${REFUTATION_COMMAND}\` on unchanged code were not re-posted.`,
+      );
     }
   }
 
@@ -257,6 +271,12 @@ export interface CheckRunOutputInput {
   durationMs: number;
   failureReason?: FailureReason;
   /**
+   * Safe, fixed text naming the setting that caused the failure (#141). Only a
+   * configuration-load failure supplies it, and only text the loader produced
+   * itself — never a path or an operator-supplied value.
+   */
+  failureDetail?: string;
+  /**
    * The per-category record (#105, AC1). Only a check run whose outcome is a
    * review carries it; the failure path never receives sweep fields, so a
    * failure check-run output is byte-identical to a pre-feature one.
@@ -306,6 +326,7 @@ export function buildCheckRunOutput(input: CheckRunOutputInput): CheckRunOutput 
     `Model: ${input.modelName}`,
     `Duration: ${formatDuration(input.durationMs)}`,
     `Reason: ${reasonText}`,
+    ...(input.failureDetail ? [`Detail: ${input.failureDetail}`] : []),
     `Ask for another pass with \`${REVIEW_COMMAND}\`.`,
   ].join("\n");
   return { title, summary };
@@ -368,6 +389,7 @@ function renderRepositoryContextCheckRunLines(input: CheckRunOutputInput): strin
       `Candidates requested: ${record.candidatesRequested}, resolved: ${record.candidatesResolved}`,
       `Budget: ${record.maxCandidates} candidates / ${record.maxChars} chars / ${record.timeBudgetMs}ms — used ${record.charsUsed} chars, ${record.timeUsedMs}ms`,
       `Content requests: ${record.contentRequestCount}`,
+      `Non-repository references skipped: ${record.nonRepositoryReferencesSkipped}`,
     ];
     for (const drop of record.drops) {
       lines.push(`- drop: ${drop.kind} ${drop.symbolName} ${drop.path}:${drop.line} — ${drop.reason}`);

@@ -26,18 +26,18 @@ def check(name, condition, detail=''):
 
 
 def run(root, *args, env=None, expected=None):
-    # Default to a generous, explicit test-mode budget/cap so a briefly loaded
-    # CI/sandbox host does not flake a test that is not itself exercising the
-    # timeout path (T-7 supplies its own, deliberately tight, override).
+    # Allow slow macOS process startup in tests of outcomes rather than time.
+    # The delayed-builder T-4 regression exceeds the former 20s cap; timeout
+    # tests still supply independent, deliberately tight overrides.
     base_env = {
         'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-        'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '45',
-        'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '20',
+        'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '99',
+        'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '45',
     }
     full_env = {**os.environ, **base_env, **(env or {})}
     result = subprocess.run(
         [bash, str(helper), '--repo-root', str(root), *args],
-        env=full_env, text=True, capture_output=True, timeout=90,
+        env=full_env, text=True, capture_output=True, timeout=150,
     )
     if expected is not None and result.returncode != expected:
         raise AssertionError(
@@ -136,6 +136,25 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     check('T-4 empty remaining-stages is no-review-remaining', data.get('OUTCOME') == 'no-review-remaining', data)
     check('T-4 no platforms computed', data.get('PLATFORM_COUNT') == '0', data)
 
+    # #1960: model slow macOS process startup without depending on host load.
+    # Only the input builder stalls; timeout-specific cases below still pass
+    # their own tight budgets and must keep detecting real stalls.
+    slow_builder_bin = root / 'slow-builder-bin'
+    slow_builder_bin.mkdir()
+    slow_builder_python = slow_builder_bin / 'python3'
+    slow_builder_python.write_text(
+        '#!/bin/bash\n'
+        'case "$1" in */reviewer_preflight_build_input.py) sleep 21;; esac\n'
+        f'exec {sys.executable!r} "$@"\n'
+    )
+    slow_builder_python.chmod(0o755)
+    rc, data, out, err = run(
+        repo1, '--mode', 'pre-dispatch', '--target-base', 'develop', '--remaining-stages', '',
+        env={'PATH': f'{slow_builder_bin}:{os.environ.get("PATH", "")}'}, expected=0,
+    )
+    check('T-4 slow builder still reports no-review-remaining', data.get('OUTCOME') == 'no-review-remaining', data)
+    check('T-4 slow builder computes no platforms', data.get('PLATFORM_COUNT') == '0', data)
+
     # T-5: branch-resume reads the platform's own config from the branch, not the base.
     repo5 = root / 'repo5'
     write_repo(repo5, coherent_shared, coherent_coderabbit)
@@ -220,21 +239,23 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
 
     # T-7: budget timeout degrades to undetermined, not blocked, when nothing
     # else already proved a disagreement — never hangs past the test budget.
+    # Scale budget, cap and fake delay together (10x) so loaded CI runners
+    # can finish setup before the intended config-read timeout.
     repo7 = root / 'repo7'
     write_repo(repo7, coherent_shared, coherent_coderabbit)
     slow_git = bins / 'git'
     real_git = shutil.which('git')
     slow_git.write_text(
         '#!/bin/bash\n'
-        'for arg in "$@"; do case "$arg" in *:.coderabbit.yaml) sleep 5; break;; esac; done\n'
+        'for arg in "$@"; do case "$arg" in *:.coderabbit.yaml) sleep 50; break;; esac; done\n'
         f'exec {real_git!r} "$@"\n'
     )
     slow_git.chmod(0o755)
     env2 = {
         'PATH': f'{bins}:{os.environ.get("PATH", "")}',
         'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-        'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '2',
-        'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+        'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '20',
+        'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
     }
     rc, data, out, err = run(
         repo7, '--mode', 'pre-dispatch', '--target-base', 'develop',
@@ -587,25 +608,26 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     slow_git18 = bins18 / 'git'
     slow_git18.write_text(
         '#!/bin/bash\n'
-        'for arg in "$@"; do case "$arg" in *:.coderabbit.yaml) sleep 5; break;; esac; done\n'
+        'for arg in "$@"; do case "$arg" in *:.coderabbit.yaml) sleep 50; break;; esac; done\n'
         f'exec {real_git18!r} "$@"\n'
     )
     slow_git18.chmod(0o755)
+    budget18, cap18 = 30, 10
     rc, data, out, err = run(
         repo18, '--mode', 'pre-dispatch', '--target-base', 'develop',
         '--remaining-stages', 'on_draft.github', '--pr-state', 'on_draft.github=draft',
         env={
             'PATH': f'{bins18}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '3',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': str(budget18),
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': str(cap18),
         },
         expected=0,
     )
     elapsed = float(data.get('ELAPSED_SECONDS', '999'))
     check(
         'T-18 bound floor keeps total elapsed close to the budget, not 2x the per-step cap',
-        elapsed <= 6.0,
+        elapsed <= budget18 + cap18 + 1,
         data,
     )
 
@@ -851,7 +873,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     )
     check('T-27 multi-platform report renders both rows', data.get('PLATFORM_COUNT') == '2', data)
     names = {data.get('PLATFORM_1_NAME'), data.get('PLATFORM_2_NAME')}
-    check('T-27 both platform names appear', names == {'coderabbit', 'not-a-real-reviewer'}, data)
+    check('T-27 both platform names appear', names == {'coderabbit', 'unknown'}, data)
     for n in ('1', '2'):
         name = data.get(f'PLATFORM_{n}_NAME')
         verdict = data.get(f'PLATFORM_{n}_VERDICT')
@@ -1015,6 +1037,9 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     # unbounded sleep; the run must still finish within a small multiple of
     # the (deliberately tight) test budget, not hang for the fake's full
     # sleep duration.
+    # These stall tests reserve 30s total / 10s per step for loaded-host
+    # setup. Their 45s wall bound remains below each deliberate 100s stall
+    # and the harness's 150s subprocess guard. Keep the failure-site checks.
     repo33 = root / 'repo33'
     write_repo(repo33, coherent_shared, coherent_coderabbit)
     bins33 = root / 'bin33'
@@ -1028,7 +1053,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         # scanning args rather than assuming $1/$2.
         'is_status=0\n'
         'for arg in "$@"; do case "$arg" in status) is_status=1;; esac; done\n'
-        'if [ "$is_status" = 1 ]; then sleep 30; fi\n'
+        'if [ "$is_status" = 1 ]; then sleep 100; fi\n'
         f'exec {real_git33!r} "$@"\n'
     )
     slow_git33.chmod(0o755)
@@ -1041,14 +1066,14 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         env={
             'PATH': f'{bins33}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '3',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '30',
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
         },
     )
     wall33 = _time33.monotonic() - start33
     check(
         'T-33 a stalled git status --porcelain does not let the run exceed a small multiple of its budget',
-        wall33 <= 15.0,
+        wall33 <= 45.0,
         f'wall={wall33}s rc={rc} data={data} err={err}',
     )
     check(
@@ -1083,7 +1108,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         '#!/bin/bash\n'
         'is_merge_base=0\n'
         'for arg in "$@"; do case "$arg" in merge-base) is_merge_base=1;; esac; done\n'
-        'if [ "$is_merge_base" = 1 ]; then sleep 30; fi\n'
+        'if [ "$is_merge_base" = 1 ]; then sleep 100; fi\n'
         f'exec {real_git34!r} "$@"\n'
     )
     slow_git34.chmod(0o755)
@@ -1094,14 +1119,14 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         env={
             'PATH': f'{bins34}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '3',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '30',
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
         },
     )
     wall34 = _time33.monotonic() - start34
     check(
         'T-34 a stalled merge-base --is-ancestor does not let the run exceed a small multiple of its budget',
-        wall34 <= 15.0,
+        wall34 <= 45.0,
         f'wall={wall34}s rc={rc} data={data} err={err}',
     )
     check(
@@ -1198,7 +1223,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         '#!/bin/bash\n'
         'is_revparse=0\n'
         'for arg in "$@"; do case "$arg" in --verify) is_revparse=1;; esac; done\n'
-        'if [ "$is_revparse" = 1 ]; then sleep 30; fi\n'
+        'if [ "$is_revparse" = 1 ]; then sleep 100; fi\n'
         f'exec {real_git37!r} "$@"\n'
     )
     slow_git37.chmod(0o755)
@@ -1209,14 +1234,14 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         env={
             'PATH': f'{bins37}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '3',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '30',
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
         },
     )
     wall37 = _time33.monotonic() - start37
     check(
         'T-37 a stalled rev-parse --verify branch-resolution probe does not let the run exceed a small multiple of its budget',
-        wall37 <= 15.0,
+        wall37 <= 45.0,
         f'wall={wall37}s rc={rc} data={data} err={err}',
     )
     check(
@@ -1247,7 +1272,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         '#!/bin/bash\n'
         'is_verify=0\n'
         'for arg in "$@"; do case "$arg" in --verify) is_verify=1;; esac; done\n'
-        'if [ "$is_verify" = 1 ]; then sleep 30; fi\n'
+        'if [ "$is_verify" = 1 ]; then sleep 100; fi\n'
         f'exec {real_git38!r} "$@"\n'
     )
     slow_git38.chmod(0o755)
@@ -1258,14 +1283,14 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         env={
             'PATH': f'{bins38}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '3',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '30',
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
         },
     )
     wall38 = _time33.monotonic() - start38
     check(
         'T-38 a stalled read_ref_file verify-probe does not let the run exceed a small multiple of its budget',
-        wall38 <= 15.0,
+        wall38 <= 45.0,
         f'wall={wall38}s rc={rc} data={data} err={err}',
     )
     # The shared config file (.ai-dev-workflow.yaml) exists in this
@@ -1277,7 +1302,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     # 124 there to Undetermined/check-inconclusive for that one platform
     # (this test's own load-bearing assertion is the wall-clock bound
     # above, which proves that degrade happened quickly rather than after
-    # hanging for the fake's full 30s sleep).
+    # hanging for the fake's full 100s sleep).
     check(
         'T-38 a bounded verify-probe timeout degrades to Undetermined/check-inconclusive, not a hang',
         data.get('OUTCOME') == 'passed-unverified'
@@ -1496,15 +1521,17 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     fake_timeout44.chmod(0o755)
     real_git44 = shutil.which('git')
     marker44 = root / 'grandchild-survived.marker'
+    started44 = root / 'ls-remote-started.marker'
     slow_git44 = bins44 / 'git'
     slow_git44.write_text(
         '#!/bin/bash\n'
         'is_lsremote=0\n'
         'for arg in "$@"; do [ "$arg" = ls-remote ] && is_lsremote=1; done\n'
         'if [ "$is_lsremote" = 1 ]; then\n'
-        f'  (sleep 2.5; touch {str(marker44)!r}) &\n'
+        f'  touch {str(started44)!r}\n'
+        f'  (sleep 25; touch {str(marker44)!r}) &\n'
         '  disown\n'
-        '  sleep 30\n'
+        '  sleep 100\n'
         '  exit 0\n'
         'fi\n'
         f'exec {real_git44!r} "$@"\n'
@@ -1517,20 +1544,21 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         env={
             'PATH': f'{bins44}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '2',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '30',
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
         },
     )
     wall44 = _time33.monotonic() - start44
     check(
         'T-44 a stalled fallback-launcher command does not let the run hang for the grandchild\'s full sleep',
-        wall44 <= 10.0,
+        wall44 <= 45.0,
         f'wall={wall44}s rc={rc} data={data} err={err}',
     )
-    # Wait past when the marker would appear if the grandchild survived
-    # (2.5s from its own spawn, well before this check), then confirm it
-    # never did.
-    _time33.sleep(max(0.0, 3.5 - wall44))
+    check('T-44 reaches the intended ls-remote stall before timing out', started44.exists(), err)
+    # The child delay (25s) exceeds the cap (10s). Wait longer than that
+    # delay AFTER the bounded call returns, regardless of setup duration,
+    # so a surviving grandchild cannot write its marker after our check.
+    _time33.sleep(26)
     check(
         'T-44 the ls-remote grandchild is killed with its parent (process-group kill), not left running',
         not marker44.exists(),
@@ -1657,45 +1685,29 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         err,
     )
 
-    # T-48 (bounded-Codex-pass, P2): if copying the local override file
-    # fails for any reason (it disappears, becomes unreadable, or the copy
-    # itself fails between review-overrides resolving it and this script's
-    # own read — review-overrides must itself still succeed first, or the
-    # existing "review-overrides failed" tooling failure fires instead,
-    # never reaching the cp this test targets), that must be a tooling
-    # failure (exit 3, named), not an unguarded `cp` exiting 1 under
-    # `set -e` with no OUTCOME report — exit 1 is reserved for the
-    # structured `blocked` verdict, so a caller distinguishing outcomes by
-    # exit code alone could misclassify this staging failure as a
-    # reviewer-configuration disagreement. Fake `cp` itself to fail
-    # deterministically for exactly this one target, isolating the guard
-    # from needing to reproduce a genuine, inherently racy TOCTOU window.
+    # T-48: failed review-only projection is a tooling failure, never a
+    # reviewer disagreement or an unsafe whole-file copy.
     repo48 = root / 'repo48'
     write_repo(repo48, coherent_shared, coherent_coderabbit)
     local48 = repo48 / '.ai-dev-workflow.local.yaml'
     local48.write_text('review:\n  on_draft:\n    runner: [claude]\n')
     bins48 = root / 'bin48'
     bins48.mkdir(exist_ok=True)
-    real_cp48 = shutil.which('cp')
-    failing_cp48 = bins48 / 'cp'
-    failing_cp48.write_text(
+    real_python48 = shutil.which('python3')
+    failing_snapshot48 = bins48 / 'python3'
+    failing_snapshot48.write_text(
         '#!/bin/bash\n'
-        'for arg in "$@"; do case "$arg" in *.ai-dev-workflow.local.yaml) echo "cp: simulated I/O error" >&2; exit 1;; esac; done\n'
-        f'exec {real_cp48!r} "$@"\n'
+        'for arg in "$@"; do case "$arg" in review-snapshot) echo "review-snapshot: synthetic atomic staging failure" >&2; exit 2;; esac; done\n'
+        f'exec {real_python48!r} "$@"\n'
     )
-    failing_cp48.chmod(0o755)
+    failing_snapshot48.chmod(0o755)
     rc, data, out, err = run(
         repo48, '--mode', 'pre-dispatch', '--target-base', 'develop',
         '--remaining-stages', 'on_draft.github', '--pr-state', 'on_draft.github=draft',
-        env={'PATH': f'{bins48}:{os.environ.get("PATH", "")}'},
-        expected=3,
+        env={'PATH': f'{bins48}:{os.environ.get("PATH", "")}'}, expected=3,
     )
-    check('T-48 a failed copy of the local override file fails closed as a tooling failure, not a bare cp exit 1', 'OUTCOME' not in data, data)
-    check(
-        'T-48 failure message names the local override file and the copy failure',
-        str(local48) in err and 'cannot copy the local override file' in err,
-        err,
-    )
+    check('T-48 failed review-only projection fails closed as a tooling failure', 'OUTCOME' not in data, data)
+    check('T-48 failure names the projection operation', 'review-snapshot failed' in err, err)
 
     # T-49 (#1561 round-6 finding, P2): an explicit empty --remaining-stages
     # short-circuits straight to no-review-remaining WITHOUT reading either
@@ -1735,18 +1747,12 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     check('T-49b empty remaining-stages against a valid base still short-circuits to no-review-remaining', data.get('OUTCOME') == 'no-review-remaining', data)
     check('T-49b no platforms computed', data.get('PLATFORM_COUNT') == '0', data)
 
-    # T-50 (bounded-Codex-pass, P2): when review-overrides resolves a
-    # local override path but that path is no longer a readable regular
-    # file by the time this script's own presence check runs (deleted or
-    # replaced in between), this must fail closed as a tooling failure —
-    # not silently fall through to LOCAL_OVERRIDE_STATE=none and resolve
-    # reviewer lists as if no override existed. Fake python3 to replace
-    # the override file with a directory immediately after the real
-    # review-overrides call resolves it (a stable, deterministic
-    # reproduction of this TOCTOU window).
+    # T-50: removing the original external source after projection cannot
+    # affect staged readers. Original identity remains separate metadata.
     repo50 = root / 'repo50'
     write_repo(repo50, coherent_shared, coherent_coderabbit)
-    local50 = repo50 / '.ai-dev-workflow.local.yaml'
+    external50 = root / 'external50'; external50.mkdir()
+    local50 = external50 / '.ai-dev-workflow.local.yaml'
     local50.write_text('review:\n  on_draft:\n    runner: [claude]\n')
     bins50 = root / 'bin50'
     bins50.mkdir(exist_ok=True)
@@ -1755,7 +1761,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     racy_python50.write_text(
         '#!/bin/bash\n'
         'is_review_overrides=0\n'
-        'for arg in "$@"; do [ "$arg" = review-overrides ] && is_review_overrides=1; done\n'
+        'for arg in "$@"; do [ "$arg" = review-snapshot ] && is_review_overrides=1; done\n'
         f'{real_python50!r} "$@"\n'
         'rc=$?\n'
         'if [ "$is_review_overrides" = 1 ] && [ "$rc" = 0 ]; then\n'
@@ -1767,15 +1773,10 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     rc, data, out, err = run(
         repo50, '--mode', 'pre-dispatch', '--target-base', 'develop',
         '--remaining-stages', 'on_draft.github', '--pr-state', 'on_draft.github=draft',
-        env={'PATH': f'{bins50}:{os.environ.get("PATH", "")}'},
-        expected=3,
+        env={'PATH': f'{bins50}:{os.environ.get("PATH", "")}', 'WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT': str(external50)},
+        expected=0,
     )
-    check('T-50 a local override removed between resolution and the presence check fails closed, not LOCAL_OVERRIDE_STATE=none', 'OUTCOME' not in data, data)
-    check(
-        'T-50 failure message names the local override file and that it no longer exists',
-        str(local50) in err and 'no longer exists' in err,
-        err,
-    )
+    check('T-50 removed external source does not replace validated projection', data.get('LOCAL_OVERRIDE_STATE') == 'applied', data)
 
     # T-51 (#1561 round-7 finding, P2): clamp_bound_floor's 1-second floor
     # must extend the effective deadline exactly ONCE per invocation, not
@@ -1787,7 +1788,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     # before-porcelain snapshot, either input-build path, the classifier,
     # the after-porcelain snapshot, and the report renderer). Reuse T-7's
     # own reliable, non-race-prone timing fixture (a real git subprocess
-    # bounded well under its artificial 5-second delay, not a tight
+    # bounded well under its artificial 50-second delay, not a tight
     # sub-second race against another fake) and assert the reported
     # BUDGET_SECONDS stays exactly the nominal value passed in (not
     # inflated by however many post-deadline call sites happened to run)
@@ -1799,11 +1800,37 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         '--remaining-stages', 'on_draft.github', '--pr-state', 'on_draft.github=draft',
         env=env2, expected=0,
     )
-    check('T-51 reported BUDGET_SECONDS is the nominal input, not inflated by the floor extension', data.get('BUDGET_SECONDS') == '2', data)
+    check('T-51 reported BUDGET_SECONDS is the nominal input, not inflated by the floor extension', data.get('BUDGET_SECONDS') == env2['WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS'], data)
     check(
         'T-51 elapsed stays within budget + per-platform cap + a single one-second floor extension, not one extension per post-deadline call site',
-        float(data.get('ELAPSED_SECONDS', '999')) <= 5.0,
+        float(data.get('ELAPSED_SECONDS', '999')) <= (
+            int(env2['WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS'])
+            + int(env2['WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS']) + 1
+        ),
         data,
+    )
+
+    # The integration run can finish before its nominal deadline on a fast
+    # host. Exercise the actual floor function with synthetic elapsed times
+    # too, so setup speed cannot hide a fresh-second-per-call regression.
+    floor_function51 = helper.read_text().split('clamp_bound_floor() {', 1)[1].split('\n}', 1)[0]
+    clock_probe51 = (
+        'set -eu\n'
+        + 'clamp_bound_floor() {' + floor_function51 + '\n}\n'
+        + 'PREFLIGHT_BUDGET_SECONDS=20\nfloor_deadline_extension=0\nunset SECONDS\n'
+        + 'for elapsed in 19 20 20 21 22 23; do\n'
+        + '  SECONDS=$elapsed\n'
+        + '  clamp_bound_floor 10\n'
+        + '  printf "%s:%s:%s\\n" "$bound" "$floor_deadline_extension" "$PREFLIGHT_BUDGET_SECONDS"\n'
+        + 'done\n'
+    )
+    probe51 = subprocess.run([bash, '-c', clock_probe51], text=True, capture_output=True, timeout=15)
+    check(
+        'T-51 synthetic clock shares one floor second across all post-deadline calls without inflating the nominal budget',
+        probe51.returncode == 0 and probe51.stdout.splitlines() == [
+            '1:0:20', '1:1:20', '1:1:20', '0:1:20', '0:1:20', '0:1:20',
+        ],
+        (probe51.returncode, probe51.stdout, probe51.stderr),
     )
 
     # T-52 (#1561 round-8 finding, P2): an omitted --remaining-stages must
@@ -1867,7 +1894,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         '#!/bin/bash\n'
         'for arg in "$@"; do [ "$arg" = --argjson ] && is_argjson=1; done\n'
         'if [ "${is_argjson:-0}" = 1 ]; then\n'
-        '  for arg in "$@"; do [ "$arg" = elapsed ] && sleep 10; done\n'
+        '  for arg in "$@"; do [ "$arg" = elapsed ] && sleep 100; done\n'
         'fi\n'
         f'exec {real_jq53!r} "$@"\n'
     )
@@ -1880,13 +1907,13 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         env={
             'PATH': f'{bins53}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '2',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '30',
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
         },
         expected=3,
     )
     elapsed53 = time.monotonic() - started53
-    check('T-53 a stalled JSON-report jq is bounded, not left to run its full stall duration', elapsed53 <= 8.0, elapsed53)
+    check('T-53 a stalled JSON-report jq is bounded, not left to run its full stall duration', elapsed53 <= 45.0, elapsed53)
     check('T-53 failure message names the JSON report render failure', 'cannot render the JSON report' in err, err)
 
     # T-54 (#1561 round-11 finding, P2): required dependencies must be
@@ -1902,7 +1929,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     bins54 = root / 'bin54'
     bins54.mkdir(exist_ok=True)
     stub_python54 = bins54 / 'python3'
-    stub_python54.write_text('#!/bin/bash\nexit 0\n')
+    stub_python54.write_text('#!/bin/bash\nif [ "${2:-}" = redact-text ]; then exec ' + repr(shutil.which('python3')) + ' "$@"; fi\nexit 0\n')
     stub_python54.chmod(0o755)
     (bins54 / 'dirname').symlink_to(shutil.which('dirname'))
     repo54 = root / 'repo54'
@@ -1938,7 +1965,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     stalled_jq55 = bins55 / 'jq'
     stalled_jq55.write_text(
         '#!/bin/bash\n'
-        'for arg in "$@"; do case "$arg" in *LOCAL_OVERRIDE_FILE*) sleep 10;; esac; done\n'
+        'for arg in "$@"; do case "$arg" in *LOCAL_OVERRIDE_FILE*) sleep 100;; esac; done\n'
         f'exec {real_jq55!r} "$@"\n'
     )
     stalled_jq55.chmod(0o755)
@@ -1949,13 +1976,13 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         env={
             'PATH': f'{bins55}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '2',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '30',
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
         },
         expected=3,
     )
     elapsed55 = time.monotonic() - started55
-    check('T-55 a stalled resolver-output jq is bounded, not left to run its full stall duration', elapsed55 <= 8.0, elapsed55)
+    check('T-55 a stalled resolver-output jq is bounded, not left to run its full stall duration', elapsed55 <= 45.0, elapsed55)
     check('T-55 failure message names the LOCAL_OVERRIDE_FILE/LOCAL_OVERRIDE_ORIGIN parse failure', 'cannot read LOCAL_OVERRIDE_FILE' in err, err)
 
     # T-56 (#1561 round-12 finding, P1): a non-empty but malformed
@@ -2000,7 +2027,7 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
     stalled_git57 = bins57 / 'git'
     stalled_git57.write_text(
         '#!/bin/bash\n'
-        'for arg in "$@"; do [ "$arg" = check-ref-format ] && sleep 10; done\n'
+        'for arg in "$@"; do [ "$arg" = check-ref-format ] && sleep 100; done\n'
         f'exec {real_git57!r} "$@"\n'
     )
     stalled_git57.chmod(0o755)
@@ -2011,13 +2038,13 @@ with tempfile.TemporaryDirectory(prefix='reviewer-preflight-tests-') as tmp:
         env={
             'PATH': f'{bins57}:{os.environ.get("PATH", "")}',
             'WORKFLOW_REVIEWER_PREFLIGHT_TEST_MODE': '1',
-            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '2',
-            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '1',
+            'WORKFLOW_REVIEWER_PREFLIGHT_BUDGET_SECONDS': '30',
+            'WORKFLOW_REVIEWER_PREFLIGHT_PER_PLATFORM_CAP_SECONDS': '10',
         },
         expected=3,
     )
     elapsed57 = time.monotonic() - started57
-    check('T-57 a stalled check-ref-format probe is bounded, not left to run its full stall duration', elapsed57 <= 8.0, elapsed57)
+    check('T-57 a stalled check-ref-format probe is bounded, not left to run its full stall duration', elapsed57 <= 45.0, elapsed57)
     check('T-57 failure message names the check-ref-format probe timeout', 'check-ref-format probe did not complete' in err, err)
 
     # T-58 (#1561 round-14 finding, P2): a TMPDIR pointing inside --repo-root

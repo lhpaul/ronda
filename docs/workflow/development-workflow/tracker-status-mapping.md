@@ -34,6 +34,27 @@ Only these exact strings are valid. Names from other trackers, such as
 `In Progress`, `In Review`, `Todo`, or `Done`, are not aliases. Nothing maps
 them to a canonical value, because mapping them would be a guess.
 
+### Linear Epic Parents: Out-of-Band `In Progress`
+
+There is one documented exception, and it is not part of the vocabulary above.
+On a Linear tracker, a parent **Epic** uses `In Progress` while its children
+are in flight. Like `Cancelled`, it is out of band:
+
+- It applies only to a Linear epic parent, never to a child item and never on
+  GitHub Projects.
+- `tracker-status-for.sh` never resolves it, `--list` never prints it, and no
+  event in the mapping below emits it. Requesting it from the helpers still
+  fails.
+- The orchestrator sets it once, through the Linear MCP bridge, when `/run-epic`
+  starts mutating work and the epic is still `Backlog` or `Todo`. Children
+  keep the canonical chain, and the epic moves to `Released` only after its
+  outcome is accepted in production.
+
+The full rules are in
+[`integrations/linear.md`](integrations/linear.md#epic-parents-in-progress)
+and Protocol 95
+([`protocols/95-run-epic-protocol.md`](protocols/95-run-epic-protocol.md#linear-provider)).
+
 ## Event-to-Status Mapping
 
 The stage is set by the branch that carries the work:
@@ -67,7 +88,15 @@ What each event means:
   (Protocol 91 Step 8a). This is the Step 8b transition, and it is the only
   readiness label that changes Status.
 - **`merged`**: the stage PR is merged, confirmed against live PR state (Protocol
-  91 Step 10, `post-merge-cleanup.sh`, and `update-tracker-on-merge.yml`).
+  91 Step 10, `post-merge-cleanup.sh`, and `update-tracker-on-merge.yml`). For
+  an implementation branch, `update-tracker-on-merge.yml` closes the item and
+  sets `Merged` only when the PR description has a closing keyword (`Closes`,
+  `Fixes`, or `Resolves`) for the same issue number. An evidence-only or
+  follow-up PR without that line leaves the item open and its Status unchanged
+  (issue #125). Closing keywords in a PR description also close issues through
+  GitHub's own linking, separately from this workflow. Use `Refs #N` in PRs
+  that do not implement the item. See
+  [`integrations/github-projects.md`](integrations/github-projects.md#only-the-implementing-pull-request-closes-the-item).
 - **`released`**: the merged implementation ships in a release (Protocol 05
   release cleanup).
 - **Labels marked "no change"**: these leave Status unchanged. A PR labeled

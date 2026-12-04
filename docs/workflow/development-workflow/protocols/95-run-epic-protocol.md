@@ -1,5 +1,11 @@
 # Protocol: Run Epic
 
+## Merge-session admission and recovery
+
+After ordinary review/CI/readiness and before any merge-operation audit, hold, bypass, merge or follow-up mutation, follow [Protocol 94 section 3.6](94-batch-merge-protocol.md#36-merge-session-admission-and-recovery). Freeze the entire selected ordered set in one authoritative owner-bound session; an unaffordable set admits no prefix. Supply the same `--merge-session` to mutating merge/cleanup helpers, and `--operation merge` to operation-owned audit calls. Direct authorized `gh pr merge` commands run through `workflow-merge-budget.py run-step` with their existing argv unchanged. Read-only risk classification remains separate; delegated merge requires the durable session plus all existing gates.
+
+Deferred reports quota/reset, recorded PR states and pending follow-up without operation-owned remote writes; fresh selected PRs stay unmerged, while recovery deferral retains historical merged/uncertain facts. Waiting records a verified queue/auto-merge submission, stops subsequent selected merges and leaves merge-dependent follow-up pending. Interrupted retains completed/uncertain/pending work locally even if every API fails; stop further selected merges and use explicit verified recovery without duplicate submission or uncertain mutation replay. Completed requires all owned planned follow-up independently verified, including tracker and audit. Budget admission grants no risk, checkpoint, admin or deletion authority. Report the session recovery command together with the existing Ground-Truth Completion Verification before claiming a workflow terminal outcome.
+
 **Agent role**: Epic Runner (`run-epic`)
 **Purpose**: Convert a native GitHub epic into a bounded execution set, then
 run an explicitly authorized delegated review and merge loop with pre-merge
@@ -54,7 +60,7 @@ Named stop conditions (exact strings): `dispatch_profile_declaration_missing`, `
 - `dispatch_handoff_unavailable` -- affected work item: the branch, pull request, or development-folder path the mutating action would have applied to. Human unblocking action: move to an environment where initial handoff is confirmed available and re-run, or explicitly accept the read-only result; for the parent-orchestrated stage-handoff-unavailable cause, first confirm the specific stage role the action needed is reachable in the target environment.
 - `missing_required_secret_or_permission` (reused) -- when a reachable stage role reports a specific delegated action refused for a missing credential, GitHub permission, or access token: grant the identified credential or permission and re-run the same delegated action, or, for a structural restriction, reassign to the same stage role in a different context or explicitly accept the action does not proceed; the absorbing context never performs the action inline. This path never extends to a harness tool or local file-path permission denial.
 
-No named stop for a harness or local-path denial: a reachable stage role's harness tool or local file-path permission denial on a delegated action is not a named stop condition; it is only observably similar to the `SUBAGENT_PERMISSION_DENIAL` contract (Work Item Runner to Portfolio Orchestrator only), and is Out of Scope, tracked as #1746.
+A reachable stage role reporting a harness tool or local-path denial stops the item as `stage_role_tool_or_path_denied` under Protocol 91's stage-role contract. `SUBAGENT_PERMISSION_DENIAL` applies only at the separate Work Item Runner-to-Portfolio boundary; do not use its inline fallback for a stage-role denial.
 
 Invalid-declaration boundaries: an invalid profile value, an invalid accountable role (none named, including empty), an invalid posture for the checkpoint, and a coarse-fact mismatch in either direction (more permissive or less permissive than the assigned outcome) are each a missing declaration. The coarse check governs the initial declaration and coarse-fact re-declarations only; it does not govern the mid-run recovery transitions (stage-handoff loss, native-handoff mid-run failure), which remain valid re-declarations.
 
@@ -189,7 +195,7 @@ or delete branches. It is an additional pre-merge gate and does not replace the
 reviewer loop, CI loop, unresolved-thread checks, merge-state checks, readiness
 labels, or repository merge protocol.
 
-Delegated decision runs also record audit comments with:
+Pre-stage decisions record audit comments with:
 
 ```bash
 ./scripts/development-workflow/run-epic-audit-trail.sh render-pr-disposition --input <file>
@@ -199,12 +205,18 @@ Delegated decision runs also record audit comments with:
 ```
 
 Audit comments are evidence records only; they do not grant merge authority.
+For merge-operation decisions, use the admitted session route in
+[Protocol 94 section 3.6](94-batch-merge-protocol.md#36-merge-session-admission-and-recovery),
+including `--operation merge --merge-session "$MERGE_SESSION"` and the frozen
+`--merge-step` for each disposition or ledger write.
 
 Before an authorized merge decision, run the delegated gate with the current
 candidate PR, resolver policy, reviewer, CI, risk, scope, and audit evidence:
 
+<!-- workflow-shell-contract: bash-zsh -->
 ```bash
-./scripts/development-workflow/run-epic-delegated-gate.sh --input <file> [--policy <file>] [--repo-root <path>] [--product-repo <name>]
+set -euo pipefail
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input <file> [--policy <file>] [--repo-root <path>] [--product-repo <name>]
 ```
 
 Bind each verdict to the head it was produced at: set `reviewer.headSha` to
@@ -281,6 +293,43 @@ sub-issue enumeration. Apply this flow instead:
    Apply the statuses from your pre-resolved context when grouping items as
    eligible, blocked, in review, etc.
 
+5. **Set the epic parent to `In Progress` once** — for `--epic`, after the
+   policy is confirmed and before dispatching the first child, read the epic's
+   live Linear status via MCP. If it is `Backlog` or `Todo`, set it to
+   `In Progress` via the Linear MCP, once, and read it back. If it is already
+   `In Progress` or later, leave it unchanged. This is the only time
+   `/run-epic` writes `In Progress`. `In Progress` is an out-of-band, epic-only
+   Linear status
+   ([`linear.md`](../integrations/linear.md#epic-parents-in-progress)); it is
+   not in the canonical vocabulary, and `tracker-status-for.sh` never resolves
+   it.
+
+   The write is best-effort: no outcome below blocks child dispatch. Record
+   each skip with the Protocol 90 format
+   `TRACKER_SYNC_SKIPPED: issue=<epic-id> action=set_epic_in_progress reason=<reason>`.
+
+   | Live epic status read | Next action |
+   | --- | --- |
+   | `Backlog` or `Todo` | Write `In Progress` once, then read back. |
+   | `In Progress`, a canonical status after `Backlog`, or `Cancelled` | No write. |
+   | Any other or unrecognized status | No write; record `reason=status_unrecognized`. |
+   | Read fails or returns no status | No write, never guess; record `reason=status_read_failed`. |
+
+   | Write and read-back result | Next action |
+   | --- | --- |
+   | Read-back shows `In Progress` | Done. |
+   | The team has no `In Progress` status | Record `reason=status_option_missing`; the human adds the status to the Linear team. |
+   | Write fails, or read-back still differs | Apply the `TRACKER_WRITE_UNCONFIRMED` retry-once rule in [`linear.md`](../integrations/linear.md#priority-drift-detection), then record `reason=write_unconfirmed_after_retry`. |
+
+6. **Keep children on the fine-grained chain** — each child keeps the canonical
+   stage chain from
+   [`tracker-status-mapping.md`](../tracker-status-mapping.md). Do not move the
+   epic through `Writing Spec`, `In Development`, or `Merged` as each child
+   reaches that stage, and never set a child to `In Progress`. At closeout
+   (Step 11), move the epic to `Released` only when the epic outcome is
+   accepted in production; every child being merged or released is not enough
+   on its own.
+
 See [`linear.md`](../integrations/linear.md) for the bridge pattern and the
 full `TRACKER_ACTION_REQUIRED=` reference table.
 
@@ -330,6 +379,8 @@ CI, merge, cleanup, and post-merge branch validation use the selected product
 repository and the resolved execution base.
 
 ---
+
+A `stage_role_tool_or_path_denied` result from an item runner is a blocked child, not an unavailable runner or an invitation to execute its stage inline. Propagate its report, known PR identity and operator correction to the Portfolio Orchestrator. Steps 5–6 and Step 11 rediscovery hold selected dependents until their prerequisite is satisfied, record the hold and resume condition even for an incomplete PR, and retain independently eligible work under the existing gates.
 
 ## Step 5: Group Items
 
@@ -485,7 +536,7 @@ Before an autonomous merge decision:
 
    <!-- workflow-shell-contract: bash-zsh -->
    ```bash
-   ./scripts/development-workflow/batch-merge.sh annotate-hold --pr <pr-number> --reason risk_guardrail_hold --held-by "run-epic risk classifier (<risk> > --max-risk <max>)"
+   ./scripts/development-workflow/batch-merge.sh --merge-session "$MERGE_SESSION" annotate-hold --pr <pr-number> --reason risk_guardrail_hold --held-by "run-epic risk classifier (<risk> > --max-risk <max>)"
    ```
 
    A held PR stays in every subsequent `recheck-remaining --prs` list and
@@ -802,7 +853,7 @@ When all gates permit merge:
 
    <!-- workflow-shell-contract: bash-zsh -->
    ```bash
-   ./scripts/development-workflow/post-merge-cleanup.sh [--repo <product-repo>] --base <base-branch> --pr <merged-pr-number> <merged-branch>
+   ./scripts/development-workflow/post-merge-cleanup.sh --merge-session "$MERGE_SESSION" [--repo <product-repo>] --base <base-branch> --pr <merged-pr-number> <merged-branch>
    ```
 
    For scoped batch merges, follow Protocol 94 so every merged PR runs its
@@ -843,7 +894,10 @@ When all gates permit merge:
 After the final native child item reaches a terminal state, verify live native
 sub-issues and Project statuses before closing the parent epic or marking it
 complete. Do not close the parent epic from stale memory, branch names, or prior
-resolver output alone.
+resolver output alone. On a Linear tracker, the epic parent stays
+`In Progress` (or moves to `Merged` through graduation closeout) until the
+epic outcome is accepted in production; only then move it to `Released`
+([Step 2, Linear provider, steps 5 and 6](#linear-provider)).
 
 Stop only when all in-scope items are merged, remaining items are blocked by a
 real external condition or authority boundary, or the invocation policy forbids

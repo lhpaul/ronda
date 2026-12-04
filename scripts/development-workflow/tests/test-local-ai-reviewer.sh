@@ -18,16 +18,21 @@ EXIT_FILE="$(mktemp)"
 EVIDENCE_FILE="$(mktemp)"
 RELATIVE_EVIDENCE_FILE="local-ai-reviewer-relative-evidence.json"
 VALID_REPO_ROOT="$(mktemp -d)"
+# #1957 (plan D7): default backend resolution reads the shared workflow
+# configuration. Pin it to a neutral file so a consumer that sets
+# review.local_ai_reviewer.backend keeps this suite's Codex expectations.
+NEUTRAL_WORKFLOW_CONFIG="$(mktemp)"
+export AI_DEV_WORKFLOW_CONFIG_FILE="$NEUTRAL_WORKFLOW_CONFIG"
 
 cleanup() {
   local status=$?
   rm -rf "$MOCK_BIN" "$NO_GRAPH_BIN" "$FALLBACK_BIN" "$VALID_REPO_ROOT"
-  rm -f "$OUTPUT_FILE" "$STDERR_FILE" "$EXIT_FILE" "$EVIDENCE_FILE" "$RELATIVE_EVIDENCE_FILE"
+  rm -f "$OUTPUT_FILE" "$STDERR_FILE" "$EXIT_FILE" "$EVIDENCE_FILE" "$RELATIVE_EVIDENCE_FILE" "$NEUTRAL_WORKFLOW_CONFIG"
   exit "$status"
 }
 trap cleanup EXIT
 
-for _cmd in awk bash cat date dirname git grep jq mktemp perl rm sed sh sleep tr; do
+for _cmd in awk bash cat date dirname git grep jq mktemp perl python3 rm sed sh sleep tr; do
   _cmd_path="$(command -v "$_cmd")"
   [ -n "$_cmd_path" ] || continue
   ln -sf "$_cmd_path" "$NO_GRAPH_BIN/$_cmd"
@@ -62,11 +67,17 @@ case "$*" in
       mock_head_sha=""
     fi
     mock_head_branch="${MOCK_PR_HEAD_BRANCH:-feature/test}"
-    printf '{"baseRefName":"develop","headRefName":"%s","headRefOid":"%s"}\n' "$mock_head_branch" "$mock_head_sha"
+    if [ -n "${MOCK_EVIDENCE_BODY_FILE:-}" ]; then
+      jq -n --arg branch "$mock_head_branch" --arg head "$mock_head_sha" --rawfile body "$MOCK_EVIDENCE_BODY_FILE" \
+        '{baseRefName:"develop",headRefName:$branch,headRefOid:$head,body:$body}'
+    else
+      printf '{"baseRefName":"develop","headRefName":"%s","headRefOid":"%s"}\n' "$mock_head_branch" "$mock_head_sha"
+    fi
     exit 0
     ;;
   *"pr diff 123"*"--name-only"*)
     if [ "${MOCK_PR_DIFF_EXIT:-0}" -ne 0 ]; then
+      printf 'HTTP 406: diff exceeds the maximum number of lines\n' >&2
       exit "$MOCK_PR_DIFF_EXIT"
     fi
     if [ -n "${MOCK_PR_DIFF_FILES:-}" ]; then
@@ -81,6 +92,15 @@ case "$*" in
     printf '[]\n'
     exit 0
     ;;
+  *"pr view 123"*"--json headRefOid,body"*)
+    [ -n "${MOCK_EVIDENCE_BODY_FILE:-}" ] || exit 1
+    jq -n --arg head "$MOCK_PR_HEAD_SHA" --rawfile body "$MOCK_EVIDENCE_BODY_FILE" '{headRefOid:$head,body:$body}'
+    ;;
+  *"api"*"repos/owner/repo/issues/123/comments?per_page=100"*)
+    [ "${MOCK_EVIDENCE_API_FAIL:-0}" = 0 ] || exit 1
+    [ -n "${MOCK_EVIDENCE_PAGES_FILE:-}" ] || exit 1
+    cat "$MOCK_EVIDENCE_PAGES_FILE"
+    ;;
   *)
     exit 1
     ;;
@@ -92,6 +112,18 @@ MOCK_GH
 install_local_reviewer_mock() {
   cat > "$MOCK_BIN/local-reviewer-mock" <<'MOCK_REVIEWER'
 #!/usr/bin/env bash
+if [ -n "${MOCK_CAPACITY_ATTEMPTS_FILE:-}" ]; then
+  printf 'attempt\n' >> "$MOCK_CAPACITY_ATTEMPTS_FILE"
+  if [ "${MOCK_CAPACITY_RECOVER:-0}" != 0 ] && [ "$(wc -l < "$MOCK_CAPACITY_ATTEMPTS_FILE" | tr -d ' ')" -gt 1 ]; then
+    if [ "$MOCK_CAPACITY_RECOVER" != empty ]; then
+      printf '{"result":"clean","findings":[]}\n'
+    fi
+    exit 0
+  fi
+fi
+if [ -n "${MOCK_CONTEXT_CAPTURE:-}" ]; then
+  cat "$CONTEXT_BUNDLE_PATH" > "$MOCK_CONTEXT_CAPTURE"
+fi
 if [ -n "${MOCK_LOCAL_REVIEWER_IGNORE_TERM:-}" ]; then
   trap '' TERM
 fi
@@ -110,6 +142,20 @@ fi
 if [ -n "${MOCK_LOCAL_REVIEWER_STDERR:-}" ]; then
   printf '%s\n' "$MOCK_LOCAL_REVIEWER_STDERR" >&2
 fi
+if [ -n "${MOCK_EVIDENCE_PROOF_MODE:-}" ]; then
+  jq --arg mode "$MOCK_EVIDENCE_PROOF_MODE" --arg source "${MOCK_EVIDENCE_SOURCE:-comment:20}" '
+    {result:(if $mode=="code" then "needs_fixes" else "clean" end), reviewed_head:.reviewed_head,
+     findings:(if $mode=="code" then [{severity:"blocking",path:"scripts/example.sh",line:4,message:"Synthetic code defect"}] else [] end),
+     evidence_verification:{schema:"review_evidence_verification.v1",
+       snapshot_sha256:(if $mode=="stale" then "wrong-snapshot" else .evidence_context.snapshot_sha256 end),
+       request_id:.verification_request_id,status:(if $mode=="unverified" then "unverified" else "verified" end),sources:[$source]}}
+    | if $mode=="missing" then del(.evidence_verification) else . end' "$CONTEXT_BUNDLE_PATH"
+  if [ "${MOCK_EVIDENCE_DRIFT:-0}" = 1 ]; then
+    jq '.[1][0].body += " edited after review"' "$MOCK_EVIDENCE_PAGES_FILE" > "$MOCK_EVIDENCE_PAGES_FILE.tmp"
+    mv "$MOCK_EVIDENCE_PAGES_FILE.tmp" "$MOCK_EVIDENCE_PAGES_FILE"
+  fi
+  exit 0
+fi
 if [ -n "${MOCK_LOCAL_REVIEWER_STDOUT:-}" ]; then
   printf '%s\n' "$MOCK_LOCAL_REVIEWER_STDOUT"
 fi
@@ -123,14 +169,17 @@ reset_mocks() {
   install_gh_mock
   install_local_reviewer_mock
   unset MOCK_PR_HEAD_SHA MOCK_PR_DIFF_EXIT MOCK_PR_DIFF_FILES MOCK_LOCAL_REVIEWER_STDOUT MOCK_LOCAL_REVIEWER_STDERR
+  unset MOCK_CAPACITY_ATTEMPTS_FILE MOCK_CAPACITY_RECOVER
   unset MOCK_LOCAL_REVIEWER_EXIT MOCK_LOCAL_REVIEWER_SLEEP
   unset MOCK_LOCAL_REVIEWER_GRANDCHILD_PIDFILE MOCK_LOCAL_REVIEWER_GRANDCHILD_IGNORE_TERM MOCK_PR_HEAD_BRANCH
   unset LOCAL_AI_REVIEWER_COMMAND LOCAL_AI_REVIEWER_DISABLED LOCAL_AI_REVIEWER_TIMEOUT
   unset LOCAL_AI_REVIEWER_EVIDENCE_FILE LOCAL_AI_REVIEWER_GRAPH_STRATEGY
   unset LOCAL_AI_REVIEWER_DISABLE_DEFAULT LOCAL_AI_REVIEWER_BACKEND
-  unset MOCK_LOCAL_REVIEWER_IGNORE_TERM
+  unset MOCK_LOCAL_REVIEWER_IGNORE_TERM MOCK_CONTEXT_CAPTURE
   unset MOCK_STRICT_STDOUT MOCK_ORDINARY_STDOUT MOCK_STRICT_EXIT MOCK_ORDINARY_SLEEP
   unset MOCK_RECORD_FILE MOCK_ORDINARY_EXIT
+  unset MOCK_EVIDENCE_BODY_FILE MOCK_EVIDENCE_PAGES_FILE MOCK_EVIDENCE_PROOF_MODE MOCK_EVIDENCE_DRIFT MOCK_EVIDENCE_API_FAIL MOCK_EVIDENCE_SOURCE
+  unset LOCAL_AI_REVIEWER_VERIFICATION_REQUEST_ID LOCAL_AI_REVIEWER_REQUIRE_EVIDENCE
 }
 
 set_mock_stdout() {
@@ -425,6 +474,104 @@ run_reviewer "$MOCK_BIN:$PATH"
 run_test "missing_model_result" "RESULT=escalate" "$(line_for RESULT)"
 run_test "missing_model_reason" "REASON=missing_model_access" "$(line_for REASON)"
 
+# Provider failures must not masquerade as missing model permissions (#1995).
+# Exercise both output streams, overlap with the broad model.*unavailable probe,
+# exhaustion, recovery, and verdict precedence using only synthetic responses.
+for capacity_message in \
+  '{"error":{"message":"Selected model is at capacity. Please try a different model.","codex_error_info":"server_overloaded"}}' \
+  'model temporarily unavailable: server_overloaded' \
+  'HTTP 429: Too Many Requests' \
+  'backend overloaded'; do
+  reset_mocks
+  LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+  MOCK_CAPACITY_ATTEMPTS_FILE="$MOCK_BIN/capacity-attempts"
+  : > "$MOCK_CAPACITY_ATTEMPTS_FILE"
+  MOCK_LOCAL_REVIEWER_STDERR="$capacity_message"
+  MOCK_LOCAL_REVIEWER_EXIT=1
+  export LOCAL_AI_REVIEWER_COMMAND MOCK_CAPACITY_ATTEMPTS_FILE MOCK_LOCAL_REVIEWER_STDERR MOCK_LOCAL_REVIEWER_EXIT
+  run_reviewer "$MOCK_BIN:$PATH"
+  run_test "capacity_exhausted_result:$capacity_message" "RESULT=needs_rerun" "$(line_for RESULT)"
+  run_test "capacity_exhausted_reason:$capacity_message" "REASON=provider_overloaded" "$(line_for REASON)"
+  run_test "capacity_exhausted_exit:$capacity_message" "1" "$(exit_code)"
+  run_test "capacity_bounded_attempts:$capacity_message" "3" "$(wc -l < "$MOCK_CAPACITY_ATTEMPTS_FILE" | tr -d ' ')"
+  run_test "capacity_no_findings:$capacity_message" "BLOCKING_COUNT=0" "$(line_for BLOCKING_COUNT)"
+  run_test "capacity_backoff:$capacity_message" "2" "$(grep -c 'retrying after [12]s' "$STDERR_FILE")"
+done
+
+reset_mocks
+LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+set_mock_stdout '{"error":{"message":"Selected model is at capacity","codex_error_info":"server_overloaded"}}'
+MOCK_CAPACITY_ATTEMPTS_FILE="$MOCK_BIN/capacity-attempts"
+: > "$MOCK_CAPACITY_ATTEMPTS_FILE"
+MOCK_CAPACITY_RECOVER=1
+MOCK_LOCAL_REVIEWER_EXIT=1
+export LOCAL_AI_REVIEWER_COMMAND MOCK_LOCAL_REVIEWER_STDOUT MOCK_CAPACITY_ATTEMPTS_FILE MOCK_CAPACITY_RECOVER MOCK_LOCAL_REVIEWER_EXIT
+run_reviewer "$MOCK_BIN:$PATH"
+run_test "capacity_stdout_recovery_result" "RESULT=clean" "$(line_for RESULT)"
+run_test "capacity_stdout_recovery_exit" "0" "$(exit_code)"
+run_test "capacity_recovery_stops_retrying" "2" "$(wc -l < "$MOCK_CAPACITY_ATTEMPTS_FILE" | tr -d ' ')"
+
+reset_mocks
+LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+set_mock_stdout '{"result":"needs_fixes","findings":[{"severity":"blocking","message":"Handle HTTP 429 when model is at capacity"}]}'
+MOCK_LOCAL_REVIEWER_STDERR='model unavailable: server_overloaded'
+MOCK_CAPACITY_ATTEMPTS_FILE="$MOCK_BIN/capacity-attempts"
+: > "$MOCK_CAPACITY_ATTEMPTS_FILE"
+export LOCAL_AI_REVIEWER_COMMAND MOCK_LOCAL_REVIEWER_STDOUT MOCK_LOCAL_REVIEWER_STDERR MOCK_CAPACITY_ATTEMPTS_FILE
+run_reviewer "$MOCK_BIN:$PATH"
+run_test "capacity_prose_valid_verdict_wins" "RESULT=needs_fixes" "$(line_for RESULT)"
+run_test "capacity_prose_no_retry" "1" "$(wc -l < "$MOCK_CAPACITY_ATTEMPTS_FILE" | tr -d ' ')"
+
+# A later attempt with no output must not inherit the earlier capacity error.
+# run_with_timeout truncates both capture files via > on each invocation.
+reset_mocks
+LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+set_mock_stdout '{"error":{"message":"Selected model is at capacity"}}'
+MOCK_LOCAL_REVIEWER_STDERR='server_overloaded'
+MOCK_CAPACITY_ATTEMPTS_FILE="$MOCK_BIN/capacity-attempts"
+: > "$MOCK_CAPACITY_ATTEMPTS_FILE"
+MOCK_CAPACITY_RECOVER=empty
+MOCK_LOCAL_REVIEWER_EXIT=1
+export LOCAL_AI_REVIEWER_COMMAND MOCK_LOCAL_REVIEWER_STDOUT MOCK_LOCAL_REVIEWER_STDERR MOCK_CAPACITY_ATTEMPTS_FILE MOCK_CAPACITY_RECOVER MOCK_LOCAL_REVIEWER_EXIT
+run_reviewer "$MOCK_BIN:$PATH"
+run_test "capacity_empty_retry_result" "RESULT=escalate" "$(line_for RESULT)"
+run_test "capacity_empty_retry_reason" "REASON=malformed_output" "$(line_for REASON)"
+run_test "capacity_empty_retry_exit" "2" "$(exit_code)"
+run_test "capacity_empty_retry_discards_both_streams" "2" "$(wc -l < "$MOCK_CAPACITY_ATTEMPTS_FILE" | tr -d ' ')"
+
+for quota_message in \
+  'HTTP 429: quota exceeded. Try again at Sep 7th, 2026 1:17 PM.' \
+  'server_overloaded: usage limit reached. Try again at Sep 7th, 2026 1:17 PM.'; do
+  reset_mocks
+  LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+  MOCK_LOCAL_REVIEWER_STDERR="$quota_message"
+  MOCK_CAPACITY_ATTEMPTS_FILE="$MOCK_BIN/capacity-attempts"
+  : > "$MOCK_CAPACITY_ATTEMPTS_FILE"
+  MOCK_LOCAL_REVIEWER_EXIT=1
+  export LOCAL_AI_REVIEWER_COMMAND MOCK_LOCAL_REVIEWER_STDERR MOCK_CAPACITY_ATTEMPTS_FILE MOCK_LOCAL_REVIEWER_EXIT
+  run_reviewer "$MOCK_BIN:$PATH"
+  run_test "capacity_quota_overlap_result:$quota_message" "RESULT=escalate" "$(line_for RESULT)"
+  run_test "capacity_quota_overlap_reason:$quota_message" "REASON=quota_exhausted" "$(line_for REASON)"
+  run_test "capacity_quota_overlap_reset:$quota_message" "QUOTA_RESET_AT=Sep 7th, 2026 1:17 PM" "$(line_for QUOTA_RESET_AT)"
+  run_test "capacity_quota_overlap_exit:$quota_message" "2" "$(exit_code)"
+  run_test "capacity_quota_overlap_no_retry:$quota_message" "1" "$(wc -l < "$MOCK_CAPACITY_ATTEMPTS_FILE" | tr -d ' ')"
+done
+
+for access_message in 'missing model access' 'Selected model unavailable for this account'; do
+  reset_mocks
+  LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+  MOCK_LOCAL_REVIEWER_STDERR="$access_message"
+  MOCK_CAPACITY_ATTEMPTS_FILE="$MOCK_BIN/capacity-attempts"
+  : > "$MOCK_CAPACITY_ATTEMPTS_FILE"
+  MOCK_LOCAL_REVIEWER_EXIT=1
+  export LOCAL_AI_REVIEWER_COMMAND MOCK_LOCAL_REVIEWER_STDERR MOCK_CAPACITY_ATTEMPTS_FILE MOCK_LOCAL_REVIEWER_EXIT
+  run_reviewer "$MOCK_BIN:$PATH"
+  run_test "real_model_access_result:$access_message" "RESULT=escalate" "$(line_for RESULT)"
+  run_test "real_model_access_reason:$access_message" "REASON=missing_model_access" "$(line_for REASON)"
+  run_test "real_model_access_exit:$access_message" "2" "$(exit_code)"
+  run_test "real_model_access_no_retry:$access_message" "1" "$(wc -l < "$MOCK_CAPACITY_ATTEMPTS_FILE" | tr -d ' ')"
+done
+
 reset_mocks
 LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
 MOCK_LOCAL_REVIEWER_STDERR='missing credentials'
@@ -584,35 +731,111 @@ run_reviewer "$MOCK_BIN:$PATH"
 run_test "diff_unavailable_result" "RESULT=escalate" "$(line_for RESULT)"
 run_test "diff_unavailable_reason" "REASON=diff_unavailable" "$(line_for REASON)"
 
+# #2007: use an actual synthetic >20k-line diff when GitHub rejects it.
+reset_mocks
+LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+MOCK_PR_DIFF_EXIT=1
+MOCK_CONTEXT_CAPTURE="$EVIDENCE_FILE"
+set_mock_stdout '{"result":"clean","findings":[]}'
+git -C "$VALID_REPO_ROOT" update-ref refs/remotes/origin/develop HEAD
+python3 - "$VALID_REPO_ROOT" <<'PY_LARGE_DIFF'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+(root / "large diff.txt").write_text("synthetic line\n" * 21001)
+(root / "line\nbreak.txt").write_text("synthetic\n")
+PY_LARGE_DIFF
+git -C "$VALID_REPO_ROOT" add .
+git -C "$VALID_REPO_ROOT" commit -q -m "synthetic large diff"
+MOCK_PR_HEAD_SHA="$(git -C "$VALID_REPO_ROOT" rev-parse HEAD)"
+export LOCAL_AI_REVIEWER_COMMAND MOCK_PR_DIFF_EXIT MOCK_PR_HEAD_SHA MOCK_CONTEXT_CAPTURE MOCK_LOCAL_REVIEWER_STDOUT
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "406_large_diff_result" "RESULT=clean" "$(line_for RESULT)"
+run_test "406_large_diff_exit" "0" "$(exit_code)"
+run_test "406_large_diff_context" 'true' "$(jq -r '.changed_files == ["large diff.txt", "line\nbreak.txt"]' "$EVIDENCE_FILE")"
+run_test "406_large_diff_diagnostic" "yes" "$(if grep -q 'using verified local git diff' "$STDERR_FILE"; then echo yes; else echo no; fi)"
+
+# A fallback still runs real review and preserves a blocking verdict.
+set_mock_stdout '{"result":"needs_fixes","findings":[{"severity":"blocking","path":"large diff.txt","line":1,"message":"synthetic defect","clear_in_scope":true}]}'
+export MOCK_LOCAL_REVIEWER_STDOUT
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "406_blocking_review_result" "RESULT=needs_fixes" "$(line_for RESULT)"
+run_test "406_blocking_review_exit" "1" "$(exit_code)"
+set_mock_stdout '{"result":"clean","findings":[]}'
+export MOCK_LOCAL_REVIEWER_STDOUT
+
+# Validation must precede fallback; no backend runs for a mismatched checkout.
+: > "$EVIDENCE_FILE"
+MOCK_PR_HEAD_SHA=0000000000000000000000000000000000000000
+export MOCK_PR_HEAD_SHA
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "406_head_mismatch_reason" "REASON=head_mismatch" "$(line_for REASON)"
+run_test "406_head_mismatch_no_review" "0" "$(wc -c < "$EVIDENCE_FILE" | tr -d ' ')"
+MOCK_PR_HEAD_SHA="$(git -C "$VALID_REPO_ROOT" rev-parse HEAD)"
+export MOCK_PR_HEAD_SHA
+git -C "$VALID_REPO_ROOT" remote set-url origin https://github.com/other/repository.git
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "406_repo_mismatch_reason" "REASON=repo_root_mismatch" "$(line_for REASON)"
+run_test "406_repo_mismatch_no_review" "0" "$(wc -c < "$EVIDENCE_FILE" | tr -d ' ')"
+git -C "$VALID_REPO_ROOT" remote set-url origin git@github.com:owner/repo.git
+
+# A successful empty comparison is different from a failed comparison.
+git -C "$VALID_REPO_ROOT" update-ref refs/remotes/origin/develop HEAD
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "406_empty_diff_result" "RESULT=clean" "$(line_for RESULT)"
+run_test "406_empty_diff_context" "[]" "$(jq -c '.changed_files' "$EVIDENCE_FILE")"
+: > "$EVIDENCE_FILE"
+
+# Missing local base cannot turn an unavailable diff into a clean verdict.
+git -C "$VALID_REPO_ROOT" update-ref -d refs/remotes/origin/develop
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "406_missing_base_reason" "REASON=diff_unavailable" "$(line_for REASON)"
+run_test "406_missing_base_exit" "2" "$(exit_code)"
+run_test "406_missing_base_no_review" "0" "$(wc -c < "$EVIDENCE_FILE" | tr -d ' ')"
+
 reset_mocks
 LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
 LOCAL_AI_REVIEWER_TIMEOUT=1
 MOCK_LOCAL_REVIEWER_SLEEP=2
 export LOCAL_AI_REVIEWER_COMMAND LOCAL_AI_REVIEWER_TIMEOUT MOCK_LOCAL_REVIEWER_SLEEP
 run_reviewer "$MOCK_BIN:$PATH"
-run_test "timeout_result" "RESULT=escalate" "$(line_for RESULT)"
-run_test "timeout_reason" "REASON=timeout" "$(line_for REASON)"
+# #1789 (plan D4, T2.7): a reviewer still running at the budget is stopped and
+# reported as No verdict yet (exit 4), never escalate/timeout.
+run_test "timeout_result" "RESULT=waiting_on_reviewer" "$(line_for RESULT)"
+run_test "timeout_reason" "REASON=reviewer-no-verdict-yet" "$(line_for REASON)"
+run_test "timeout_no_verdict_yet" "NO_VERDICT_YET=1" "$(line_for NO_VERDICT_YET)"
+run_test "timeout_wait_expired_detail" "WAIT_EXPIRED_DETAIL=stopped_at_budget" "$(line_for WAIT_EXPIRED_DETAIL)"
+run_test "timeout_blocking_count" "BLOCKING_COUNT=0" "$(line_for BLOCKING_COUNT)"
+run_test "timeout_exit" "4" "$(exit_code)"
 
+# #1789 (plan D4, T2.7): a command that itself exits 1, 124, or 137 before the
+# budget is a reviewer failure. The watchdog flag stays 0, so the companion
+# reaches its ordinary non-zero handling (malformed_output here) and never
+# exits 4. A GNU `timeout` on PATH is no longer consulted.
+for _early_exit in 1 124 137; do
+  reset_mocks
+  LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+  LOCAL_AI_REVIEWER_TIMEOUT=30
+  MOCK_LOCAL_REVIEWER_EXIT="$_early_exit"
+  export LOCAL_AI_REVIEWER_COMMAND LOCAL_AI_REVIEWER_TIMEOUT MOCK_LOCAL_REVIEWER_EXIT
+  run_reviewer "$MOCK_BIN:$PATH"
+  run_test "1789_early_exit_${_early_exit}_result" "RESULT=escalate" "$(line_for RESULT)"
+  run_test "1789_early_exit_${_early_exit}_reason" "REASON=malformed_output" "$(line_for REASON)"
+  run_test "1789_early_exit_${_early_exit}_exit" "2" "$(exit_code)"
+  run_test "1789_early_exit_${_early_exit}_no_flag" "" "$(line_for NO_VERDICT_YET)"
+done
+unset _early_exit
+
+# Unreadable (non-verdict) output from an early exit 124 stays a failure.
 reset_mocks
-_timeout_bin="$(mktemp -d)"
-cat > "$_timeout_bin/timeout" <<'EOF'
-#!/usr/bin/env bash
-if [ "${1:-}" = "--help" ]; then
-  echo "Usage: timeout [--kill-after=DURATION] DURATION COMMAND"
-  exit 0
-fi
-printf '%s\n' '{"result":"needs_fixes","findings":[{"severity":"suggestion","path":"README.md","line":1,"body":"advisory"}]}'
-exit 137
-EOF
-chmod +x "$_timeout_bin/timeout"
 LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
-LOCAL_AI_REVIEWER_TIMEOUT=1
-export LOCAL_AI_REVIEWER_COMMAND LOCAL_AI_REVIEWER_TIMEOUT
-run_reviewer "$_timeout_bin:$MOCK_BIN:$PATH"
-run_test "timeout_kill_after_137_result" "RESULT=escalate" "$(line_for RESULT)"
-run_test "timeout_kill_after_137_reason" "REASON=timeout" "$(line_for REASON)"
-rm -rf "$_timeout_bin"
-unset _timeout_bin
+LOCAL_AI_REVIEWER_TIMEOUT=30
+MOCK_LOCAL_REVIEWER_EXIT=124
+set_mock_stdout 'not a verdict'
+export LOCAL_AI_REVIEWER_COMMAND LOCAL_AI_REVIEWER_TIMEOUT MOCK_LOCAL_REVIEWER_EXIT MOCK_LOCAL_REVIEWER_STDOUT
+run_reviewer "$MOCK_BIN:$PATH"
+run_test "1789_early_exit_124_unreadable_result" "RESULT=escalate" "$(line_for RESULT)"
+run_test "1789_early_exit_124_unreadable_exit" "2" "$(exit_code)"
 
 reset_mocks
 LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
@@ -620,8 +843,8 @@ LOCAL_AI_REVIEWER_TIMEOUT=1
 MOCK_LOCAL_REVIEWER_GRANDCHILD_PIDFILE="$(mktemp)"
 export LOCAL_AI_REVIEWER_COMMAND LOCAL_AI_REVIEWER_TIMEOUT MOCK_LOCAL_REVIEWER_GRANDCHILD_PIDFILE
 run_reviewer "$MOCK_BIN:$FALLBACK_BIN"
-run_test "fallback_timeout_result" "RESULT=escalate" "$(line_for RESULT)"
-run_test "fallback_timeout_reason" "REASON=timeout" "$(line_for REASON)"
+run_test "fallback_timeout_result" "RESULT=waiting_on_reviewer" "$(line_for RESULT)"
+run_test "fallback_timeout_reason" "REASON=reviewer-no-verdict-yet" "$(line_for REASON)"
 _grandchild_pid=""
 if [ -s "$MOCK_LOCAL_REVIEWER_GRANDCHILD_PIDFILE" ]; then
   _grandchild_pid="$(cat "$MOCK_LOCAL_REVIEWER_GRANDCHILD_PIDFILE")"
@@ -649,7 +872,7 @@ MOCK_LOCAL_REVIEWER_GRANDCHILD_IGNORE_TERM=1
 export LOCAL_AI_REVIEWER_COMMAND LOCAL_AI_REVIEWER_TIMEOUT
 export MOCK_LOCAL_REVIEWER_GRANDCHILD_PIDFILE MOCK_LOCAL_REVIEWER_GRANDCHILD_IGNORE_TERM
 run_reviewer "$MOCK_BIN:$FALLBACK_BIN"
-run_test "fallback_timeout_kills_orphan_grandchild_result" "RESULT=escalate" "$(line_for RESULT)"
+run_test "fallback_timeout_kills_orphan_grandchild_result" "RESULT=waiting_on_reviewer" "$(line_for RESULT)"
 _grandchild_pid=""
 if [ -s "$MOCK_LOCAL_REVIEWER_GRANDCHILD_PIDFILE" ]; then
   _grandchild_pid="$(cat "$MOCK_LOCAL_REVIEWER_GRANDCHILD_PIDFILE")"
@@ -679,8 +902,8 @@ export LOCAL_AI_REVIEWER_COMMAND LOCAL_AI_REVIEWER_TIMEOUT MOCK_LOCAL_REVIEWER_I
 SECONDS=0
 run_reviewer "$MOCK_BIN:$FALLBACK_BIN"
 _ignore_term_elapsed=$SECONDS
-run_test "fallback_timeout_ignores_term_result" "RESULT=escalate" "$(line_for RESULT)"
-run_test "fallback_timeout_ignores_term_reason" "REASON=timeout" "$(line_for REASON)"
+run_test "fallback_timeout_ignores_term_result" "RESULT=waiting_on_reviewer" "$(line_for RESULT)"
+run_test "fallback_timeout_ignores_term_reason" "REASON=reviewer-no-verdict-yet" "$(line_for REASON)"
 run_test "fallback_timeout_ignores_term_bounded" "yes" "$([ "$_ignore_term_elapsed" -le 6 ] && echo yes || echo no)"
 unset _ignore_term_elapsed
 
@@ -785,9 +1008,62 @@ run_test "s13d_shipped_ids_match_spec" "$(printf '%s\n' "$EXPECTED_IDS" | jq -c 
 run_test "s9d_no_strict_timeout_name" "yes" \
   "$(grep -Eq 'LOCAL_AI_REVIEWER_STRICT_TIMEOUT|STRICT_SPEC_TIMEOUT' "$REVIEWER" >/dev/null && echo no || echo yes)"
 run_test "s9d_help_no_second_timeout_knob" "yes" \
-  "$(bash "$REVIEWER" --help 2>&1 | grep -Eq 'LOCAL_AI_REVIEWER_STRICT_TIMEOUT|STRICT_SPEC_TIMEOUT' && echo no || echo yes)"
-run_test "s9d_gnu_timeout_has_kill_after" "yes" \
-  "$(grep -Fq 'timeout --kill-after=2s "$timeout_seconds"' "$REVIEWER" && echo yes || echo no)"
+  "$(bash "$REVIEWER" --help 2>&1 | grep -E 'LOCAL_AI_REVIEWER_STRICT_TIMEOUT|STRICT_SPEC_TIMEOUT' > /dev/null && echo no || echo yes)"
+# #1789 (plan D4): the GNU timeout branch is removed; the process-group
+# watchdog runs on every host.
+run_test "1789_no_gnu_timeout_branch" "no" \
+  "$(grep -Eq '^[[:space:]]*timeout (--kill-after|"\$timeout_seconds")' "$REVIEWER" && echo yes || echo no)"
+_usage_text="$(bash "$REVIEWER" --help 2>&1 || true)"
+run_test "1789_usage_lists_exit_4" "yes" \
+  "$(grep -Eq '^  4  RESULT=waiting_on_reviewer' <<<"$_usage_text" && echo yes || echo no)"
+unset _usage_text
+
+# #1789 (plan D4, T2.13): run_with_timeout watchdog contract unit cases.
+# Prints "<status> <RUN_WITH_TIMEOUT_EXPIRED>".
+rwt_probe() {
+  HARNESS_MODE=1 bash -c '
+    source "$1"
+    shift
+    rwt_budget="$1"
+    shift
+    rwt_out="$(mktemp)"
+    rwt_err="$(mktemp)"
+    set +e
+    run_with_timeout "$rwt_budget" "$rwt_out" "$rwt_err" "$@"
+    rwt_status=$?
+    rm -f "$rwt_out" "$rwt_err"
+    printf "%s %s\n" "$rwt_status" "$RUN_WITH_TIMEOUT_EXPIRED"
+  ' _ "$REVIEWER" "$@" 2>/dev/null
+}
+run_test "1789_rwt_early_exit_124" "124 0" "$(rwt_probe 30 sh -c 'exit 124')"
+run_test "1789_rwt_early_exit_137" "137 0" "$(rwt_probe 30 sh -c 'exit 137')"
+run_test "1789_rwt_exit_0" "0 0" "$(rwt_probe 30 sh -c 'exit 0')"
+run_test "1789_rwt_sleeps_past_budget" "124 1" "$(rwt_probe 1 sleep 10)"
+run_test "1789_rwt_finishes_in_final_poll_second" "5 0" "$(rwt_probe 2 sh -c 'sleep 1.5; exit 5')"
+
+# #2172: the TERM grace period covers the whole process group. The leader is a
+# shell that cannot exec its command (a command follows it), like dash's
+# `sh -c`, so it dies at TERM at once. The command under it traps TERM and
+# spends 1.2s cleaning up before it writes its marker, the way the bundled
+# Claude preset removes its review copy. A watchdog that ends the grace period
+# when only the leader is gone KILLs the group at the next 1s poll, before the
+# marker exists; one that waits for the group lets the cleanup finish within
+# the 2s grace, so the marker is present when run_with_timeout returns.
+rwt_cleanup_dir="$(mktemp -d)"
+cat > "$rwt_cleanup_dir/slow-cleanup" <<'RWT_SLOW_CLEANUP'
+#!/usr/bin/env bash
+trap 'sleep 1.2; : > "$1"; exit 143' TERM
+sleep 30 &
+wait
+RWT_SLOW_CLEANUP
+chmod +x "$rwt_cleanup_dir/slow-cleanup"
+rwt_marker="$rwt_cleanup_dir/cleanup-finished"
+run_test "2172_rwt_non_exec_leader_expires" "124 1" \
+  "$(rwt_probe 1 sh -c '"$0" "$1"; status=$?; exit "$status"' "$rwt_cleanup_dir/slow-cleanup" "$rwt_marker")"
+run_test "2172_rwt_group_cleanup_finishes_before_return" "yes" \
+  "$([ -e "$rwt_marker" ] && echo yes || echo no)"
+rm -rf "$rwt_cleanup_dir"
+unset rwt_cleanup_dir rwt_marker
 
 # --- Matrix rows via full runs ---
 install_recording_two_pass_mock
@@ -1366,6 +1642,12 @@ run_test "1653_s1_feature" "implementation" "$(reviewer_stage_for_branch 'featur
 run_test "1653_s1_refactor" "implementation" "$(reviewer_stage_for_branch 'refactor/foo')"
 run_test "1653_s1_fix" "implementation" "$(reviewer_stage_for_branch 'fix/foo')"
 run_test "1653_s1_hotfix" "implementation" "$(reviewer_stage_for_branch 'hotfix/foo')"
+# #2183: implementation tier follows branch_prefix().
+run_test "2183_s1_feat_alias" "implementation" "$(reviewer_stage_for_branch 'feat/foo')"
+run_test "2183_s1_backport" "implementation" "$(reviewer_stage_for_branch 'backport/v1.2.3')"
+run_test "2183_s1_backport_hotfix" "implementation" "$(reviewer_stage_for_branch 'backport/hotfix/foo')"
+run_test "2183_s2_bare_backport" "default" "$(reviewer_stage_for_branch 'backport/')"
+run_test "2183_s2_release" "default" "$(reviewer_stage_for_branch 'release/v1.2.3')"
 
 run_test "1653_s2_empty" "default" "$(reviewer_stage_for_branch '')"
 run_test "1653_s2_main" "default" "$(reviewer_stage_for_branch 'main')"
@@ -2116,8 +2398,10 @@ git -C "$PLAN_REPO" add REVIEW.md
 git -C "$PLAN_REPO" commit -q -m "fixture"
 git -C "$PLAN_REPO" remote add origin "git@github.com:owner/repo.git"
 mkdir -p "$PLAN_REPO/$PLAN_DEV_DIR"
-cp "$REPO_ROOT/$PLAN_DOC" "$PLAN_REPO/$PLAN_DOC"
-cp "$REPO_ROOT/$PLAN_SPEC" "$PLAN_REPO/$PLAN_SPEC"
+cp "$REPO_ROOT/$PLAN_DOC" "$PLAN_REPO/$PLAN_DOC" 2>/dev/null || \
+  printf '# Plan\n\n**Spec**: [spec](./1_1655-strict-plan-review-mode_specs.md)\n' > "$PLAN_REPO/$PLAN_DOC"
+cp "$REPO_ROOT/$PLAN_SPEC" "$PLAN_REPO/$PLAN_SPEC" 2>/dev/null || \
+  printf '# Spec\n\n- [ ] AC-1. Example\n' > "$PLAN_REPO/$PLAN_SPEC"
 git -C "$PLAN_REPO" add "$PLAN_DOC" "$PLAN_SPEC"
 git -C "$PLAN_REPO" commit -q -m "plan-with-spec"
 mkdir -p "$PLAN_REPO/docs/workflow/development-workflow"
@@ -2308,7 +2592,7 @@ for _entry in "${_planted_checks[@]}"; do
   _pass_json='{"mode":"strict_plan_checks","findings":[]}'
   run_planted_plan_fixture_review "$_check" pass "$_pass_json"
   _checks_line="$(line_for STRICT_PLAN_CHECKS 2>/dev/null || true)"
-  if printf '%s' "$_checks_line" | grep -q "$_check"; then
+  if grep -q "$_check" <<< "$_checks_line"; then
     _has_check=yes
   else
     _has_check=no
@@ -2403,6 +2687,61 @@ _54_case_fold="$(
 )"
 run_test "durability_self_review_case_fold_absent" "absent" "$(printf '%s' "$_54_case_fold" | jq -r '.state')"
 rm -rf "$_54_self_review_root"
+# #2061: proof reaches the actual backend and only explicit current verification clears it.
+reset_mocks
+export LOCAL_AI_REVIEWER_COMMAND=local-reviewer-mock
+MOCK_PR_HEAD_SHA="$(git -C "$VALID_REPO_ROOT" rev-parse HEAD)"
+export MOCK_PR_HEAD_SHA
+export MOCK_PR_HEAD_BRANCH=feature/test MOCK_PR_DIFF_FILES=scripts/example.sh
+export MOCK_EVIDENCE_BODY_FILE="$VALID_REPO_ROOT/evidence-body.txt"
+export MOCK_EVIDENCE_PAGES_FILE="$VALID_REPO_ROOT/evidence-pages.json"
+export MOCK_CONTEXT_CAPTURE="$VALID_REPO_ROOT/evidence-context.json"
+export LOCAL_AI_REVIEWER_VERIFICATION_REQUEST_ID=10
+python3 - "$MOCK_EVIDENCE_BODY_FILE" "$MOCK_EVIDENCE_PAGES_FILE" <<'PYFIXTURE'
+import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text("Synthetic Unicode proof 🧪 " * 2000 + "TAIL_PROOF")
+pathlib.Path(sys.argv[2]).write_text(json.dumps([
+ [{"id":10,"body":"Verify the synthetic planted violation","updated_at":"2026-01-01T00:00:00Z"}],
+ [{"id":20,"body":"Synthetic failure before fix, pass after fix","updated_at":"2026-01-01T00:00:00Z"},
+  {"id":30,"body":"### Automated Reviewer Loop Summary\nEarlier missing proof","updated_at":"2026-01-01T00:00:00Z"}]]))
+PYFIXTURE
+export MOCK_EVIDENCE_PROOF_MODE=verified
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "2061_verified_proof_clean" RESULT=clean "$(line_for RESULT)"
+run_test "2061_body_not_truncated" true "$(jq -r '.pr_body|endswith("TAIL_PROOF")' "$MOCK_CONTEXT_CAPTURE")"
+run_test "2061_second_page_proof_visible" 20 "$(jq -r '.evidence_context.comments[1].id' "$MOCK_CONTEXT_CAPTURE")"
+run_test "2061_bookkeeping_visible_for_review" 3 "$(jq -r '.evidence_context.review_comments|length' "$MOCK_CONTEXT_CAPTURE")"
+_proof_line="$(line_for EVIDENCE_VERIFICATION_JSON)"
+run_test "2061_explicit_verified_metadata" verified "$(printf '%s' "${_proof_line#*=}" | jq -r '.status')"
+run_test "2061_snapshot_metadata_round_trip" "$(jq -r '.evidence_context.snapshot_sha256' "$MOCK_CONTEXT_CAPTURE")" "$(printf '%s' "${_proof_line#*=}" | jq -r '.snapshot_sha256')"
+_2103_manifest_line="$(line_for EVIDENCE_MANIFEST_JSON)"
+run_test "2103_manifest_metadata_round_trip" "$(jq -c '.evidence_context.manifest' "$MOCK_CONTEXT_CAPTURE")" \
+  "${_2103_manifest_line#*=}"
+run_test "2103_manifest_excludes_bookkeeping" '10,20' \
+  "$(printf '%s' "${_2103_manifest_line#*=}" | jq -r '[.comments[].id | tostring] | join(",")')"
+run_test "2103_manifest_contains_no_remote_body" false \
+  "$(printf '%s' "${_2103_manifest_line#*=}" | jq -r 'tostring | contains("Synthetic")')"
+unset _2103_manifest_line
+
+for MOCK_EVIDENCE_PROOF_MODE in missing unverified stale code; do
+  export MOCK_EVIDENCE_PROOF_MODE
+  run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+  run_test "2061_${MOCK_EVIDENCE_PROOF_MODE}_proof_pending" RESULT=needs_fixes "$(line_for RESULT)"
+  run_test "2061_${MOCK_EVIDENCE_PROOF_MODE}_proof_exit" 1 "$(exit_code)"
+done
+export MOCK_EVIDENCE_PROOF_MODE=verified MOCK_EVIDENCE_SOURCE=comment:30
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "2061_bookkeeping_cannot_supply_proof" RESULT=needs_fixes "$(line_for RESULT)"
+unset MOCK_EVIDENCE_SOURCE
+export MOCK_EVIDENCE_DRIFT=1
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "2061_evidence_changed_review_pending" RESULT=needs_rerun "$(line_for RESULT)"
+run_test "2061_evidence_changed_reason" REASON=evidence_changed_during_review "$(line_for REASON)"
+unset MOCK_EVIDENCE_DRIFT
+export MOCK_EVIDENCE_API_FAIL=1
+run_reviewer "$MOCK_BIN:$PATH" --repo-root "$VALID_REPO_ROOT"
+run_test "2061_unavailable_context_not_verified" RESULT=escalate "$(line_for RESULT)"
+run_test "2061_unavailable_context_reason" REASON=evidence_context_unavailable "$(line_for REASON)"
 
 if [ "$FAIL_COUNT" -ne 0 ]; then
   echo "FAIL: $FAIL_COUNT test(s) failed"

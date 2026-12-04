@@ -163,6 +163,260 @@ rm -rf "$_PLANT_TMP"
 unset _PLANT_TMP _PLANT_PROTOCOL _planted_balance
 
 echo ""
+# --- 9. Execute the actual Protocol 91 ready-transition preflight ------------
+# Execute the shipped fenced block with isolated loop/ownership/GitHub mocks.
+# The loop telemetry is authoritative; a checkout config must not replace it.
+_ready_transition_report="$(python3 - "$PROTOCOL" <<'PYTEST'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+protocol = Path(sys.argv[1]).read_text(encoding="utf-8")
+section = protocol.split("<!-- protocol-91-ready-transition:start -->", 1)[1].split(
+    "<!-- protocol-91-ready-transition:end -->", 1
+)[0]
+snippet = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
+snippet = snippet.replace("PR_NUMBER=<pr_number>", "PR_NUMBER=1864").replace(
+    "BRANCH=<branch_name>", "BRANCH=fix/1864-draft-ready-preflight"
+)
+head = "a" * 40
+other = "b" * 40
+cases = [
+    ("clean", True), ("blocked", False), ("missing", False),
+    ("duplicate", True), ("conflicting", False), ("conflicting-first", False), ("malformed", False), ("stale", False),
+    ("moved", False), ("missing-mode", False), ("wrong-mode", False),
+    ("nonzero", False), ("head-failed", False), ("empty-head", False),
+    ("ownership-failed", False), ("skipped-configured", False),
+    ("skipped-empty", True), ("skipped-wrong-reason", False),
+    ("no-ready", True), ("no-ready-resume", True), ("full-failed", False),
+    ("no-ready-unknown-state", False), ("no-ready-blocked", False),
+    ("equals-result", False), ("equals-mode", False), ("duplicate-head", False),
+    ("missing-ready", False), ("malformed-ready", False), ("duplicate-ready", False),
+    ("missing-count", False), ("malformed-count", False), ("duplicate-count", False),
+    ("base-ready-checkout-empty", True), ("base-empty-checkout-ready", True),
+    ("skipped-empty-no-ready", True), ("no-ready-ownership-changed", False),
+    ("hotfix-skip", False), ("release-skip", True), ("fix-release-skip", False),
+    ("hotfix-wrong-branch", False), ("hotfix-wrong-pr", False),
+    ("hotfix-duplicate-pr", False),
+]
+
+def run_case(root, name, code=snippet):
+    if name.startswith("hotfix-"):
+        code = code.replace("BRANCH=fix/1864-draft-ready-preflight", "BRANCH=hotfix/1864-draft-ready-preflight")
+    elif name == "release-skip":
+        code = code.replace("BRANCH=fix/1864-draft-ready-preflight", "BRANCH=release/v1.0.0")
+    trace = root / "trace"
+    trace.write_text("")
+    # Deliberately conflicting checkout policy: the loop has already resolved
+    # the PR-base policy and is the only source for ready ownership.
+    (root / ".ai-dev-workflow.yaml").write_text(
+        "review:\n  on_ready:\n    github: " + (
+            "[local-ai-reviewer]\n" if name == "base-empty-checkout-ready" else "[]\n"
+        )
+    )
+    env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+               TEST_TRACE=str(trace), TEST_CASE=name)
+    result = subprocess.run(["bash", "-c", code], cwd=root, env=env,
+                            text=True, capture_output=True)
+    return result.returncode, trace.read_text().splitlines(), result.stdout
+
+with tempfile.TemporaryDirectory(prefix="protocol91-ready-") as directory:
+    root = Path(directory)
+    scripts = root / "scripts/development-workflow"
+    scripts.mkdir(parents=True)
+    (root / "bin").mkdir()
+    files = {
+        scripts / "pr-ownership-guard.sh": '''#!/usr/bin/env bash
+[[ "$TEST_CASE" != ownership-failed ]] || exit 1
+if [[ "$TEST_CASE" == no-ready-ownership-changed ]] && grep -q '^draft$' "$TEST_TRACE"; then exit 1; fi
+''',
+        root / "bin/gh": f'''#!/usr/bin/env bash
+if [[ "$1 $2" == "pr ready" ]]; then
+  echo manual-ready >> "$TEST_TRACE"
+  exit 0
+fi
+if [[ " $* " == *" --json isDraft "* ]]; then
+  case "$TEST_CASE" in
+    no-ready-resume) echo false ;;
+    no-ready-unknown-state) echo null ;;
+    *) echo true ;;
+  esac
+  exit 0
+fi
+if [[ "$TEST_CASE" == head-failed ]]; then exit 1; fi
+if [[ "$TEST_CASE" == empty-head ]]; then echo ""; exit 0; fi
+if [[ "$TEST_CASE" == moved ]] && grep -q '^draft$' "$TEST_TRACE"; then
+  echo {other}
+else
+  echo {head}
+fi
+''',
+        scripts / "pr-review-loop.sh": f'''#!/usr/bin/env bash
+if [[ " $* " != *" --draft-github-only "* ]]; then
+  echo full >> "$TEST_TRACE"
+  [[ "$TEST_CASE" != full-failed ]]
+  exit $?
+fi
+echo draft >> "$TEST_TRACE"
+case "$TEST_CASE" in
+  hotfix-*|release-skip|fix-release-skip)
+    printf 'RESULT=skipped\\nREASON=release_pr\\n'
+    case "$TEST_CASE" in
+      hotfix-wrong-pr) echo PR_NUMBER=999 ;;
+      hotfix-duplicate-pr) printf 'PR_NUMBER=999\\nPR_NUMBER=1864\\n' ;;
+      *) echo PR_NUMBER=1864 ;;
+    esac
+    if [[ "$TEST_CASE" == hotfix-wrong-branch ]]; then
+      echo BRANCH=hotfix/other
+    else
+      echo "BRANCH=$3"
+    fi
+    exit 0
+    ;;
+esac
+if [[ "$TEST_CASE" == nonzero ]]; then
+  printf 'RESULT=escalate\\nREASON=rate_limited\\nRATE_LIMIT_RESET=1791640778\\n'
+  exit 2
+fi
+case "$TEST_CASE" in
+  missing-mode) ;;
+  wrong-mode) echo DRAFT_GITHUB_ONLY=0 ;;
+  equals-mode) echo DRAFT_GITHUB_ONLY=1=invalid ;;
+  *) echo DRAFT_GITHUB_ONLY=1 ;;
+esac
+case "$TEST_CASE" in
+  missing-ready) ;;
+  malformed-ready) echo READY_PHASE_ENABLED=1=invalid ;;
+  duplicate-ready) printf 'READY_PHASE_ENABLED=0\\nREADY_PHASE_ENABLED=1\\n' ;;
+  no-ready*|base-empty-checkout-ready|skipped-empty-no-ready) echo READY_PHASE_ENABLED=0 ;;
+  *) echo READY_PHASE_ENABLED=1 ;;
+esac
+case "$TEST_CASE" in
+  missing-count) ;;
+  malformed-count) echo PLATFORM_COUNT=one ;;
+  duplicate-count) printf 'PLATFORM_COUNT=1\\nPLATFORM_COUNT=1\\n' ;;
+  skipped-empty*) echo PLATFORM_COUNT=0 ;;
+  *) echo PLATFORM_COUNT=1 ;;
+esac
+case "$TEST_CASE" in
+  blocked|no-ready-blocked) echo RESULT=needs_fixes ;;
+  missing) ;;
+  duplicate) printf 'RESULT=clean\\nRESULT=clean\\n' ;;
+  conflicting) printf 'RESULT=clean\\nRESULT=needs_fixes\\n' ;;
+  conflicting-first) printf 'RESULT=needs_fixes\\nRESULT=clean\\n' ;;
+  malformed) echo RESULT=clean-extra ;;
+  equals-result) echo RESULT=clean=invalid ;;
+  skipped-wrong-reason) printf 'RESULT=skipped\\nREASON=unavailable\\n' ;;
+  skipped-*) printf 'RESULT=skipped\\nREASON=not_configured\\n' ;;
+  *) echo RESULT=clean ;;
+esac
+if [[ "$TEST_CASE" == stale ]]; then
+  echo POST_CLEAN_HEAD_SHA={other}
+else
+  [[ "$TEST_CASE" != duplicate-head ]] || echo POST_CLEAN_HEAD_SHA={other}
+  echo POST_CLEAN_HEAD_SHA={head}
+fi
+''',
+    }
+    for path, content in files.items():
+        path.write_text(content)
+        path.chmod(0o755)
+    for name, allowed in cases:
+        rc, trace, output = run_case(root, name)
+        if name in {"no-ready", "base-empty-checkout-ready", "skipped-empty-no-ready", "release-skip"}:
+            expected = ["draft", "manual-ready", "full"]
+        elif allowed or name == "full-failed":
+            expected = ["draft", "full"]
+        elif name in {"ownership-failed", "head-failed", "empty-head"}:
+            expected = []
+        else:
+            expected = ["draft"]
+        assert (rc == 0) == allowed, (name, rc, trace, output)
+        assert trace == expected, (name, expected, trace)
+        if name == "nonzero":
+            assert "REASON=rate_limited" in output and "RATE_LIMIT_RESET=1791640778" in output
+        print(f"PASS: ready_transition_{name}", file=sys.stderr)
+    # Plant premature conversion at the exact draft-loop invocation line.
+    plant = snippet.replace('DRAFT_GATE_OUTPUT=$(', 'gh pr ready "$PR_NUMBER"\nDRAFT_GATE_OUTPUT=$(', 1)
+    assert plant != snippet
+    rc, trace, _ = run_case(root, "clean", plant)
+    assert rc == 0 and trace != ["draft", "full"] and "manual-ready" in trace
+    print("PASS: ready_transition_premature_conversion_plant_rejected", file=sys.stderr)
+    rc, trace, _ = run_case(root, "clean")
+    assert rc == 0 and trace == ["draft", "full"]
+    print("PASS: ready_transition_plant_removed_passes", file=sys.stderr)
+print(f"verified:{len(cases) + 2}")
+PYTEST
+)"
+run_test "ready_transition_executable_matrix_and_plant" "verified:44" "$_ready_transition_report"
+
+
+# Both nested helper paths must keep verdicts observable on stderr only.
+_nested_report="$(python3 - "$REPO_ROOT/scripts/development-workflow/pr-review-loop.sh" <<'PYTEST'
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+
+source = Path(sys.argv[1]).read_text()
+function = source.split("restore_regression_label_if_missing() {", 1)[1].split(
+    "\ndoc_branch_default_max_wait()", 1
+)[0]
+function = "restore_regression_label_if_missing() {" + function
+# The function classifies the branch through workflow-lib.sh (#2183); load the
+# real branch_prefix / workflow_branch_is_implementation definitions rather
+# than a stub so the extract keeps the production classification.
+lib = (Path(sys.argv[1]).parent / "workflow-lib.sh").read_text()
+classifiers = ""
+for name in ("branch_prefix", "workflow_branch_is_implementation"):
+    body = lib.split("\n" + name + "() {\n", 1)[1].split("\n}\n", 1)[0]
+    classifiers += name + "() {\n" + body + "\n}\n"
+function = classifiers + function
+with tempfile.TemporaryDirectory(prefix="nested-result-") as directory:
+    root = Path(directory)
+    helper = root / "apply-readiness-labels.sh"
+    helper.write_text('printf "RESULT=labeled\\nREASON=synthetic\\n"\nexit "$HELPER_RC"\n')
+    stubs = r'''
+workflow_diagnostic() { printf '%s\n' "$*"; }
+workflow_command_with_safe_stderr() { "$@"; }
+workflow_local_config_root() { printf '%s\n' "$SCRIPT_DIR"; }
+gh() {
+  case "$*" in
+    *labels*) printf '%s\n' "$HAS_LABEL" ;;
+    *headRefOid*) printf 'synthetic-head\n' ;;
+    api*) return 1 ;;
+    *) return 99 ;;
+  esac
+}
+repo_slug() { printf 'synthetic/repo\n'; }
+'''
+    for present in ("true", "false"):
+        for rc in ("0", "1"):
+            env = dict(os.environ, SCRIPT_DIR=str(root), HAS_LABEL=present, HELPER_RC=rc)
+            code = stubs + function + '\nrestore_regression_label_if_missing 42 fix/42-synthetic\nprintf "RESULT=clean\\n"\n'
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", code],
+                                    cwd=root, env=env, text=True, capture_output=True)
+            assert result.returncode == 0, result.stderr
+            assert result.stdout == "RESULT=clean\n", result.stdout
+            assert "RESULT=labeled" in result.stderr, result.stderr
+            if rc == "1":
+                assert "refused or failed" in result.stderr, result.stderr
+            # Prove detection of the original leak without any real mutations.
+            planted = code.replace('--label "ready-for-regression" >&2;',
+                                   '--label "ready-for-regression";')
+            assert planted != code
+            broken = subprocess.run(["bash", "-euo", "pipefail", "-c", planted],
+                                    cwd=root, env=env, text=True, capture_output=True)
+            assert broken.stdout != "RESULT=clean\n", broken.stdout
+print("verified:4")
+PYTEST
+)"
+run_test "nested_helper_single_result_and_failure_diagnostics" "verified:4" "$_nested_report"
+
 echo "${PASS_COUNT} passed, ${FAIL_COUNT} failed"
 
 if [ "$FAIL_COUNT" -ne 0 ]; then

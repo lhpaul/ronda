@@ -1,5 +1,11 @@
 # Protocol: Implement Development (In Development Stage)
 
+## Merge-session admission and recovery
+
+After ordinary review/CI/readiness and before any merge-operation audit, hold, bypass, merge or follow-up mutation, follow [Protocol 94 section 3.6](94-batch-merge-protocol.md#36-merge-session-admission-and-recovery). Freeze the entire selected ordered set in one authoritative owner-bound session; an unaffordable set admits no prefix. Supply the same `--merge-session` to mutating merge/cleanup helpers, and `--operation merge` to operation-owned audit calls. Direct authorized `gh pr merge` commands run through `workflow-merge-budget.py run-step` with their existing argv unchanged. Read-only risk classification remains separate; delegated merge requires the durable session plus all existing gates.
+
+Deferred reports quota/reset, recorded PR states and pending follow-up without operation-owned remote writes; fresh selected PRs stay unmerged, while recovery deferral retains historical merged/uncertain facts. Waiting records a verified queue/auto-merge submission, stops subsequent selected merges and leaves merge-dependent follow-up pending. Interrupted retains completed/uncertain/pending work locally even if every API fails; stop further selected merges and use explicit verified recovery without duplicate submission or uncertain mutation replay. Completed requires all owned planned follow-up independently verified, including tracker and audit. Budget admission grants no risk, checkpoint, admin or deletion authority. Report the session recovery command together with the existing Ground-Truth Completion Verification before claiming a workflow terminal outcome.
+
 **Agent role**: Developer
 **Stage**: In Development
 **Paths**: Full Pipeline | Refactor | Fast Track | Hotfix
@@ -2113,6 +2119,12 @@ echo "Post-create assertion passed: PR base is '$ACTUAL_BASE'"
 **Important**: Use `--base main` for hotfixes (not `develop`). A hotfix merges to production first, then must be backported to `develop`. The pre-create guard and post-create assertion above are the enforcement mechanism — do not skip them.
 
 ### Step 9: Handoff to Work Item Runner
+
+Hotfixes contain new production code: run the configured draft and ready
+reviewers exactly as for `fix/*`, even though the PR targets `main`.
+`skipped/release_pr` is not valid hotfix review evidence. Only `release/*`
+retains that exemption. A `backport/hotfix/*` PR may keep the abbreviated
+loop because its code was reviewed on the original hotfix PR.
 
 Hand off to the Work Item Runner per Path 1 `### Step 9: Handoff to Work Item Runner`. **Label derivation rule**: `hotfix/*` branches always require `ready-for-regression` based on branch prefix, not content type. See `91-orchestrate-work-protocol.md` Step 8a for the full branch-prefix-to-label table.
 

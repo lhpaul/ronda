@@ -68,6 +68,7 @@ Repository-specific workflow providers are declared in [`.ai-dev-workflow.yaml`]
 | -------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Project Setup                    | `project-setup` agent                                             | `/setup-project`                                              | `workflow-project-setup` skill                                                       | Follow `docs/workflow/setup/protocol.md`                                                                                                                                          |
 | Add backlog item                 | `/add-backlog-item`                                               | `/add-backlog-item`                                           | `/add-backlog-item` alias                                                            | Follow `docs/workflow/development-workflow/protocols/00-add-backlog-item-protocol.md`                                                                                             |
+| Review backlog                   | `/review-backlog`                                                 | `/review-backlog`                                             | `/review-backlog` alias                                                              | Follow `docs/workflow/development-workflow/protocols/09-review-backlog-protocol.md` — periodic three-gate backlog audit; complements `/run-work`                                     |
 | Write Spec                       | `product-manager` agent                                           | `/generate-new-feature`                                       | `workflow-spec-writer` skill                                                         | Follow `docs/workflow/development-workflow/protocols/01-generate-spec-protocol.md`                                                                                                |
 | Write Plan                       | `tech-lead` agent                                                 | `/generate-implementation-plan`                               | `workflow-plan-writer` skill                                                         | Follow `docs/workflow/development-workflow/protocols/02-generate-implementation-plan-protocol.md`                                                                                 |
 | Implement                        | `developer` agent                                                 | `/implement-development`                                      | `workflow-implementer` skill                                                         | Follow `docs/workflow/development-workflow/protocols/03-implement-development-protocol.md`                                                                                        |
@@ -93,7 +94,7 @@ Repository-specific workflow providers are declared in [`.ai-dev-workflow.yaml`]
 
 The repository ships Codex skill definitions in two compatible locations:
 
-- `.agents/skills/`: repo-scoped Codex discovery path, including command-style aliases such as `/add-backlog-item`, `/run-work`, `/run-item`, `/run-items`, `/run-item-work` (deprecated alias), `/run-epic`, `/run-reviewer-loop`, `/batch-merge`, `/post-merge-cleanup`, `/post-merge-qa` (alias `/merged-qa-tester`), `/prepare-release`, `/graduate-development`, `/retrospective`, and `/sync-template`.
+- `.agents/skills/`: repo-scoped Codex discovery path, including command-style aliases such as `/add-backlog-item`, `/review-backlog`, `/run-work`, `/run-item`, `/run-items`, `/run-item-work` (deprecated alias), `/run-epic`, `/run-reviewer-loop`, `/batch-merge`, `/post-merge-cleanup`, `/post-merge-qa` (alias `/merged-qa-tester`), `/prepare-release`, `/graduate-development`, `/retrospective`, and `/sync-template`.
 - `.codex/skills/`: legacy canonical workflow skill definitions used by existing template integrations.
 
 Install them into your local Codex skill directories before first use:
@@ -141,8 +142,17 @@ npm run quality:report
 # records findings + the repository-context record only to a committed
 # evidence file — never a review, check run, or comment to GitHub. Requires
 # GITHUB_TOKEN and a model credential; --pr and --repository-context are
-# required (no default arm).
-npm run quality:control-pass -- --pr <number> --repository-context on|off
+# required (no default arm). Optional --plant-fixture <repo-relative JSON>
+# appends one committed synthetic changed file for that run only (#142).
+npm run quality:control-pass -- --pr <number> --repository-context on|off [--out <path>] [--plant-fixture <path>]
+
+# Replay committed spec/plan heads under one arm of the #143 experiment and
+# append the findings only to docs/testing/ronda/spec-plan-experiment-143.jsonl
+# — never a review, check run, or comment to GitHub. Arm A is the production
+# prompt, B the spec/plan prompt, C the same prompt on one pinned stronger
+# model (--model, an exact dated id; required for C). Requires GITHUB_TOKEN and
+# a model credential unless --dry-run. Heads come from the committed manifest.
+npm run quality:spec-plan-experiment -- --arm A|B|C [--runs 3] [--head <sha>] [--model <id>] [--patch-source synthesize|github] [--dry-run]
 
 # Build
 # No build step — TypeScript runs directly via tsx; there is no committed
@@ -225,9 +235,13 @@ Read [`docs/best-practices/STACK-SPECIFIC.md`](docs/best-practices/STACK-SPECIFI
 
 ### Safety Rules
 
+- `.ai-dev-workflow.local.yaml` (or `.ai-dev-workflow.local.yml`) is shared local workflow configuration: checkout paths, product repos, review settings and references to where secrets live (`secret_ref`, `private_key_path`), never secret values. Agents may read it and run protocol scripts that read it; they do not edit it unless asked. Earlier guidance allowed secret values in this file: if yours still holds one, move it to `.ai-dev-workflow.local.env` or a `.ai-dev-workflow.local.private.*` file and leave a `secret_ref` in its place. An agent that finds a secret value there does not repeat or use it, and tells the human to move it.
+- Environment files (including `.ai-dev-workflow.local.env`), `.ai-dev-workflow.local.private.*` files, backups of the local YAML (such as `.ai-dev-workflow.local.yaml.retired`), private keys and credential files are not agent inspection or editing targets. Do not open them manually, copy their contents into fixtures, or include their values in transcripts or review artifacts. Public versioned examples remain readable.
 - **No `git push --force`**, `git reset --hard`, or rebase on shared branches without explicit human approval
 - **Stop and ask** if an action seems destructive or has wide blast radius
-- Human review is required before merging PRs; opening a PR is not a terminal condition by itself
+- Opening a PR is not a terminal condition by itself
+- **Agent merge policy (LH, 2026-10-19):** the Ronda Dev agent may merge its own PRs into `develop` up to **medium** risk (`/run-item <N> --delegate-review --may-merge --max-risk medium`) when CI is green on the head SHA, the draft review gate is clean, and the PR disposition is recorded. High risk, any stop condition in `.ai-dev-workflow.yaml`, `main`/release/hotfix PRs, `.github/workflows/**`, `action.yml`, the reusable Action, GitHub App permissions, publishing real PR reviews/comments/check runs, prompt changes or default model changes, live runs using model credentials or a write-capable `GITHUB_TOKEN`, deploys, and anything needing secrets always go to human review
+- Never touch work owned by other people (branches, PRs, issues), never print or copy secrets, and never deploy
 
 ---
 
@@ -237,4 +251,5 @@ Read [`docs/best-practices/STACK-SPECIFIC.md`](docs/best-practices/STACK-SPECIFI
 | --- | --- | --- |
 | A pass reports "Review failed — model credential missing" | `RONDA_MODEL_API_KEY` is unset and no operator config file supplies `modelApiKey` | Set the `RONDA_MODEL_API_KEY` repository/organization secret (Actions path) or `modelApiKey` in `~/.config/ronda/config.json` (local path) — see `docs/adoption/ronda-review-adoption.md` |
 | A pass reports "Review failed — model credential invalid" | The credential is present but the model API rejected it (HTTP 401/403) | Re-check the key value and that it is valid for the configured `RONDA_MODEL_BASE_URL` / `RONDA_MODEL_NAME` |
+| Logs show `repository_context_compiler_start_failed` (passes report repository context `unavailable`) | Dependencies were installed without dev dependencies, so `tsx` (which loads the compiler worker) is missing, or Node is older than the version CI uses | Run `npm ci` (dev dependencies included) on CI's Node version (20) or later |
 | `npm run typecheck` or `npm run lint` fails only in CI, not locally | `node-ci.yml`'s `paths:` filter did not trigger, or a stale `package-lock.json` | Confirm the changed files are under the workflow's `paths:` list; run `npm ci` (not `npm install`) locally to match CI exactly |

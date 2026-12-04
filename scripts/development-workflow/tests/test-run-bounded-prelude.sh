@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # test-run-bounded-prelude.sh - Fixture tests for shared bounded prelude output shape.
+# covers: scripts/development-workflow/run-bounded-prelude.sh
+# covers: scripts/development-workflow/run-epic-scope-resolver.sh
+# covers: scripts/development-workflow/workflow-lib.sh
+# covers: scripts/development-workflow/tests/test-bounded-prelude-performance.py
 
 set -euo pipefail
 
@@ -205,6 +209,10 @@ linear_resolver_json="$(AI_DEV_WORKFLOW_CONFIG_FILE="$guardrails_config" \
   "$ITEM_RESOLVER" --issue LEA-185 --json)"
 run_test "linear_resolver_json_defers_tracker" "true" "$(printf '%s\n' "$linear_resolver_json" | jq -r '.trackerReadDeferred')"
 run_test "linear_resolver_json_uses_backlog_placeholder" "Backlog" "$(printf '%s\n' "$linear_resolver_json" | jq -r '.items[0].status')"
+# #1805: the deferred placeholder ran no PR lookup, so its empty PR list is not
+# confirmed absence.
+run_test "linear_resolver_json_pr_evidence_unavailable" "true" "$(printf '%s\n' "$linear_resolver_json" | jq -r '.items[0].prEvidenceUnavailable')"
+run_test "linear_resolver_json_group_pr_evidence_unavailable" "true" "$(printf '%s\n' "$linear_resolver_json" | jq -r '.groups.eligible[0].prEvidenceUnavailable')"
 
 linear_target_json="$(AI_DEV_WORKFLOW_CONFIG_FILE="$guardrails_config" \
   "$ITEM_RESOLVER" --target LEA-185 --json)"
@@ -221,12 +229,12 @@ run_test "absent_guardrails_policy_source_reported" "conservative-defaults" "$(p
 
 set +e
 invalid_guardrails_out="$(AI_DEV_WORKFLOW_CONFIG_FILE="$invalid_guardrails_config" \
-  "$PRELUDE" --original-command "/run-item LEA-185" --issue LEA-185 --json 2>&1)"
+  "$PRELUDE" --original-command "/run-item LEA-185" --issue LEA-185 --json 2>"$TMP_ROOT/invalid-guardrails.stderr")"
 invalid_guardrails_status=$?
 set -e
 run_test "invalid_guardrails_json_fails" "true" "$([ "$invalid_guardrails_status" -ne 0 ] && echo true || echo false)"
 run_test "invalid_guardrails_json_detail" "true" "$(
-  printf '%s\n' "$invalid_guardrails_out" | jq -r '.detail | test("max_merge_risk")' 2>/dev/null || echo false
+  printf '%s\n' "$invalid_guardrails_out" | jq -r '.detail | test("configuration: guardrails validation error; key=guardrails")' 2>/dev/null || echo false
 )"
 run_test "invalid_guardrails_json_detail_sanitized" "false" "$(
   printf '%s\n' "$invalid_guardrails_out" | jq -r --arg path "$invalid_guardrails_config" '.detail | contains($path)' 2>/dev/null || echo true
@@ -284,3 +292,6 @@ fi
 
 printf '\nResults: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
+
+# Keep the synthetic deadline/search/extractor regressions in the selected CI suite.
+python3 "$SCRIPT_DIR/test-bounded-prelude-performance.py"

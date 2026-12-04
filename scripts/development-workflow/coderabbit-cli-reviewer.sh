@@ -10,6 +10,9 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/development-workflow/workflow-lib.sh
 source "$SCRIPT_DIR/workflow-lib.sh"
 
+# This entry emits diagnostic reports; shared config/control transport stays raw.
+print_kv() { workflow_diagnostic_kv "$@"; }
+
 usage() {
   cat >&2 <<'EOF'
 Usage: coderabbit-cli-reviewer.sh <pr_number> <owner> <repo> [--timeout <seconds>] [--repo-root <path>]
@@ -45,7 +48,7 @@ print_result() {
 }
 
 emit_rate_limited_result() {
-  echo "WARN: CodeRabbit CLI rate limit detected" >&2
+  workflow_diagnostic "WARN: CodeRabbit CLI rate limit detected" >&2
   if [ "$RATE_LIMIT_POLICY" = "strict" ]; then
     print_result escalate 0 0 0 rate_limited "rate_limited"
     exit 2
@@ -75,16 +78,16 @@ shift 3
 
 case "$PR_NUMBER" in
   ''|0|*[!0-9]*)
-    echo "ERROR: PR number '$PR_NUMBER' is not a valid positive integer" >&2
+    workflow_diagnostic "ERROR: PR number '$PR_NUMBER' is not a valid positive integer" >&2
     exit 3
     ;;
 esac
 if ! valid_slug_component "$OWNER"; then
-  echo "ERROR: owner '$OWNER' contains invalid characters" >&2
+  workflow_diagnostic "ERROR: owner '$OWNER' contains invalid characters" >&2
   exit 3
 fi
 if ! valid_slug_component "$REPO"; then
-  echo "ERROR: repo '$REPO' contains invalid characters" >&2
+  workflow_diagnostic "ERROR: repo '$REPO' contains invalid characters" >&2
   exit 3
 fi
 
@@ -94,7 +97,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --timeout)
       if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
-        echo "ERROR: --timeout requires a value" >&2
+        workflow_diagnostic "ERROR: --timeout requires a value" >&2
         exit 3
       fi
       TIMEOUT="$2"
@@ -102,7 +105,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --repo-root)
       if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
-        echo "ERROR: --repo-root requires a value" >&2
+        workflow_diagnostic "ERROR: --repo-root requires a value" >&2
         exit 3
       fi
       REPO_ROOT="$2"
@@ -113,75 +116,51 @@ while [ "$#" -gt 0 ]; do
       exit 0
       ;;
     *)
-      echo "ERROR: unknown option '$1'" >&2
+      workflow_diagnostic "ERROR: unknown option '$1'" >&2
       usage
       exit 3
       ;;
   esac
 done
 
+# Bind only after argument parsing, before any policy/private-source read.
+config_source_root="$REPO_ROOT"
+if [ -z "$config_source_root" ]; then
+  config_source_root="$(workflow_repo_root 2>/dev/null)" || { printf 'configuration: checkout access error\n' >&2; exit 2; }
+fi
+workflow_bind_local_config_root "$config_source_root" || exit 2
+if [ -n "$REPO_ROOT" ]; then
+  REPO_ROOT="$(workflow_local_config_root)"
+fi
+
 case "$TIMEOUT" in
   ''|0|*[!0-9]*)
-    echo "ERROR: --timeout value '$TIMEOUT' is not a positive integer" >&2
+    workflow_diagnostic "ERROR: configuration validation error; key=--timeout" >&2
     exit 3
     ;;
 esac
 
 rate_limit_policy_from_file() {
-  local config_file="$1"
-  local value=""
-  if [ -n "$config_file" ] && [ -f "$config_file" ]; then
-    value="$(
-      awk '
-        function trim(v) {
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-          gsub(/^["'"'"']|["'"'"']$/, "", v)
-          return v
-        }
-        /^review:[[:space:]]*$/ { in_review=1; next }
-        in_review && /^[^[:space:]#].*:[[:space:]]*/ { in_review=0 }
-        in_review && /^[[:space:]][[:space:]]coderabbit_cli:[[:space:]]*$/ { in_cli=1; next }
-        in_cli && /^[[:space:]][[:space:]][^[:space:]#].*:[[:space:]]*/ { in_cli=0 }
-        in_cli && /^[[:space:]][[:space:]][[:space:]][[:space:]]rate_limit_policy:[[:space:]]*/ {
-          line = $0
-          sub(/^[[:space:]]*rate_limit_policy:[[:space:]]*/, "", line)
-          sub(/[[:space:]]+#.*$/, "", line)
-          print trim(line)
-          exit
-        }
-      ' "$config_file"
-    )"
-  fi
-  printf '%s' "$value"
+  workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" coderabbit-policy --file "$1"
 }
 
 rate_limit_policy_from_config() {
-  local config_file
-  local local_file
-  local value=""
-
-  local_file="$(workflow_local_config_file 2>/dev/null || true)"
-  if [ -n "$local_file" ] && [ -f "$local_file" ]; then
-    value="$(rate_limit_policy_from_file "$local_file")"
-  fi
-
-  if [ -z "$value" ]; then
-    config_file="$(workflow_effective_config_file 2>/dev/null || true)"
-    value="$(rate_limit_policy_from_file "$config_file")"
-  fi
-
-  printf '%s' "$value"
+  local config_file policy_root
+  config_file="$(workflow_effective_config_file 2>/dev/null || true)"
+  policy_root="$(workflow_local_config_root 2>/dev/null)" || return 2
+  workflow_command_with_safe_stderr python3 "$(workflow_config_resolver_script 2>/dev/null)" coderabbit-policy \
+    --repo-root "$policy_root" --shared-file "$config_file"
 }
 
 RATE_LIMIT_POLICY="${CODERABBIT_CLI_RATE_LIMIT_POLICY:-}"
 if [ -z "$RATE_LIMIT_POLICY" ]; then
-  RATE_LIMIT_POLICY="$(rate_limit_policy_from_config)"
+  RATE_LIMIT_POLICY="$(rate_limit_policy_from_config)" || exit 2
 fi
 RATE_LIMIT_POLICY="${RATE_LIMIT_POLICY:-warn}"
 case "$RATE_LIMIT_POLICY" in
   warn|strict) ;;
   *)
-    echo "WARN: invalid CodeRabbit CLI rate-limit policy '$RATE_LIMIT_POLICY'; defaulting to warn" >&2
+    workflow_diagnostic "WARN: invalid-value category for review.coderabbit_cli.rate_limit_policy / CODERABBIT_CLI_RATE_LIMIT_POLICY; defaulting to warn" >&2
     RATE_LIMIT_POLICY="warn"
     ;;
 esac
@@ -200,7 +179,7 @@ if command -v gh >/dev/null 2>&1; then
   fi
 fi
 if [ -z "$BASE_BRANCH" ] && [ "$GH_AVAILABLE" -eq 1 ]; then
-  echo "ERROR: could not resolve pull request base branch for #$PR_NUMBER" >&2
+  workflow_diagnostic "ERROR: could not resolve pull request base branch for #$PR_NUMBER" >&2
   print_result escalate 0 0 0 base_branch_unavailable "base_branch_unavailable"
   exit 2
 fi
@@ -242,12 +221,12 @@ redact_github_remote_slug() {
 
 if [ -n "$REPO_ROOT" ]; then
   if [ ! -d "$REPO_ROOT/.git" ] && ! git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
-    echo "ERROR: --repo-root is not a Git checkout: $REPO_ROOT" >&2
+    workflow_diagnostic "ERROR: --repo-root is not a Git checkout: $REPO_ROOT" >&2
     print_result escalate 0 0 0 invalid_repo_root "invalid_repo_root"
     exit 2
   fi
   if [ -z "$HEAD_SHA" ]; then
-    echo "ERROR: could not resolve pull request head SHA for #$PR_NUMBER" >&2
+    workflow_diagnostic "ERROR: could not resolve pull request head SHA for #$PR_NUMBER" >&2
     print_result escalate 0 0 0 head_sha_unavailable "head_sha_unavailable"
     exit 2
   fi
@@ -256,7 +235,7 @@ if [ -n "$REPO_ROOT" ]; then
   fi
   repo_root_slug="$(normalize_github_remote_slug "$repo_root_origin")"
   if [ "$repo_root_slug" != "$OWNER/$REPO" ]; then
-    echo "ERROR: --repo-root origin does not match expected repository ($(redact_github_remote_slug "$repo_root_origin") != $OWNER/$REPO)" >&2
+    workflow_diagnostic "ERROR: --repo-root origin does not match expected repository ($(redact_github_remote_slug "$repo_root_origin") != $OWNER/$REPO)" >&2
     print_result escalate 0 0 0 repo_root_mismatch "repo_root_mismatch"
     exit 2
   fi
@@ -264,11 +243,11 @@ if [ -n "$REPO_ROOT" ]; then
     CURRENT_SHA=""
   fi
   if [ "$CURRENT_SHA" != "$HEAD_SHA" ]; then
-    echo "ERROR: checkout HEAD does not match PR head ($CURRENT_SHA != $HEAD_SHA)" >&2
+    workflow_diagnostic "ERROR: checkout HEAD does not match PR head ($CURRENT_SHA != $HEAD_SHA)" >&2
     print_result escalate 0 0 0 checkout_head_mismatch "checkout_head_mismatch"
     exit 2
   fi
-  cd "$REPO_ROOT"
+  workflow_command_with_safe_stderr cd "$REPO_ROOT"
 fi
 
 if command -v cr >/dev/null 2>&1; then
@@ -278,7 +257,7 @@ elif command -v coderabbit >/dev/null 2>&1; then
   CODERABBIT_CMD="coderabbit"
   CODERABBIT_SUBCOMMAND="review"
 else
-  echo "INFO: CodeRabbit CLI not found on PATH" >&2
+  workflow_diagnostic "INFO: CodeRabbit CLI not found on PATH" >&2
   print_result skipped 0 0 0 unavailable "unavailable"
   exit 3
 fi
@@ -286,27 +265,63 @@ print_kv CLI_COMMAND "$CODERABBIT_CMD"
 print_kv BASE_BRANCH "$BASE_BRANCH"
 [ -n "$HEAD_BRANCH" ] && print_kv HEAD_BRANCH "$HEAD_BRANCH"
 
+# run_with_timeout <seconds> <stdout_file> <stderr_file> <command...>
+#
+# Same watchdog contract as local-ai-reviewer.sh (#1789, plan D4): the return
+# status is the CLI's own status, or 124 when the watchdog stopped it, and is
+# never evidence of expiry on its own (a CLI can itself exit 124 or 137).
+# RUN_WITH_TIMEOUT_EXPIRED is 0 on entry and becomes 1 only when the budget
+# was reached while the CLI was still running. GNU timeout is not used; the
+# CLI runs in a new process group (setsid or perl setpgrp) so the TERM, 2 s
+# grace, KILL sequence reaches its descendants too.
+RUN_WITH_TIMEOUT_EXPIRED=0
 run_with_timeout() {
   local timeout_seconds="$1"
   local stdout_file="$2"
   local stderr_file="$3"
   shift 3
 
-  if command -v timeout >/dev/null 2>&1; then
-    # Close stdin so the CLI cannot block reading an idle inherited pipe (#1843).
-    timeout "$timeout_seconds" "$@" </dev/null >"$stdout_file" 2>"$stderr_file"
-    return $?
-  fi
+  RUN_WITH_TIMEOUT_EXPIRED=0
 
-  "$@" </dev/null >"$stdout_file" 2>"$stderr_file" &
-  local child_pid=$!
+  # Close stdin so the CLI cannot block reading an idle inherited pipe (#1843).
+  local child_pid
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" </dev/null >"$stdout_file" 2>"$stderr_file" &
+    child_pid=$!
+  else
+    perl -e 'setpgrp; exec @ARGV' -- "$@" </dev/null >"$stdout_file" 2>"$stderr_file" &
+    child_pid=$!
+  fi
   local elapsed=0
   while kill -0 "$child_pid" 2>/dev/null && [ "$elapsed" -lt "$timeout_seconds" ]; do
     sleep 1
     elapsed=$((elapsed + 1))
   done
-  if [ "$elapsed" -ge "$timeout_seconds" ]; then
-    kill "$child_pid" 2>/dev/null || true
+  # Alive check at the deadline: only a CLI still running when the budget is
+  # reached is stopped and reported as expired.
+  if [ "$elapsed" -ge "$timeout_seconds" ] && kill -0 "$child_pid" 2>/dev/null; then
+    RUN_WITH_TIMEOUT_EXPIRED=1
+    kill -TERM -- "-$child_pid" 2>/dev/null || kill -TERM "$child_pid" 2>/dev/null || true
+    local terminate_elapsed=0
+    local terminate_grace_seconds=2
+    # The grace period belongs to the whole process group, not only its leader
+    # (#2198, same fix as #2172 in local-ai-reviewer.sh). A leader that is a
+    # shell which did not exec the command (dash's `sh -c` does not) dies at
+    # TERM at once, while the command is still running its own TERM/EXIT
+    # cleanup. Stopping the wait when only the leader is gone would KILL that
+    # cleanup halfway and leave its files behind.
+    while { kill -0 "$child_pid" 2>/dev/null || kill -0 -- "-$child_pid" 2>/dev/null; } &&
+      [ "$terminate_elapsed" -lt "$terminate_grace_seconds" ]; do
+      sleep 1
+      terminate_elapsed=$((terminate_elapsed + 1))
+    done
+    if kill -0 "$child_pid" 2>/dev/null; then
+      kill -KILL -- "-$child_pid" 2>/dev/null || kill -KILL "$child_pid" 2>/dev/null || true
+    else
+      # The group leader can exit on TERM while descendants remain; always
+      # send a process-group KILL after the grace period so they cannot leak.
+      kill -KILL -- "-$child_pid" 2>/dev/null || true
+    fi
     wait "$child_pid" 2>/dev/null || true
     return 124
   fi
@@ -336,17 +351,21 @@ cli_stderr="$(cat "$stderr_file" 2>/dev/null || true)"
 combined_output="${cli_stdout}
 ${cli_stderr}"
 
-if [ "$cli_exit" -eq 124 ]; then
-  echo "WARN: CodeRabbit CLI timed out after ${TIMEOUT}s" >&2
+# #1789 (plan D4/D8): only the watchdog flag means the budget ran out while the
+# CLI was still running (the kept non-blocking `timeout` skip). A CLI that
+# itself exited 124 before the budget leaves the flag at 0 and reaches the
+# no_output / invalid_json / cli_failed handling below (failure evidence).
+if [ "${RUN_WITH_TIMEOUT_EXPIRED:-0}" = "1" ]; then
+  workflow_diagnostic "WARN: CodeRabbit CLI timed out after ${TIMEOUT}s" >&2
   print_result skipped 0 0 0 timeout "timeout"
   exit 3
 fi
 
 if [ -z "$(printf '%s' "$cli_stdout" | tr -d '[:space:]')" ]; then
-  echo "WARN: CodeRabbit CLI produced no JSON output (exit $cli_exit)" >&2
-  if printf '%s\n' "$combined_output" | grep -Eiq 'rate[ -]?limit|too many requests|HTTP[[:space:]]*429'; then
+  workflow_diagnostic "WARN: CodeRabbit CLI produced no JSON output (exit $cli_exit)" >&2
+  if grep -Eiq 'rate[ -]?limit|too many requests|HTTP[[:space:]]*429' <<< "$combined_output"; then
     emit_rate_limited_result
-  elif printf '%s\n' "$cli_stderr" | grep -Eiq "$AUTH_PATTERN"; then
+  elif grep -Eiq "$AUTH_PATTERN" <<< "$cli_stderr"; then
     print_result skipped 0 0 0 unauthorized "unavailable"
   else
     print_result skipped 0 0 0 no_output "skipped"
@@ -473,11 +492,11 @@ blocking_findings_json="$(
 
 parse_status="$(printf '%s\n' "$parse_result" | awk -F= '$1 == "PARSE_STATUS" { print $2; exit }')"
 rate_limit_output=false
-if printf '%s\n' "$combined_output" | grep -Eiq 'rate[ -]?limit|too many requests|HTTP[[:space:]]*429'; then
+if grep -Eiq 'rate[ -]?limit|too many requests|HTTP[[:space:]]*429' <<< "$combined_output"; then
   rate_limit_output=true
 fi
 auth_output=false
-if printf '%s\n' "$cli_stderr" | grep -Eiq "$AUTH_PATTERN"; then
+if grep -Eiq "$AUTH_PATTERN" <<< "$cli_stderr"; then
   auth_output=true
 elif [ -n "$normalized_stdout_json" ] && printf '%s\n' "$normalized_stdout_json" | jq -e '
   def auth_text:
@@ -504,7 +523,7 @@ case "$parse_status" in
       emit_rate_limited_result
     fi
     if [ "$comment_count" -eq 0 ] && [ "$auth_output" = true ]; then
-      echo "WARN: CodeRabbit CLI authentication appears unavailable" >&2
+      workflow_diagnostic "WARN: CodeRabbit CLI authentication appears unavailable" >&2
       print_result skipped 0 0 0 unauthorized "unavailable"
       exit 3
     fi
@@ -513,15 +532,15 @@ case "$parse_status" in
       index=1
       while IFS= read -r blocking_finding; do
         [ -n "$blocking_finding" ] || continue
-        print_kv_escaped "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_finding" | jq -r '.path // ""')"
-        print_kv_escaped "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_finding" | jq -r '.line // ""')"
-        print_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_finding" | jq -r '.body // ""')"
+        workflow_diagnostic_kv_escaped "BLOCKING_${index}_PATH" "$(printf '%s\n' "$blocking_finding" | jq -r '.path // ""')"
+        workflow_diagnostic_kv_escaped "BLOCKING_${index}_LINE" "$(printf '%s\n' "$blocking_finding" | jq -r '.line // ""')"
+        workflow_diagnostic_kv_escaped "BLOCKING_${index}_BODY" "$(printf '%s\n' "$blocking_finding" | jq -r '.body // ""')"
         index=$((index + 1))
       done < <(printf '%s\n' "$blocking_findings_json" | jq -c '.[]?' 2>/dev/null)
       exit 1
     fi
     if [ "$cli_exit" -ne 0 ]; then
-      echo "WARN: CodeRabbit CLI exited non-zero after producing non-blocking JSON (exit $cli_exit)" >&2
+      workflow_diagnostic "WARN: CodeRabbit CLI exited non-zero after producing non-blocking JSON (exit $cli_exit)" >&2
       print_result skipped 0 0 0 cli_failed "skipped"
       exit 3
     fi
@@ -532,16 +551,16 @@ case "$parse_status" in
     if [ "$rate_limit_output" = true ]; then
       emit_rate_limited_result
     elif [ "$auth_output" = true ]; then
-      echo "WARN: CodeRabbit CLI authentication appears unavailable" >&2
+      workflow_diagnostic "WARN: CodeRabbit CLI authentication appears unavailable" >&2
       print_result skipped 0 0 0 unauthorized "unavailable"
     else
-      echo "WARN: CodeRabbit CLI JSON did not contain a recognized findings array" >&2
+      workflow_diagnostic "WARN: CodeRabbit CLI JSON did not contain a recognized findings array" >&2
       print_result skipped 0 0 0 invalid_json "skipped"
     fi
     exit 3
     ;;
   ambiguous)
-    echo "WARN: CodeRabbit CLI JSON contained findings with ambiguous severity" >&2
+    workflow_diagnostic "WARN: CodeRabbit CLI JSON contained findings with ambiguous severity" >&2
     print_result skipped 0 0 0 ambiguous_output "skipped"
     exit 3
     ;;
@@ -549,10 +568,10 @@ case "$parse_status" in
     if [ "$rate_limit_output" = true ]; then
       emit_rate_limited_result
     elif [ "$auth_output" = true ]; then
-      echo "WARN: CodeRabbit CLI authentication appears unavailable" >&2
+      workflow_diagnostic "WARN: CodeRabbit CLI authentication appears unavailable" >&2
       print_result skipped 0 0 0 unauthorized "unavailable"
     else
-      echo "WARN: CodeRabbit CLI output was not recognized as valid JSON" >&2
+      workflow_diagnostic "WARN: CodeRabbit CLI output was not recognized as valid JSON" >&2
       print_result skipped 0 0 0 invalid_json "skipped"
     fi
     exit 3

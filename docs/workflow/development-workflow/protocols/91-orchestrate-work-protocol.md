@@ -1,5 +1,11 @@
 # Protocol: Run One Workflow Item
 
+## Merge-session admission and recovery
+
+After ordinary review/CI/readiness and before any merge-operation audit, hold, bypass, merge or follow-up mutation, follow [Protocol 94 section 3.6](94-batch-merge-protocol.md#36-merge-session-admission-and-recovery). Freeze the entire selected ordered set in one authoritative owner-bound session; an unaffordable set admits no prefix. Supply the same `--merge-session` to mutating merge/cleanup helpers, and `--operation merge` to operation-owned audit calls. Direct authorized `gh pr merge` commands run through `workflow-merge-budget.py run-step` with their existing argv unchanged. Read-only risk classification remains separate; delegated merge requires the durable session plus all existing gates.
+
+Deferred reports quota/reset, recorded PR states and pending follow-up without operation-owned remote writes; fresh selected PRs stay unmerged, while recovery deferral retains historical merged/uncertain facts. Waiting records a verified queue/auto-merge submission, stops subsequent selected merges and leaves merge-dependent follow-up pending. Interrupted retains completed/uncertain/pending work locally even if every API fails; stop further selected merges and use explicit verified recovery without duplicate submission or uncertain mutation replay. Completed requires all owned planned follow-up independently verified, including tracker and audit. Budget admission grants no risk, checkpoint, admin or deletion authority. Report the session recovery command together with the existing Ground-Truth Completion Verification before claiming a workflow terminal outcome.
+
 **Agent role**: Work Item Runner (`item-orchestrator`)
 **Purpose**: Advance one workflow item, execute the next deterministic action, and keep that item moving until it reaches a real terminal condition
 
@@ -56,9 +62,78 @@ Named stop conditions (exact strings): `dispatch_profile_declaration_missing`, `
 - `dispatch_handoff_unavailable` -- affected work item: the branch, pull request, or development-folder path the mutating action would have applied to. Human unblocking action: move to an environment where initial handoff is confirmed available and re-run, or explicitly accept the read-only result; for the parent-orchestrated stage-handoff-unavailable cause, first confirm the specific stage role the action needed is reachable in the target environment.
 - `missing_required_secret_or_permission` (reused) -- when a reachable stage role reports a specific delegated action refused for a missing credential, GitHub permission, or access token: grant the identified credential or permission and re-run the same delegated action, or, for a structural restriction, reassign to the same stage role in a different context or explicitly accept the action does not proceed; the absorbing context never performs the action inline. This path never extends to a harness tool or local file-path permission denial.
 
-No named stop for a harness or local-path denial: a reachable stage role's harness tool or local file-path permission denial on a delegated action is not a named stop condition; it is only observably similar to the `SUBAGENT_PERMISSION_DENIAL` contract (Work Item Runner to Portfolio Orchestrator only), and is Out of Scope, tracked as #1746.
+A reachable stage role reporting a harness tool or local-path denial stops the item as `stage_role_tool_or_path_denied` under Protocol 91's stage-role contract. `SUBAGENT_PERMISSION_DENIAL` applies only at the separate Work Item Runner-to-Portfolio boundary; do not use its inline fallback for a stage-role denial.
 
 Invalid-declaration boundaries: an invalid profile value, an invalid accountable role (none named, including empty), an invalid posture for the checkpoint, and a coarse-fact mismatch in either direction (more permissive or less permissive than the assigned outcome) are each a missing declaration. The coarse check governs the initial declaration and coarse-fact re-declarations only; it does not govern the mid-run recovery transitions (stage-handoff loss, native-handoff mid-run failure), which remain valid re-declarations.
+
+---
+
+## DSH child model routing
+
+For a DSH driving session, resolve the canonical target role before every fresh
+stage or review child. Role names/default tiers follow Agent Assignments in
+[`agent-model-config.md`](../agent-model-config.md); runner-specific aliases are
+not inferred. The optional project policy is `models.dsh` in the shared workflow
+YAML, deep-merged with the selected local override. Follow the schema,
+precedence, operator setup and headless boundary in
+[DSH routing guidance](../integrations/dsh.md#project-role-and-tier-routing).
+
+Activation requires the exact `# adf-models-dsh: v1` first physical line and
+`# adf-models-dsh: end` close in each contributing file. Bare policy without
+that opener remains inactive legacy data. Inside, use the documented strict
+subset: two-space block mappings, known keys, one-line quoted/bare strings and
+`{}` only. Lists with or without indentation, nonempty flow collections,
+multiline values, tags/directives, duplicates and wrong types fail closed.
+`validate`, `model-route` and `model-routes` share the same policy reading path
+and first CODE/FILE/FIELD/MESSAGE error, exit 2 and empty stdout. The legacy tail
+and unactivated shared files retain dependency-free field reading. Selected
+private bytes are first syntax-validated by the dependency-free strict framework
+subset parser, as described in the selected-source contract below.
+See the [format and activation guide](../integrations/dsh.md#explicit-activation-and-strict-format).
+
+YAML anchors, aliases and merge keys are unsupported in `models.dsh`. Use
+explicit block mappings: reject these features with a clear structured
+`invalid_yaml` error before dispatch. The activated strict parser rejects these operators; it never expands YAML
+references or merges into a route. Quoted
+scalar ids containing `&`, `*` or `<<` remain ordinary text.
+
+<!-- workflow-shell-contract: bash-zsh -->
+```bash
+python3 scripts/development-workflow/workflow-config-resolver.py model-route \
+  --runner dsh --role developer --repo-root "$PWD" --json
+```
+
+**Resolve, pass, and record**: parse the resolver's JSON without eval. For
+SOURCE inherited, omit provider/model/reasoning_effort. For a valid configured
+route, verify the installed backend's selection capability and this session's
+captured exact provider/model allowlist; pass provider/model together, and
+reasoning_effort only when configured. Record role, tier, requested route,
+SOURCE/SOURCE_FILE and actual route plus parent/child ids in the Work Item Runner
+Summary and review evidence. Re-resolve for each fresh dispatch; old evidence
+cannot establish a later child route.
+
+| Gate inputs | Allowed outcome | Required next action |
+| --- | --- | --- |
+| Invalid query or project policy | Configuration error | Show structured CODE/FILE/FIELD/MESSAGE; correct before dispatch |
+| Valid resolution, SOURCE inherited | Inherited dispatch | Omit route fields; record inheritance |
+| Configured route, selection enabled, exact pair permitted | Configured dispatch | Pass the resolved fields; record actual route and source |
+| Configured route, selection disabled | Visible inherited fallback | Report selection-disabled; omit all route fields; retain requested-source record |
+| Configured route, exact pair denied | Visible inherited fallback | Report allowlist-denied; omit all route fields; retain requested-source record |
+| Capability/policy unknown | Existing runner clarification/failure path | Report specific evidence to parent; do not invent permission from catalog membership |
+| Child/provider fails after dispatch | Existing stage/review failure | Preserve route evidence and use existing fix/escalation path |
+
+The host's selection policy is captured at fresh top-level session composition,
+inherited by children and frozen. Later host-setting changes require a new
+session; a restored session without a recorded policy remains disabled.
+Model-catalog absence is advisory and does not prove exact-pair denial. Invalid
+policy or post-dispatch failure never becomes successful inherited fallback.
+Project routing does not choose a headless default or change fork routing, the
+shared draft-review runner, reviewer gates, permissions, or merge-risk authority.
+
+Mirrors: DSH integration guidance, model-policy runner notes, commented shared/
+local examples and the [DSH smoke runbook](../../../testing/workflow/dsh-model-routing.smoke-test.md).
+Examples in those surfaces cover no policy, distinct tier routes, private role
+override, selection-disabled and allowlist-denied outcomes.
 
 ---
 
@@ -203,8 +278,9 @@ escalated, waiting on human review, waiting on merge, or post-merge cleanup
 complete — run the completion self-check and paste its
 `## Ground-Truth Completion Verification` section into the summary:
 
+<!-- workflow-shell-contract: bash -->
 ```bash
-./scripts/development-workflow/item-completion-self-check.sh \
+bash ./scripts/development-workflow/item-completion-self-check.sh \
   --issue <issue-number> \
   --branch <workflow-branch> \
   --stage <spec|plan|implementation|cleanup> \
@@ -216,8 +292,55 @@ complete — run the completion self-check and paste its
   [--forbid-label needs-fixes] \
   [--require-review-summary true] \
   [--require-review-threads true] \
-  [--expected-tracker-status "<status>"]
+  [--expected-tracker-status "<status>"] \
+  [--followup <issue>=<fixed|deferred>]...
 ```
+
+**Follow-up issue disposition (issue #1331).** Before the merge step and in every
+terminal summary, enumerate every follow-up issue filed during this item's run
+and classify each exactly once, passing one `--followup <issue>=<class>` per
+issue:
+
+- `fixed` — **Fixed in this PR**: the fix is present in the PR diff. Only these
+  issues are eligible to close on merge (via a closing keyword in the PR body
+  that this PR actually earns).
+- `deferred` — **Deferred to future PR**: filed as future work. It must remain
+  open; merging this PR does not close it, and no closing keyword for it may
+  appear in the PR body, the commit messages, or any close/cleanup step.
+
+Never infer the class from the issue being a follow-up, from the epic it
+belongs to, or from the runner's completion plan. Classify from the PR diff. The
+merge step and `post-merge-cleanup` close only `fixed` issues: the runner must
+not name a `deferred` issue in any closing keyword, and must not run an explicit
+close for it. The helper detects violations rather than preventing them. It reads
+each `deferred` issue live and reports a `discrepancy` when it is closed or when
+the PR title, body or commit messages close it (same closing-keyword reading
+`post-merge-cleanup.sh` uses, via `closing-keyword-lib.sh`), and
+`unavailable_required` when its state or the PR text cannot be read. The helper
+cannot know which follow-ups were filed, so enumerating all of them is the
+runner's obligation.
+The helper's `followup.#<N>` rows (each issue with its disposition, and deferred
+issues confirmed still open) are part of the pasted
+`## Ground-Truth Completion Verification` section and therefore part of the PR
+merge completion record. Run the check again after merge for the cleanup claim
+so continued-open status is verified against the merged state. A run with filed
+follow-ups that omits `--followup` for any of them has not completed this gate.
+
+Each `followup.#<N>` row resolves as follows. Follow-up issue numbers are read in
+the tracker repository (the hub repository in `workflow_hub` mode, otherwise the
+PR's repository); in hub mode only a qualified `<hub owner/repo>#N` closing
+reference counts, because a bare `#N` names a product-repository issue.
+
+| Disposition | Issue state | PR title/body/commits scan | Result | Required next action |
+| --- | --- | --- | --- | --- |
+| `fixed` | any | any (`present`/`absent`/not run) | `verified`, listed as eligible to close | Close on merge only through the PR's own closing keyword; confirm the fix is in the diff |
+| `deferred` | `OPEN` | no closing keyword | `verified` | None; keep open, re-check in the cleanup claim |
+| `deferred` | `OPEN` | closing keyword present | `discrepancy` | Remove the keyword from the PR body or commit message before merge; never merge |
+| `deferred` | not `OPEN` | any | `discrepancy` | Stop; reopen only with human direction, record in the summary |
+| `deferred` | unreadable | any | `unavailable_required` | Fix access, rerun; no success claim |
+| `deferred` | `OPEN` | PR text unreadable or scan failed | `unavailable_required` | Rerun; a failed scan is never read as "no closing keyword" |
+| `deferred` | `OPEN` | not run (`--pr` omitted) | `unavailable_required` | Rerun with `--pr`; for the cleanup claim pass the merged PR number |
+| any | n/a | tracker repository unresolvable | `unavailable_required` | Fix repository resolution, rerun |
 
 Every claimed surface in the summary must be `verified`, `not_applicable`, or
 `unavailable_*` with a reason in that section. Use flags that match the state
@@ -467,8 +590,8 @@ mutation.
 | Plan Ready                                                         | Plan PR is merged                                                                                                                                   | Set tracker status to **In Development**, then run `03-implement-development-protocol.md`                                                                                                                                                                                    |
 | In Development                                                     | Tracker **In Development** — feature/fix PR not yet human-ready                                                                                     | Continue implementation branch/PR work (Step 7a, 7, 8) until tracker moves to **Development in Review**                                                                                                                                                                      |
 | Development in Review                                              | Tracker **Development in Review** — feature/fix PR ready for humans                                                                                 | Wait — human review / merge (unless addressing `needs-fixes`)                                                                                                                                                                                                                |
-| Dev branch pushed, no PR yet                                       | Branch exists on local / remote / worktree; `stages.implementation.may_open_pr` is `true` (default) — if `false`, do not open the PR and report the `stages.implementation.may_open_pr` guardrail | Open draft PR, run the internal review gate (Step 7a), run `gh pr ready` to convert to non-draft, then run automated reviewer loop (Step 7) and CI loop (Step 8)                                                                                                             |
-| Draft PR open, internal review pending                             | PR is draft and the relevant internal review gate has not run yet or has open findings                                                              | Run the stage-specific internal review gate (Step 7a); apply fixes, push, repeat until clean. Once APPROVED, run `gh pr ready` to convert to non-draft                                                                                                                       |
+| Dev branch pushed, no PR yet                                       | Branch exists on local / remote / worktree; `stages.implementation.may_open_pr` is `true` (default) — if `false`, do not open the PR and report the `stages.implementation.may_open_pr` guardrail | Open draft PR, run the internal review gate (Step 7a), run the ready-transition preflight below, then complete automated reviewer loop (Step 7) and CI loop (Step 8)                                                                                                             |
+| Draft PR open, internal review pending                             | PR is draft and the relevant internal review gate has not run yet or has open findings                                                              | Run the stage-specific internal review gate (Step 7a); apply fixes, push, repeat until clean. Once APPROVED, run the ready-transition preflight below; keep draft until the draft GitHub gate clears                                                                                                                       |
 | Non-draft PR open, no readiness label, external review not yet run | PR is non-draft (converted after Step 7a APPROVED), external review not yet run                                                                     | Run Step 7 (external automated reviewers) and Step 8 (CI)                                                                                                                                                                                                                    |
 | PR open (non-draft), no readiness label                            | PR exists and latest push has not fully cleared                                                                                                     | Run Step 7 and Step 8 until clean or escalated                                                                                                                                                                                                                               |
 | PR labeled `needs-fixes`                                           | Human or automated systems requested changes                                                                                                        | Address feedback, push, then run Step 7a, Step 7, and Step 8                                                                                                                                                                                                                 |
@@ -642,7 +765,7 @@ canonical Status, or no Status field at all. That is a
      STALE_STATUS_CORRECTION: issue #<N> tracker shows 'In Development' but no branch or PR found. Correcting to 'Plan Ready'.
      ```
 
-   - Update the tracker status to `Plan Ready` using `update_tracker_status_best_effort` (BR-6).
+   - Reset the tracker status to `Plan Ready` with `workflow_correct_stale_in_development_status "$ISSUE_NUMBER"` (BR-6, issue #1811), the same bounded helper Protocol 90's stale correction uses. A plain `update_tracker_status_best_effort "$ISSUE_NUMBER" "Plan Ready"` call is always skipped by the rollback guard, so it must not be used here. The helper moves Status backward only from exactly `In Development` to `Plan Ready` and skips any other Status with no write. Report the reset as done only when its output carries `TRACKER_STATUS_APPLIED`; otherwise report the correction as not applied, quoting the helper's warning or skip line, and continue (best-effort).
 
    - Continue dispatching the implementation stage as if the item was `Plan Ready` (the pre-dispatch tracker status update, which ran earlier in this step and was a no-op because the status was already "In Development", will re-run for the corrected dispatch and advance the tracker back to `In Development`). The brief "Plan Ready" state between the stale reset and the new dispatch is intentional and transient — the orchestrator runs sequentially, so no concurrent observer will act on this intermediate value.
 
@@ -1170,11 +1293,14 @@ echo "Branch context verified: $CURRENT"
 
 **Local reviewer override continuity — verify once after entering the worktree**
 
-`git worktree add` carries no gitignored files, so the worktree has no
-`.ai-dev-workflow.local.yaml` of its own. The workflow scripts resolve a linked
-worktree's override from the main clone automatically (#1560); confirm that
-from inside the worktree now, rather than discovering it in Step 7a as a
-zero-reachable-reviewer hard-fail:
+`git worktree add` carries no gitignored files. Implicit private configuration
+selection is confined to the current checkout; a missing, empty or product-only
+local file never inherits another checkout's settings. Operators may deliberately
+select a readable external source with `WORKFLOW_LOCAL_REVIEW_OVERRIDE_ROOT`.
+Invalid explicit selection fails without shared/default substitution. Runners
+must not copy private files or inspect their contents manually.
+
+Verify selected source identity after entering the worktree:
 
 <!-- workflow-shell-contract: bash-zsh -->
 ```bash
@@ -1182,13 +1308,14 @@ python3 ./scripts/development-workflow/workflow-config-resolver.py review-overri
   | grep -E '^(LOCAL_OVERRIDE_FILE|LOCAL_OVERRIDE_ORIGIN|MAIN_CLONE_LOCAL_OVERRIDE_FILE)='
 ```
 
-Expected for a worktree of a clone that has a local override:
-`LOCAL_OVERRIDE_ORIGIN=main_clone` with `LOCAL_OVERRIDE_FILE` equal to
-`MAIN_CLONE_LOCAL_OVERRIDE_FILE`. `MAIN_CLONE_LOCAL_OVERRIDE_FILE` set while
-`LOCAL_OVERRIDE_FILE` is empty means the override exists and is not being
-applied — stop and report it to the Portfolio Orchestrator; do not copy the
-file by hand. All three empty means the clone has no local override and the
-shared `.ai-dev-workflow.yaml` applies.
+An intentional current-checkout source reports `LOCAL_OVERRIDE_ORIGIN=checkout`;
+an explicitly selected source reports `override_root`. With no local source,
+file and origin are empty and shared settings apply under existing reader rules.
+`MAIN_CLONE_LOCAL_OVERRIDE_FILE` is always empty compatibility metadata. Source
+failures stop the operation; they are never absence. See the [consumer upgrade
+guide](../integrations/runner-secret-prevention.md) for explicit selection and
+minimal review-only settings. Reviewer-loop initiating-root handoffs remain
+explicit; preflight pins staged readers to its validated projection.
 
 Apply the same verification pattern any time a `git switch` or `git checkout <branch>` is issued outside the worktree-creation path (e.g., when a stage protocol's recovery step asks to switch branches):
 
@@ -1436,7 +1563,19 @@ single-item runs where `BATCH_CONTEXT=true` is absent. Mutating explicit-list
 batch dispatch, including sequential fallback, must use the Protocol 90
 manifest-assigned worktree path.
 
-**Permission-denial early exit (subagent runs only)**: If at any point during the run the harness responds with the known harness failure pattern — a message containing the phrase `"Permission to use"` AND a denied tool name (`Edit`, `Write`, or `Bash`) — the subagent must **immediately stop all further work** and return the following structured string to the Portfolio Orchestrator:
+### Stage-role denial report and receiver contract
+
+Before every spec, plan, implementation, fixer or review stage-role dispatch (including native and cross-runner Step 7a reviewers), include this reporting contract in the handoff. On an explicit harness tool or local-path access denial, the reached role stops its assigned action and returns `STAGE_ROLE_TOOL_OR_PATH_DENIED:` with the item, stage, owning role, known denied action or target, and known partial or uncertain state. Do not invent a target or infer a universal third-party error grammar. Do not substitute a different tool, identity, path, inline work or review to evade the denial. The item-orchestrator inspects every returned role report before subsequent mutation or completion; this contract also applies when the assigned action is a merge. Do not transfer ownership to the parent.
+
+The item receiver evaluates established facts with `python3 "$WORKFLOW_TOOL_ROOT/scripts/development-workflow/stage-role-denial-decision.py"`, passing one JSON object on stdin. In `workflow_hub` mode, `WORKFLOW_TOOL_ROOT` is the resolved workflow-hub checkout, including when the active artifact checkout is a separate product repository. In `single_repo` mode set it to the artifact repository root. If the root or helper is unavailable, stop as a tooling failure; do not infer that a product checkout contains hub-only scripts. Set `cause` to `tool_path`, `credential`, `mixed`, `unknown`, `unreachable`, or `generic` only after the role report establishes the facts; set `mode` to `manual`, `assisted`, `delegated`, or `autonomous` (default `manual`); set boolean `review`, `readonly_stop`, `handoff_stop`, `record_available`, `uncertain`, `corrected`, `credential_corrected`, `reconciled`, `context_changed`, and `denied_again` only when known. Omitted flags are false except that an omitted `uncertain` leaves effect state unknown and must never permit a resume candidate. Set `uncertain: false` only when the action effect is established as certain. For a mixed denial, `corrected` confirms the tool/path correction and `credential_corrected` independently confirms the credential correction; both are required before the same role may resume. Do not pass raw reports, credentials, or private configuration to this decision input. For a resumable stop, provide a `handoff` object containing the `marker` value `STAGE_ROLE_TOOL_OR_PATH_DENIED`, an `item` identifier (positive GitHub issue number or a nonblank tracker, branch, or path identifier), nonblank `stage`, `role`, `action` and `state`, a positive numeric `pr` or null, and `dependencies`, a mapping of selected item identifiers to their known prerequisite identifiers. The action and other text must be redacted by the caller; the helper applies the existing diagnostic redactor as defense in depth. Nonzero exit is a failed decision, never a clean outcome. The helper emits the redacted handoff and held dependent IDs together with decision codes; it neither writes a report nor executes a retry. `durable_recorded` is always false: the receiver must write and independently verify an existing work-item or PR record before claiming durability, or return the handoff to the operator. The portfolio supervisor holds the returned direct and transitive dependent IDs and rechecks their prerequisites; it must not assume the supplied list proves dependency discovery is complete. `resume_same_role` is only a candidate: all applicable existing isolation, profile, credential, and review gates still govern. Use `unreachable`/`handoff_stop` only when the applicable profile establishes that named stop; `readonly_stop` records an independent read-only restriction without inventing a stop name.
+
+On a confirmed stage tool/path denial, stop the affected item as `stage_role_tool_or_path_denied`, preserve existing work and PR identity and review state, and report the known facts and a concrete operator correction without secrets. When permitted, record a resumable report in the existing item or PR record with item, stage, role, denied action, known state and unblock action. If recording is unavailable, return those facts in an operator handoff and do not claim durable recording. The Work Item Runner reports the blocked item and its dependency consequences to the Portfolio Orchestrator; Protocols 90 and 95 hold dependents, while independently eligible work may continue under its own gates.
+
+Credential/GitHub permission or token denial follows `missing_required_secret_or_permission`; an unreachable role follows the existing handoff stop. Independently established causes are all reported and all must be resolved, including any separate read-only or handoff stop. An established access refusal whose cause cannot be classified stops as `unclear_requirements`; a generic tool failure with no evidence of refusal retains its normal error contract. A confirmed denial with uncertain effects keeps the denial stop and requires live-state reconciliation before retry.
+
+The operator corrects access or explicitly chooses an authorized context for the same owning stage role. Same-context recovery retains the profile and rechecks its gates; a changed context starts a fresh bounded run with a new dispatch-profile declaration. After correction and reconciliation, the same role resumes. One attempt may verify access; another denial stops again and requires a new correction, never an automatic retry loop. A Step 7a reviewer denial remains a failed or incomplete review gate plus this stop, not an approval, availability fallback, or `needs-fixes` solely for denial; require a fresh successful review. Pre-dispatch reviewer-unavailability fallback does not apply after a reached reviewer is denied.
+
+**Permission-denial early exit (Work Item Runner to Portfolio Orchestrator only)**: If at any point during the run the harness responds with the known harness failure pattern — a message containing the phrase `"Permission to use"` AND a denied tool name (`Edit`, `Write`, or `Bash`) — the subagent must **immediately stop all further work** and return the following structured string to the Portfolio Orchestrator:
 
 ```
 SUBAGENT_PERMISSION_DENIAL: [tool] tool denied on <denied-target>. No partial work committed. Falling back to orchestrator inline execution.
@@ -1556,7 +1695,7 @@ Gate` log in the draft PR description before Step 7a begins. If the log is
 missing or obviously incomplete, treat the creator stage as incomplete and fix
 the PR description before running reviewer readiness loops.
 
-`creator -> draft PR opened with Document Quality Gate log when applicable -> internal review gate with all review.on_draft.runner reviewers (Step 7a) -> draft GitHub reviewer gate with review.on_draft.github -> gh pr ready -> ready GitHub reviewer phase with review.on_ready.github (Step 7) -> regression label (Step 7b, implementation PRs only) -> CI loop (Step 8) -> label readiness checklist (Step 8a) -> tracker status update (Step 8b) -> independent PR verification (Step 8c) -> wait or escalation`
+`creator -> draft PR opened with Document Quality Gate log when applicable -> internal review gate with all review.on_draft.runner reviewers (Step 7a) -> draft GitHub reviewer gate with review.on_draft.github -> ready-transition preflight (full loop owns conversion) -> ready GitHub reviewer phase with review.on_ready.github (Step 7) -> regression label (Step 7b, implementation PRs only) -> CI loop (Step 8) -> label readiness checklist (Step 8a) -> tracker status update (Step 8b) -> independent PR verification (Step 8c) -> wait or escalation`
 
 After any subagent finishes, determine whether the item still has a deterministic next action:
 
@@ -1652,29 +1791,39 @@ Run this step immediately after opening a draft PR, and again after any push tha
 
 The only configuration resolution for Step 7a is the bounded availability
 helper. Run it on every cycle, before dispatch, passing the actual driving
-session kind (`claude`, `cursor`, `codex`, or `unknown`), never a value inferred
+session kind (`claude`, `cursor`, `codex`, `dsh`, or `unknown`), never a value inferred
 from PATH, the reviewer list, or `WORKFLOW_RUNNER_KIND`. There is no independent `review-effective` or `review-overrides` call before this helper. Its bounded entry includes configuration parsing; never prepend an unbounded parser invocation. A stalled parser is verified by smoke Step 16.
 
-The strict `review-effective` reader requires PyYAML (CI pin `6.0.2`) in the gate's
-`python3` environment for every reviewer. Workflow CI already provisions it;
-`scripts/cloud-agent-install.sh` provisions the distribution package. Locally,
-install the pinned version in a virtual environment and put its `bin` directory
-on PATH. Missing PyYAML blocks as `policy-unreadable`, with installation guidance
-in `UNREADABLE_DETAIL`; the helper never installs dependencies.
+The strict `review-effective` and `review-github-effective` readers, complete
+selected-private validation and review projection share the dependency-free
+strict framework reader in `workflow-config-resolver.py`. They do not require
+PyYAML or install packages. Provider-specific configuration checks, including
+CodeRabbit's own configuration reader, retain their separate prerequisites.
 
-Strict syntax is delegated to PyYAML's `BaseLoader` scanner/parser and composed
-nodes, never YAML object construction. YAML 1.1 line-break semantics apply:
-raw NEL/U+2028/U+2029 are line breaks, not ordinary scalar whitespace. Use spaces
-for separation outside quoted values; PyYAML's pure scanner rejects tabs in some
-separation positions. Quoted/interior indicators accepted by that parser remain
-literal values. The supported workflow subset excludes tags, anchors, aliases,
-directives, document markers, complex/quoted mapping keys, multiline scalars and
-flow collections, and non-empty flow mappings. Duplicate mapping keys and
-unsupported shapes fail closed throughout both files. Scalar typing remains
-explicit: only `null`/`Null`/`NULL`/`~` and empty plain values are null, and only
+The same strict reader validates the entire captured source before field/schema
+selection; there is no third-party syntax delegate or parallel validation grammar.
+YAML 1.1 line-break semantics apply: raw NEL/U+2028/U+2029 are line breaks, not
+ordinary scalar whitespace. ASCII spaces and tabs separate nodes; indentation
+uses spaces. Supported quoted/interior indicators remain literal values.
+The supported workflow subset excludes tags, anchors, aliases, directives,
+document markers, complex/quoted mapping keys, multiline scalars and multiline
+flow collections. Duplicate mapping keys and unsupported syntax fail closed.
+Review-specific conversion and shape restrictions are separate: the modern
+review profile rejects non-empty flow mappings, while complete-source syntax
+validation accepts supported unrelated flow mappings. Only
+`null`/`Null`/`NULL`/`~` and empty plain values are null, and only
 `true`/`True`/`TRUE` or `false`/`False`/`FALSE` are booleans; quoted values stay
-strings. Numeric conversion limits produce structured unreadable-config diagnostics.
-Legacy resolver commands retain their existing dependency-free parser.
+strings. Numeric conversion limits produce metadata-only unreadable-config
+diagnostics. Modern readers retain their structured malformed/unreadable reports.
+
+Legacy field extraction retains its existing semantics. A selected private
+source is validated in full by that same strict reader before any legacy field
+is read, including non-review commands and CodeRabbit policy selection.
+Malformed selected YAML is a source failure: legacy and Bash list commands exit
+`2`, never substitute shared/default policy, and emit only safe error type,
+line, column and known-key metadata. Missing/empty private sources and shared-only
+legacy commands remain dependency-free. Syntax validation and reviewer schema
+selection remain separate contracts.
 
 
 The resolver accepts the transition-release `review.internal_reviewers` alias
@@ -1690,17 +1839,23 @@ bash scripts/development-workflow/resolve-reviewer-availability.sh \
   --runner-kind <actual-driving-session-kind>
 ```
 
-Supported reviewer values are `claude`, `cursor`, `codex` (local-runtime), and
+Supported reviewer values are `claude`, `cursor`, `codex`, `dsh` (local-runtime), and
 `coderabbit`, `codex-github` (hosted-service). If no list is defined, the
-helper falls back to the driving runner's own stage reviewer. Consume reviewer
+helper selects `codex` by default, independently of the driving runner. An
+explicit non-empty `review.on_draft.runner` list (or its supported legacy alias)
+keeps precedence. This changes the resolver default, not existing configured
+lists. Consume reviewer
 names only from its indexed `REVIEWER_N_*` fields; aggregate lists are
 display-only and must never be split or `eval`ed. The helper reports local
 override state and `override-excluded` records, which are deliberate omissions
 and never unreachability warnings.
 
 On exit `0`, dispatch each indexed reachable reviewer, in configured order, only after applying the returned `OUTCOME`. Never dispatch unreachable or override-excluded records. When
-`FALLBACK_APPLIED=true`, dispatch the driving runner's own stage reviewer
-exactly once. No reviewer is dispatched until the resolver returns and the
+`FALLBACK_APPLIED=true`, still dispatch only the indexed Reachable records,
+exactly once per pass; never infer a reviewer from the driving session.
+`FALLBACK_REASON=default-codex` identifies default selection;
+`FALLBACK_REASON=primary-unavailable` identifies an explicitly authorized
+pre-dispatch substitution. No reviewer is dispatched until the resolver returns and the
 policy has been applied; a verdict from an earlier cycle is never reused.
 The invocation passes `--runner-kind <actual-driving-session-kind>` and is
 never a value inferred from PATH, the reviewer list, or inherited environment.
@@ -1721,7 +1876,7 @@ substitute a reviewer while it runs. Do not provision services or write tracked 
 | `runtime-absent` | Install the reviewer's runtime on this machine, or remove the reviewer from review.on_draft.runner in .ai-dev-workflow.local.yaml. |
 | `prerequisite-missing` | Install or enable the review service for this repository, or remove the reviewer from review.on_draft.runner in .ai-dev-workflow.local.yaml. |
 | `check-inconclusive` | Use the remedy for the actual failing probe context below. |
-| `value-not-supported` | Correct the configured value to one of the supported reviewer values, or remove it from review.on_draft.runner. |
+| `value-not-supported` | Correct the known reviewer-list key and retry. |
 
 Inconclusive remedies use an explicit internal probe context, not the reviewer
 name or free-text detail. The four reason values and output keys stay unchanged.
@@ -1732,7 +1887,7 @@ CodeRabbit or gh setup guidance.
 | Probe context | Inconclusive remedy |
 | --- | --- |
 | `local-runtime` | Run the local runtime --version command named in the detail; repair or update that runtime, then re-run the gate. |
-| `coderabbit-config` | Repair .coderabbit.yaml using the reported read or syntax error, then re-run the gate. |
+| `coderabbit-config` | Repair the known configuration key using its safe error type and locators, then re-run the gate. |
 | `coderabbit-dependency` | Install PyYAML==6.0.2 for the python3 used by the gate, then re-run the gate. |
 | `coderabbit-parser` | Run the CodeRabbit configuration check with the gate python3 to diagnose the execution failure or timeout, then re-run the gate. |
 | `hosted-activity` | Check gh authentication and repository issue-comment access, inspect the reported activity coverage or API error, then re-run the gate. |
@@ -1760,7 +1915,7 @@ validates policy before evaluating the reviewer list, then classifies capability
 and applies policy. Absent, null, bare, or empty policy means `warn` with
 `POLICY_SOURCE=default`. A non-empty unsupported string blocks before list
 fallback; a non-scalar policy or unreadable config file is `policy-unreadable`.
-An absent or empty list falls back to the driving runner's own stage reviewer;
+An absent or empty effective list selects the default `codex` reviewer;
 a malformed non-list or list with non-string members never falls back.
 
 The fixed external ceiling is ten seconds, with an eight-second internal budget
@@ -1815,11 +1970,54 @@ Allowed values: `warn` (default), `fail-if-any-unavailable`.
 | Policy unsupported                                        | Any                       | **Hard-fail** with `BLOCK_CAUSE=policy-unsupported`; dispatch nobody and restore an already-ready PR to draft. |
 | Reviewer list malformed                                   | Any                       | **Hard-fail** with `BLOCK_CAUSE=list-malformed`; dispatch nobody and restore an already-ready PR to draft. |
 | Config resolution timed out | Any | **Hard-fail** with `BLOCK_CAUSE=config-resolution-inconclusive`; do not evaluate the list or dispatch. |
-| No configured list and no driving runner                  | Any                       | **Hard-fail** with `BLOCK_CAUSE=no-driving-runner`. |
-| Zero reviewers reachable                                  | Any                       | **Hard-fail** — post the Step 7a summary comment (as error/blocked comment per Use Case 2) and stop. Do NOT call `gh pr ready`. Escalate to human.                                                                                                                                               |
+| Fallback setting malformed | Any | **Hard-fail** with `BLOCK_CAUSE=fallback-malformed`; dispatch nobody. |
+| No effective configured list | Any | Determine availability of the default `codex` reviewer, including when the driving runner is unknown. |
+| Zero primary reviewers reachable, all reasons are `runtime-absent` or `prerequisite-missing`, explicit fallback is configured and was not already a primary | `warn` | Determine availability of that fallback within the same budget. Proceed with it only if Reachable; record `FALLBACK_REASON=primary-unavailable` and the original unavailable records. |
+| Zero reviewers reachable after any eligible explicit fallback | Any                       | **Hard-fail** — post the Step 7a summary comment (as error/blocked comment per Use Case 2) and stop. Do NOT call `gh pr ready`. Escalate to human.                                                                                                                                               |
 | One or more reviewers unreachable, at least one reachable | `warn` (default)          | Post the reason-and-remedy warning, record each as `skipped (unreachable)`, then proceed with the reachable subset.                                                                                                                        |
 | Any reviewer unreachable                                  | `fail-if-any-unavailable` | **Hard-fail** — same outcome as zero-reachable (no reviewers dispatched, PR stays draft, escalate to human) even when some reviewers are reachable. Post the Step 7a summary comment using the hard-fail comment format **Case B** below and stop. Do NOT call `gh pr ready`. Escalate to human. |
 | All reviewers reachable                                   | Any                       | Proceed normally — no warning comment, no deviation from the existing flow.                                                                                                                                                                                                                      |
+
+#### Explicit fallback before dispatch
+
+`review.on_draft.fallback_runner` is an optional scalar naming one local-runtime
+reviewer: `claude`, `cursor`, `codex`, or `dsh`. It is disabled by default.
+The selected local file overrides the shared setting; an explicit local null or
+empty string disables a shared fallback. Other types and values fail closed
+without printing the rejected value. The validated review-only worktree
+projection preserves this setting; no private file is copied wholesale.
+
+For example, an operator can configure this in the shared manifest or an
+explicitly selected local override:
+
+```yaml
+review:
+  on_draft:
+    runner: [codex]
+    fallback_runner: claude
+```
+
+The fallback is considered only when no primary reviewer is Reachable and every
+primary failure proves absence (`runtime-absent` or `prerequisite-missing`).
+It is never an additional reviewer for a partially reachable primary list, never
+retries a primary, and never circumvents `fail-if-any-unavailable`. A malformed
+list, unsupported reviewer, or inconclusive probe (including a probe not started
+after budget exhaustion) grants no substitution authority. The fallback probe shares the existing aggregate
+availability budget and may itself block.
+
+The helper emits `FALLBACK_RUNNER`, `FALLBACK_CONFIG_STATE`, and
+`FALLBACK_CONFIG_SOURCE`, plus the indexed primary and attempted fallback records.
+When substitution succeeds, post the reduced-coverage warning before dispatch,
+then review with the Reachable fallback and record it in the Step 7a summary.
+Default selection also produces an indexed `codex` record and is subject to the
+same availability checks; it does not approve a review by itself.
+
+Availability is not an authentication or subscription guarantee: a successful
+`--version` probe establishes runtime presence only. Once any review has been
+dispatched, a provider access error, non-zero exit, timeout, permission denial,
+or missing verdict remains a review failure. Do not reclassify it as unavailable,
+retry another provider, or reuse an earlier verdict. In particular, a subscription
+error returned by Claude after dispatch does not activate this fallback.
 
 #### Warning comment format (one or more unreachable, `warn` policy)
 
@@ -1851,7 +2049,7 @@ unpropagated override from the artifact worktree before treating it as final.
 
 **Case C — blocking configuration input or resolver failure:** report
 `BLOCK_CAUSE` (`policy-unreadable`, `policy-unsupported`, `list-malformed`,
-`no-driving-runner`, or `config-resolution-inconclusive`), `POLICY_STATE`,
+`fallback-malformed`, or `config-resolution-inconclusive`), `POLICY_STATE`,
 `POLICY_SOURCE`, the exact `POLICY_INPUT` for an unsupported value, and
 `UNREADABLE_FILE` / `UNREADABLE_DETAIL` for unreadable input. For a malformed
 list, name `CONFIG_LIST_SOURCE` and its malformed state. Explain the corrective
@@ -1926,6 +2124,7 @@ internal review gate would silently pass with reduced coverage.
 | `coderabbit` | `.coderabbit.yaml` has `reviews.auto_review.drafts: false` (the default)    |
 | `claude`     | Never — Claude Code agents always review regardless of draft state          |
 | `codex`      | Never — Codex skill reviewers always review regardless of draft state       |
+| `dsh`        | Never — DSH skill reviewers always review regardless of draft state         |
 
 Read `.coderabbit.yaml` as YAML and select only the root
 `reviews.auto_review.drafts` field; similarly named keys or instruction text do
@@ -2016,6 +2215,9 @@ For each indexed Reachable reviewer selected by the proceed verdict, dispatch th
 | `codex`      | `spec/*`                                          | `workflow-spec-reviewer` Codex skill against `REVIEW.md`                                                               |
 | `codex`      | `implementation-plan/*`                           | `workflow-plan-reviewer` Codex skill against `REVIEW.md`                                                               |
 | `codex`      | `feature/*` / `refactor/*` / `fix/*` / `hotfix/*` | `workflow-code-reviewer` Codex skill against `REVIEW.md`                                                               |
+| `dsh`        | `spec/*`                                          | `workflow-spec-reviewer` skill against `REVIEW.md`                                                                     |
+| `dsh`        | `implementation-plan/*`                           | `workflow-plan-reviewer` skill against `REVIEW.md`                                                                     |
+| `dsh`        | `feature/*` / `refactor/*` / `fix/*` / `hotfix/*` | `workflow-code-reviewer` skill against `REVIEW.md`                                                                     |
 | `coderabbit` | `spec/*`                                          | Trigger CodeRabbit via push (auto-review); poll for `coderabbitai[bot]` response — see `coderabbit.md` Step 7a section |
 | `coderabbit` | `implementation-plan/*`                           | Trigger CodeRabbit via push (auto-review); poll for `coderabbitai[bot]` response — see `coderabbit.md` Step 7a section |
 | `coderabbit` | `feature/*` / `refactor/*` / `fix/*` / `hotfix/*` | Trigger CodeRabbit via push (auto-review); poll for `coderabbitai[bot]` response — see `coderabbit.md` Step 7a section |
@@ -2030,14 +2232,17 @@ the re-audit itself is performed by the loop runner, not the dispatched fixer.
 
 When a local-runtime reviewer does not match the driving runner, invoke its
 installed CLI from the artifact root: `claude -p --output-format text`,
-`cursor-agent --print --output-format text`, or `codex exec --sandbox read-only`.
+`cursor-agent --print --output-format text`, `codex exec --sandbox read-only`,
+or `DSH_PERMISSION_MODE=read-only dsh --profile headless`.
 The prompt names the stage protocol, `REVIEW.md`, spec/brief and plan paths,
-reviewed base/head, and active pass. Request a read-only review and exactly one
+reviewed base/head, and active pass. Include the `STAGE_ROLE_TOOL_OR_PATH_DENIED:` report contract and instruct the reviewer to report an explicit access denial before returning an ordinary verdict. The receiver checks the report and established access evidence before applying any ordinary verdict; a confirmed denial stops under the stage-role decision contract and never enters the fixer loop solely as `NEEDS REVISION`. A generic `NEEDS REVISION` without evidence of denial retains the normal review path. Request a read-only review and exactly one
 `VERDICT: APPROVED` or `VERDICT: NEEDS REVISION`. The parent applies deterministic
 fixes, commits and pushes them, and re-runs the required reviewers after the push.
 Preserve existing CLI permission controls; never add permission-bypass flags or
 substitute another runtime. The read-only prompt is an instruction; the Codex
-command additionally enforces a read-only sandbox. Capture the exit status and
+command additionally enforces a read-only sandbox, and the DSH form composes the
+shipped base-bundle `read-only` permission preset via `DSH_PERMISSION_MODE`
+(not prompt-only instructions). Capture the exit status and
 complete response; approval requires exit `0` and exactly one valid terminal verdict.
 For `codex-github`, exit `0` approves, `1` enters revision, `2` and `3` are
 review failures, and `4` waits for the reviewer. A non-zero CLI exit, timeout,
@@ -2049,12 +2254,12 @@ Every dispatched failure is a review failure under either policy.
 
 Before running any reviewers, classify the PR branch to determine which execution path applies:
 
-- **Implementation PR**: branch matches `feature/*`, `fix/*`, `refactor/*`, `hotfix/*`, or `backport/hotfix/*`. These PRs follow the **two-pass** review procedure below.
+- **Implementation PR**: branch matches `feature/*` (or its `feat/*` alias), `fix/*`, `refactor/*`, `hotfix/*`, or `backport/*` (including `backport/hotfix/*`; a bare `backport/` is not an implementation branch) — the classes `workflow_branch_is_implementation` in `workflow-lib.sh` derives from `branch_prefix()`. These PRs follow the **two-pass** review procedure below.
 - **Non-implementation PR**: branch matches `spec/*` or `implementation-plan/*`. These PRs follow the existing **single-pass** review procedure and are not affected by this section's two-pass rules.
 
 ### Multi-reviewer execution rules
 
-Run the selected Reachable internal reviewers **sequentially** in configured order (or the own-stage fallback exactly once per pass). Each reviewer runs against `REVIEW.md`. Native reviewers may apply deterministic fixes and commit + push through their stage protocol. Cross-runner CLI reviewers remain read-only; the parent owns their fixes, commits, pushes, and required review reruns.
+Run the selected Reachable internal reviewers **sequentially** in configured order (including an eligible explicit fallback, exactly once per pass). Each reviewer runs against `REVIEW.md`. Native reviewers may apply deterministic fixes and commit + push through their stage protocol. Cross-runner CLI reviewers remain read-only; the parent owns their fixes, commits, pushes, and required review reruns.
 
 Initialize `internal_review_cycle = 0` at the start of Step 7a. Increment each time the full Pass 1 → Pass 2 cycle is restarted (for implementation PRs) or the full reviewer list is restarted (for non-implementation PRs). Escalate to human when `internal_review_cycle` reaches `max_internal_review_cycles` (default: 5).
 
@@ -2062,7 +2267,7 @@ Initialize `internal_review_cycle = 0` at the start of Step 7a. Increment each t
 
 | Outcome                                                                                                   | Action                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| All reviewers `APPROVED`                                                                                  | Post the Step 7a summary comment (see below), then run `gh pr ready <pr_number>` to convert the draft PR to non-draft, then continue to Step 7 (external automated reviewers) |
+| All reviewers `APPROVED`                                                                                  | Post the Step 7a summary comment (see below), then run the ready-transition preflight below and continue to Step 7 (external automated reviewers) |
 | Any reviewer returns `NEEDS REVISION` (fixable) and `internal_review_cycle < max_internal_review_cycles`  | Fixes already applied by the agent; increment `internal_review_cycle`; re-run **all** internal reviewers from the beginning of the list                                       |
 | Any reviewer returns `NEEDS REVISION` (fixable) and `internal_review_cycle >= max_internal_review_cycles` | Post the Step 7a summary comment with verdict `escalated — max cycles reached`, then escalate to human                                                                        |
 | Any reviewer returns `NEEDS REVISION` (product/design decision)                                           | Post the Step 7a summary comment with verdict `escalated — human decision required`, then stop and escalate to human before proceeding                                        |
@@ -2087,7 +2292,7 @@ Implementation PRs run two sequential passes before final approval (with the con
 | Any reviewer returns `NEEDS REVISION` on Pass 1 (fixable) and `internal_review_cycle < max_internal_review_cycles`                                                               | Fixes already applied; increment `internal_review_cycle`; restart from Pass 1 for all reviewers                                                                                                                                                                                         |
 | Any reviewer returns `NEEDS REVISION` on Pass 1 (fixable) and `internal_review_cycle >= max_internal_review_cycles`                                                              | Post the Step 7a summary comment with verdict `escalated — max cycles reached`, then escalate to human                                                                                                                                                                                  |
 | Any reviewer returns `NEEDS REVISION` on Pass 1 (product/design decision)                                                                                                        | Post the Step 7a summary comment with verdict `escalated — human decision required`, then stop and escalate to human                                                                                                                                                                    |
-| All reviewers `APPROVED` on Pass 2                                                                                                                                               | Post the Step 7a summary comment (see below), then run `gh pr ready <pr_number>` to convert the draft PR to non-draft, then continue to Step 7 (external automated reviewers)                                                                                                           |
+| All reviewers `APPROVED` on Pass 2                                                                                                                                               | Post the Step 7a summary comment (see below), then run the ready-transition preflight below and continue to Step 7 (external automated reviewers)                                                                                                           |
 | Any reviewer returns `NEEDS REVISION` on Pass 2 (fixable) — fix is **non-trivial** — and `internal_review_cycle < max_internal_review_cycles`                                    | Fixes already applied; increment `internal_review_cycle`; restart from **Pass 1** for all reviewers                                                                                                                                                                                     |
 | Any reviewer returns `NEEDS REVISION` on Pass 2 (fixable) — fix is **trivial** (all three trivial-fix conditions met) — and `internal_review_cycle < max_internal_review_cycles` | Skip Pass 1 re-run; increment `internal_review_cycle`; post a skip note (see Trivial-fix skip rule); restart from **Pass 2** only. The same-SHA requirement does not apply to Pass 1 for this cycle — only Pass 2 must approve at the current commit SHA before `gh pr ready` is called |
 | Any reviewer returns `NEEDS REVISION` on Pass 2 (fixable) and `internal_review_cycle >= max_internal_review_cycles`                                                              | Post the Step 7a summary comment with verdict `escalated — max cycles reached`, then escalate to human                                                                                                                                                                                  |
@@ -2097,11 +2302,11 @@ Both passes must complete with all selected reviewers `APPROVED` before final ad
 
 #### Step 7a summary comment (mandatory)
 
-A Step 7a summary comment **must always be posted to the PR** when the gate exits — whether all reviewers ran, some were skipped, or the gate hard-failed (BR-7). Post via `gh pr comment` immediately before `gh pr ready` (in the success path) or immediately before stopping (in the hard-fail or escalation paths).
+A Step 7a summary comment **must always be posted to the PR** when the gate exits — whether all reviewers ran, some were skipped, or the gate hard-failed (BR-7). Post via `gh pr comment` immediately before the ready-transition preflight (in the success path) or immediately before stopping (in the hard-fail or escalation paths).
 
 Include a per-reviewer verdict for every configured reviewer, with its display
 label and its reason and remedy when unreachable, plus the gate outcome.
-Override-excluded entries appear in the summary and never in the warning. Render names, reasons, remedies, and details from indexed `REVIEWER_N_*` fields, with display labels Reachable, Unreachable, or Excluded by override. Record `FALLBACK_APPLIED` and the own-stage dispatch when fallback applies; do not report success with no reviewer dispatched.
+Override-excluded entries appear in the summary and never in the warning. Render names, reasons, remedies, and details from indexed `REVIEWER_N_*` fields, with display labels Reachable, Unreachable, or Excluded by override. Record `FALLBACK_APPLIED`, `FALLBACK_REASON`, and the indexed reviewer actually dispatched; do not report success with no reviewer dispatched.
 
 Required fields:
 
@@ -2369,15 +2574,129 @@ label or push, or Step 8a when the final readiness checklist was skipped.
 When `.ai-dev-workflow.yaml` contains `review.on_ready.github`, run the external
 reviewer loop in two PR lifecycle phases:
 
-Run the reviewer loop in two phases: keep the PR as draft and run
-`review.on_draft.github` platforms (`--draft-github-only`) until they are clean,
-then convert to non-draft with `gh pr ready` and run the full loop so
-`review.on_ready.github` platforms see a clean-gated ready PR. The legacy
-`--pre-after-clean-only` flag remains accepted as an alias for
-`--draft-github-only` during the transition release. For the full runbook and
-`READY_PHASE_*` telemetry details, see the **"Draft GitHub gate before
-ready-phase reviewers"** section in
-[`93-automated-reviewer-loop-protocol.md`](93-automated-reviewer-loop-protocol.md).
+Keep the PR draft after Step 7a approval. The **ready-transition preflight**
+is mandatory before any normal post-approval ready conversion, including resume
+and readiness-checklist recovery. It records the draft-loop output, refuses a
+missing, malformed, failed, or stale verdict, and leaves ready conversion to the
+full loop when ready-phase reviewers are configured. Step 7a approval alone is
+never draft GitHub evidence. Do not reuse a prior invocation's output.
+
+Fill `PR_NUMBER` and `BRANCH` with the selected PR and expected branch, then run
+this executable preflight after posting the APPROVED Step 7a summary. Preserve
+both loop outputs for Step 8a; the full output is the final Step 7 evidence.
+The draft loop's `READY_PHASE_ENABLED` and `PLATFORM_COUNT` telemetry is the
+source for conversion ownership and empty-draft detection: it resolves the PR's
+base configuration and local overrides, unlike a separate checkout-config read.
+The existing pre-dispatch CodeRabbit eligibility exception in Step 7a remains
+separate; this preflight governs the normal post-approval transition.
+
+| Draft-loop evidence | Ready-phase telemetry | Decision |
+| --- | --- | --- |
+| Loop exits nonzero | Any | Print its reason, stop without conversion |
+| Missing/malformed/conflicting required telemetry, duplicate non-RESULT keys, or changed head | Any | Stop without conversion |
+| Current-head `clean`, draft-only invocation | `1` | Full loop owns conversion |
+| Current-head `clean`, draft-only invocation | `0` | Convert only if draft, then full loop |
+| `skipped/not_configured`, zero draft platforms, unchanged head | `0` or `1` | Follow conversion ownership above |
+| `skipped/release_pr`, matching PR/branch, `release/*`, unchanged head | Intentionally absent | Preserve the existing release skip; guarded manual conversion, then full-loop skip |
+| Other skipped/failed/missing verdict | Any | Stop without conversion |
+
+<!-- protocol-91-ready-transition:start -->
+<!-- workflow-shell-contract: bash-zsh -->
+```bash
+set -euo pipefail
+PR_NUMBER=<pr_number>
+BRANCH=<branch_name>
+./scripts/development-workflow/pr-ownership-guard.sh --pr "$PR_NUMBER" --expected-branch "$BRANCH"
+DRAFT_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid')
+if [ -z "$DRAFT_HEAD" ]; then
+  echo "ERROR: draft gate head unavailable." >&2
+  exit 1
+fi
+DRAFT_GATE_RC=0
+DRAFT_GATE_OUTPUT=$(./scripts/development-workflow/pr-review-loop.sh "$PR_NUMBER" --branch "$BRANCH" --draft-github-only) || DRAFT_GATE_RC=$?
+printf '%s\n' "$DRAFT_GATE_OUTPUT"
+if [ "$DRAFT_GATE_RC" -ne 0 ]; then
+  exit "$DRAFT_GATE_RC"
+fi
+# Accept identical RESULT repetitions from older emitters; every other key
+# remains single-valued. Malformed and conflicting values fail closed.
+ready_gate_value() {
+  printf '%s\n' "$DRAFT_GATE_OUTPUT" | awk -F= -v key="$1" '
+    $1 == key {
+      if (NF != 2 || (n > 0 && value != $2)) bad=1
+      value=$2
+      n++
+    }
+    END { if (n > 0 && !bad && (key == "RESULT" || n == 1)) print value }
+  '
+}
+DRAFT_RESULT=$(ready_gate_value RESULT)
+DRAFT_MODE=$(ready_gate_value DRAFT_GITHUB_ONLY)
+DRAFT_REVIEWED_HEAD=$(ready_gate_value POST_CLEAN_HEAD_SHA)
+DRAFT_REASON=$(ready_gate_value REASON)
+READY_ENABLED=$(ready_gate_value READY_PHASE_ENABLED)
+DRAFT_COUNT=$(ready_gate_value PLATFORM_COUNT)
+LIVE_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid')
+if [ "$LIVE_HEAD" != "$DRAFT_HEAD" ]; then
+  echo "ERROR: draft gate head changed; rerun on current head." >&2
+  exit 1
+fi
+if [ "$DRAFT_RESULT" = skipped ] && [ "$DRAFT_REASON" = release_pr ]; then
+  case "$BRANCH" in
+    release/*) : ;;
+    *) echo "ERROR: release skip does not apply to this branch." >&2; exit 1 ;;
+  esac
+  if [ "$(ready_gate_value PR_NUMBER)" != "$PR_NUMBER" ] || [ "$(ready_gate_value BRANCH)" != "$BRANCH" ]; then
+    echo "ERROR: release skip identity missing or mismatched." >&2
+    exit 1
+  fi
+  # The existing release guard exits before ordinary phase/count telemetry.
+  READY_ENABLED=0
+else
+  case "$DRAFT_COUNT" in
+    ''|*[!0-9]*) echo "ERROR: draft platform count missing or malformed." >&2; exit 1 ;;
+  esac
+  case "$READY_ENABLED" in
+    0|1) : ;;
+    *) echo "ERROR: ready-phase telemetry missing or malformed." >&2; exit 1 ;;
+  esac
+  if [ "$DRAFT_MODE" != 1 ]; then
+    echo "ERROR: draft gate invocation missing or malformed." >&2
+    exit 1
+  fi
+  if [ "$DRAFT_RESULT" = clean ] && [ "$DRAFT_REVIEWED_HEAD" = "$LIVE_HEAD" ]; then
+    :
+  elif [ "$DRAFT_RESULT" = skipped ] && [ "$DRAFT_REASON" = not_configured ] && [ "$DRAFT_COUNT" -eq 0 ]; then
+    :
+  else
+    echo "ERROR: draft GitHub gate has no current-head clean verdict; refuse ready transition." >&2
+    exit 1
+  fi
+fi
+if [ "$READY_ENABLED" = 0 ]; then
+  IS_DRAFT=$(gh pr view "$PR_NUMBER" --json isDraft --jq '.isDraft')
+  case "$IS_DRAFT" in
+    true)
+      ./scripts/development-workflow/pr-ownership-guard.sh --pr "$PR_NUMBER" --expected-branch "$BRANCH"
+      gh pr ready "$PR_NUMBER"
+      ;;
+    false) : ;;
+    *) echo "ERROR: draft state unavailable; refuse ready transition." >&2; exit 1 ;;
+  esac
+fi
+./scripts/development-workflow/pr-review-loop.sh "$PR_NUMBER" --branch "$BRANCH"
+```
+<!-- protocol-91-ready-transition:end -->
+
+A nonzero loop exit stops this sequence. Retain its reason (including rate-limit
+reset telemetry), address fixable findings through the existing fixer flow, and
+rerun at the current head. Never run `gh pr ready` as a workaround. For a resumed
+PR already ready, this preflight still requires fresh draft-phase evidence (or the
+identity-bound intentional release skip) before
+continuing the full loop; it does not undo an existing ready state.
+The legacy `--pre-after-clean-only` flag remains an alias for
+`--draft-github-only` during the transition release. See Protocol 93's
+**Draft GitHub gate before ready-phase reviewers** runbook for phase telemetry.
 
 After running the helper script (it reads `.ai-dev-workflow.yaml` for the platform list automatically):
 
@@ -2408,6 +2727,10 @@ loop_status=0
 cat "$loop_out"
 if [ "$loop_status" -ne 0 ]; then
   echo "Reviewer loop exited ${loop_status}: act on its RESULT=/REASON= lines (needs_fixes, escalate, ...). Do not enter Step 8a on this run."
+  if [ "$loop_status" -eq 4 ]; then
+    rewait="$(grep -E '^NO_VERDICT_REWAIT=' "$loop_out" | tail -n 1 | cut -d= -f2- || true)"
+    echo "waiting_on_reviewer: NO_VERDICT_REWAIT=${rewait:-<absent>}. Re-run Step 7 once, immediately, with the same PR_REVIEW_LOOP_RUN_ID only when it is 'available'; otherwise stop as Waiting on reviewer."
+  fi
 else
   settle_kv="$(mktemp)"
   grep -E '^(POST_CLEAN|LOCAL_AI)_[A-Z_]+=[A-Za-z0-9:_-]*$' "$loop_out" > "$settle_kv" || true
@@ -2433,9 +2756,36 @@ Interpret the result as follows:
 | `needs_fixes` and `cycle < max_cycles`  | Summary comment posted or updated automatically by the script. Increment `cycle`, dispatch the matching fixer agent, wait for a push, then run Step 7 again                                                                                                                                                                                                                                |
 | `needs_fixes` and `cycle >= max_cycles` | Summary comment posted or updated automatically by the script. Escalate to human                                                                                                                                                                                                                                                                                                          |
 | `needs_rerun` (exit code 3)             | (Reserved — not currently emitted.) Treat as `escalate` if encountered unexpectedly.                                                                                                                                                                                                                                                                                                      |
-| `waiting_on_reviewer` (exit code 4)     | Summary comment posted automatically by the script. Stop this local runner as waiting on the named reviewer; do not dispatch fixes, post duplicate triggers, apply readiness labels, enter CI readiness gates, or merge. Re-run Step 7 after the reviewer posts current-head terminal evidence or the human explicitly asks to poll again.                                                                                                                 |
+| `waiting_on_reviewer` (exit code 4) with `NO_VERDICT_REWAIT=available` | No verdict yet (#1789): a reviewer's wait budget ran out with no verdict and no failure evidence. Re-run Step 7 **once, immediately**, with the same `PR_REVIEW_LOOP_RUN_ID`. Do not dispatch a fixer, do not increment `cycle`, and do not apply a readiness label. The re-run adopts the request the first run recorded and posts no duplicate review request. |
+| `waiting_on_reviewer` (exit code 4) with `NO_VERDICT_REWAIT=used` | The automatic re-wait for this revision already ran. Stop this local runner as **Waiting on reviewer**: name `PENDING_REVIEWER`, `PENDING_REVIEW_HEAD_SHA`, the request time (`PENDING_REVIEW_REQUESTED_AT`), and the waited seconds (`PENDING_REVIEW_WAITED_SECONDS`), plus the failure statement below. Human action: re-run the reviewer loop later on the same revision, or investigate the platform if it still has not answered. Do not dispatch fixes, post duplicate triggers, apply readiness labels, enter CI readiness gates, or merge. This is not an escalation. |
+| `waiting_on_reviewer` (exit code 4) with `NO_VERDICT_REWAIT=untracked` | Stop as **Waiting on reviewer** exactly as for `used`, without the automatic re-wait: the once-per-revision bound cannot be enforced without a stable `PR_REVIEW_LOOP_RUN_ID` or a persisted waiting entry. |
+| `waiting_on_reviewer` (exit code 4) with `NO_VERDICT_REWAIT` absent or any other value | Treat as `untracked`: stop as **Waiting on reviewer** without the automatic re-wait. This fails closed, so a result the runner cannot place within the once-per-revision bound never re-runs Step 7 automatically. |
+| Result of the automatic re-wait run | Act on it with its own row in this table (`clean`, `needs_fixes`, `escalate`, or a `waiting_on_reviewer` row). |
 | `escalate` with `REASON=pr_ownership_branch_required`, `REASON=pr_ownership_mismatch`, or `REASON=pr_ownership_unverified` | The loop stopped before any side effect: the PR number passed to it is not verified as the PR of `--branch` (or, without `--branch`, of the workflow branch checked out where it ran), issue #1444. For `pr_ownership_branch_required`, re-run with `--branch <branch_name>`. No summary comment was posted and nothing on the PR changed. Do not dispatch a fixer. Re-resolve this item's PR with `gh pr view --json number` on the item branch and re-run Step 7 with that number; if the PR cannot be resolved, stop with `pr_ownership_refused` (`guardrails-enforcement.md` section 4) and include the `PR_OWNERSHIP_*` lines. |
 | `escalate`                              | Summary comment posted automatically by the script. Escalate to human                                                                                                                                                                                                                                                                                                                      |
+
+**Failure statement in a Waiting on reviewer stop (#1789).** Read it from the
+waiting run's own output, never from an earlier run:
+
+- `NO_FAILURE_DETECTED=1`: state that no reviewer failure was detected.
+- `NO_FAILURE_DETECTED=0` with a non-empty `FAILED_PEER_PLATFORMS`: do not say
+  that no failure was detected. Name each listed platform as carrying failure
+  evidence with `reviewer-failed` applied, and add the human action "fix the
+  failed peer's problem and re-run the loop". The pending platform is still
+  reported as Waiting on reviewer, and the `available` re-wait row still
+  applies.
+- `NO_FAILURE_DETECTED=0` with `FAILED_PEER_PLATFORMS` absent or empty: state
+  that `reviewer-failed` was applied, without naming a peer.
+- `NO_FAILURE_DETECTED` absent or any other value: make no failure statement
+  either way. This fails closed: an unknown value never becomes "no failure
+  was detected".
+
+The re-wait does not count toward `max_cycles`: the loop counts only
+`needs_fixes` / `needs_rerun` entries, and the runner increments `cycle` only
+when it dispatches a fixer. See "Reviewer wait budgets and outcome classes" in
+[`93-automated-reviewer-loop-protocol.md`](93-automated-reviewer-loop-protocol.md#reviewer-wait-budgets-and-outcome-classes-1789)
+for the outcome classes, budgets, precedence, and the `reviewer-failed` label
+rule.
 
 ### PR-Agent "Possible Issue" advisory labels
 
@@ -2614,8 +2964,8 @@ discarded when the orchestration session ends.
 
 | Parameter       | Value  | Description                                                        |
 | --------------- | ------ | ------------------------------------------------------------------ |
-| `poll_interval` | 2 min  | Time to wait between review status checks                          |
-| `max_wait`      | 20 min | Max wait **per fix cycle** for the reviewer to respond             |
+| `poll_interval` | 2 min  | Time to wait between review status checks (30 s on documentation branches; 60 s for Codex GitHub) |
+| `max_wait`      | per platform | Each reviewer's own wait budget: 2400 s for Bugbot, 1800 s for Codex GitHub, 1200 s for the others, configurable under `review.wait_budgets` (Protocol 93); a wait that runs out is No verdict yet, re-waited once per revision |
 | `max_cycles`    | 10     | Max number of times a fixing agent is dispatched before escalating |
 
 ---
@@ -2624,12 +2974,12 @@ discarded when the orchestration session ends.
 
 After Step 7 completes with result `clean` or `skipped`, and **before** entering Step 8, apply the `ready-for-regression` label on implementation PRs to trigger configured real regression CI checks, or an explicitly enabled placeholder regression workflow.
 
-**Applies to**: PRs on branches `feature/*`, `fix/*`, `refactor/*`, `hotfix/*`, `backport/hotfix/*`
+**Applies to**: PRs on branches `feature/*` (or `feat/*`), `fix/*`, `refactor/*`, `hotfix/*`, `backport/*` (including `backport/hotfix/*`)
 **Does not apply to**: PRs on branches `spec/*`, `implementation-plan/*`, or graduation PRs (`develop-<slug>` → `develop`) — see the label derivation table in Step 8a for the graduation PR exemption (BR-6)
 
 > **`refactor/*` is not exempt**: `refactor/*` branches require `ready-for-regression` exactly like `fix/*` and `feature/*` branches. Refactors that reach `ready-for-human-review` without this label will bypass e2e/regression CI. Apply the label unconditionally for any `refactor/*` PR — do not infer exemption from the content of the refactor (e.g., "it's documentation-only" or "it changes no logic").
 
-**`BATCH_CONTEXT=true` — this step is mandatory and must not be skipped in parallel dispatch**: When agents are dispatched with `BATCH_CONTEXT=true`, they follow a compressed execution path (worktree isolation, branch-skip rules, reduced context). Step 7b is a required step in that path and must be executed **between Step 7 and Step 8** without exception for **all** implementation branch types (`feature/*`, `fix/*`, `refactor/*`, `hotfix/*`, `backport/hotfix/*`). The orchestrator's Step 5.1 catches a missing label at the end of the batch, but the agent is the primary responsible party and must not rely on Step 5.1 as a fallback.
+**`BATCH_CONTEXT=true` — this step is mandatory and must not be skipped in parallel dispatch**: When agents are dispatched with `BATCH_CONTEXT=true`, they follow a compressed execution path (worktree isolation, branch-skip rules, reduced context). Step 7b is a required step in that path and must be executed **between Step 7 and Step 8** without exception for **all** implementation branch types (`feature/*`, `feat/*`, `fix/*`, `refactor/*`, `hotfix/*`, `backport/*`). The orchestrator's Step 5.1 catches a missing label at the end of the batch, but the agent is the primary responsible party and must not rely on Step 5.1 as a fallback.
 
 > **Readiness labels are helper-applied only (issue #1408).** Agents **must not call `gh pr edit --add-label ready-*`** directly, and **must not call `apply-readiness-labels.sh` for a `ready-*` label** unless the helper's own gate runs first. Readiness labels are input to the merge gates (`run-epic-delegated-gate.sh`, `batch-merge.sh`, `workflow-next-action.sh`), so a label applied on an agent's judgement asserts readiness no reviewer verdict supports. An agent that applies one by hand has not completed this step — it has skipped it.
 
@@ -2637,8 +2987,8 @@ After Step 7 completes with result `clean` or `skipped`, and **before** entering
 ```bash
 set -euo pipefail
 ./scripts/development-workflow/pr-ownership-guard.sh --pr <pr_number> --expected-branch <branch_name> || exit $?
-# Only for implementation PRs (feature/*, fix/*, refactor/*, hotfix/*,
-# backport/hotfix/*). The helper refuses unless every configured ready-phase
+# Only for implementation PRs (feature/*, feat/*, fix/*, refactor/*, hotfix/*,
+# backport/*). The helper refuses unless every configured ready-phase
 # reviewer check run is `completed` for the current head SHA and the reviewer
 # posted no blocking findings on that SHA. It emits RESULT= and REASON= for the
 # run summary.
@@ -2676,11 +3026,13 @@ checks complete (Step 8a), before merging, apply the delegated merge gate from
 `guardrails-enforcement.md` section 3 Gate 5. When `stages.<stage>.may_merge_pr`
 is `true` in the effective guardrails, assemble the evidence object and run:
 
+<!-- workflow-shell-contract: bash-zsh -->
 ```bash
+set -euo pipefail
 ./scripts/development-workflow/run-epic-risk-classifier.sh \
   --pr <pr-number> --max-risk <stages.<stage>.max_merge_risk>
 
-./scripts/development-workflow/run-epic-delegated-gate.sh --input <evidence-file>
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input <evidence-file>
 ```
 
 **Security-sensitive advisory evidence (BR8, BR9, AC8, AC9)**: the assembled
@@ -2796,7 +3148,7 @@ Interpret the result as follows:
 | Exit Code | Meaning                                                                                          | Action                                              |
 | --------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
 | 0         | PR is ready (CI green, non-draft, regression label verified for implementation PRs, no unresolved threads) | Apply `ready-for-human-review`               |
-| 1         | PR is still in draft                                                                             | Run `gh pr ready` first                             |
+| 1         | PR is still in draft                                                                             | Return to the ready-transition preflight first                             |
 | 2         | `ready-for-regression` label applied this run                                                    | Re-run Step 8 (pr-ci-loop.sh) before returning here |
 | 3         | `ready-for-regression` label missing at pre-Check-4 gate                                         | Apply label, re-run Step 8                          |
 | 4         | Unresolved review threads at pre-Check-4 gate                                                    | Resolve threads, push fixes, re-run checklist       |
@@ -2813,7 +3165,7 @@ Interpret the result as follows:
 
 When adding a new gate to this checklist, allocate the next unused exit code and update this table. Exit codes must not collide.
 
-> **Critical**: For implementation PRs (`feature/*`, `fix/*`, `refactor/*`, `hotfix/*`, `backport/hotfix/*`), you **must** confirm that `ready-for-regression` was applied in Step 7b **before** reaching this checklist. If it was not, apply it now (see Check 2 below) — do not proceed to `ready-for-human-review` without it. The orchestrator's Step 5.1 will catch and correct a missing `ready-for-regression` label, but the agent is the primary responsible party and must not rely on the orchestrator as a fallback.
+> **Critical**: For implementation PRs (`feature/*`, `feat/*`, `fix/*`, `refactor/*`, `hotfix/*`, `backport/*`), you **must** confirm that `ready-for-regression` was applied in Step 7b **before** reaching this checklist. If it was not, apply it now (see Check 2 below) — do not proceed to `ready-for-human-review` without it. The orchestrator's Step 5.1 will catch and correct a missing `ready-for-regression` label, but the agent is the primary responsible party and must not rely on the orchestrator as a fallback.
 
 ### Label derivation rule
 
@@ -2821,11 +3173,11 @@ Required labels are determined by the **branch prefix**, not by the content of t
 
 | Branch prefix                                    | Requires `ready-for-regression` | When to apply                                                                                                                                                    |
 | ------------------------------------------------ | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `feature/*`                                      | Yes                             | Step 7b (before Step 8); confirmed here in Step 8a Check 2                                                                                                      |
+| `feature/*` (and the `feat/*` alias)             | Yes                             | Step 7b (before Step 8); confirmed here in Step 8a Check 2                                                                                                      |
 | `fix/*`                                          | Yes                             | Step 7b (before Step 8); confirmed here in Step 8a Check 2                                                                                                      |
 | `refactor/*`                                     | Yes                             | Step 7b (before Step 8); confirmed here in Step 8a Check 2                                                                                                      |
 | `hotfix/*`                                       | Yes                             | Step 7b (before Step 8); confirmed here in Step 8a Check 2                                                                                                      |
-| `backport/hotfix/*`                              | Yes                             | Step 7b (before Step 8); confirmed here in Step 8a Check 2. See Protocol 03 Path 4 backport readiness steps.                                                    |
+| `backport/*` (including `backport/hotfix/*`)     | Yes                             | Step 7b (before Step 8); confirmed here in Step 8a Check 2. See Protocol 03 Path 4 backport readiness steps.                                                    |
 | `spec/*`                                         | No                              | —                                                                                                                                                                |
 | `implementation-plan/*`                          | No                              | —                                                                                                                                                                |
 | `develop-<slug>` (graduation PR, base `develop`) | No — explicitly exempt (BR-6)   | Graduation PRs carry no new implementation; label not required. Do not log the absence as a protocol deviation. See `05b-graduate-development-protocol.md` Step 4. |
@@ -3094,7 +3446,7 @@ a wait of its own (issue #1574).
 
 - **All checks pass (exit 0)**: Continue to Step 8b (update tracker status) and then Step 8c (independent PR verification); only report the PR as ready after Step 8c also passes
 - **Any check fails**: Stop and fix the condition. Do not apply `ready-for-human-review` until all checks pass
-  - If `PR is still a draft` (exit 1): Human error; run `gh pr ready <pr_number>` manually
+  - If `PR is still a draft` (exit 1): Return to the ready-transition preflight; do not convert manually
   - If `missing ready-for-regression` on implementation PR (exit 2 from Check 2): The label has been applied by Check 2. **Do not continue to Check 3/4.** Re-run `pr-ci-loop.sh` (Step 8) first to wait for the e2e/regression workflow triggered by the label. Only re-enter Step 8a after CI is green again. This ensures the e2e/regression check completes before the PR is marked ready.
   - If `ready-for-regression not verified` on implementation PR (exit 3 from pre-Check-4 gate): Step 7b was not completed. Apply the label via Step 7b, run Step 8 (CI loop), and re-enter Step 8a from the beginning. This gate is a hard block — `ready-for-human-review` cannot be applied until `ready-for-regression` is verified present.
   - If `unresolved review threads found` (exit 4 from GraphQL pre-Check-4 gate): The GraphQL query returned unresolved bot-authored review threads. Address the findings, push fixes, and re-enter Step 8a from the beginning. This gate is a hard block — `ready-for-human-review` cannot be applied until the GraphQL query confirms all threads are resolved. **Do not rely on self-tracked thread state** — the GraphQL query is the authoritative check.
@@ -3236,7 +3588,7 @@ Verify all of the following. If any check fails, **do not report ready** — tre
 | Base branch                                     | When `BASE_BRANCH` is present in the handoff metadata: `<BASE_BRANCH>` for all item types except `hotfix/*`. When `BASE_BRANCH` is absent: `develop` for `feature/*`, `fix/*`, `refactor/*`, `spec/*`, `implementation-plan/*`; `main` for `hotfix/*`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | PR is non-draft                                 | `isDraft: false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `ready-for-human-review` label                  | Present in `labels[].name`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `ready-for-regression` label                    | Present in `labels[].name` for `feature/*`, `fix/*`, `refactor/*`, `hotfix/*`, `backport/hotfix/*`; absent/ignored for `spec/*`, `implementation-plan/*`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `ready-for-regression` label                    | Present in `labels[].name` for `feature/*`, `feat/*`, `fix/*`, `refactor/*`, `hotfix/*`, `backport/*`; absent/ignored for `spec/*`, `implementation-plan/*`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | No `needs-fixes` label                          | `needs-fixes` absent from `labels[].name`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `needs-setup` label (if present)                | **Valid co-label** — `needs-setup` may be present alongside `ready-for-human-review` when the diff contains infrastructure dependency signals. Its presence does **not** constitute a verification failure and does not block this check. Do not remove it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `human-checkpoint-required` label (when checkpoints in scope) | When the run carries checkpoint policy for this item: present if and only if applicable checkpoints remain `pending`; absent when all applicable checkpoints are `satisfied` or `waived`. Valid co-label with `ready-for-human-review`. When no checkpoint policy is in scope, ignore this check. |
@@ -3335,7 +3687,8 @@ non-closing — recorded in the item report.
 
 <!-- workflow-shell-contract: bash-zsh -->
 ```bash
-./scripts/development-workflow/post-merge-cleanup.sh [--repo <product-repo>] --base <base-branch> --pr <merged-pr-number> <merged-branch>
+set -euo pipefail
+./scripts/development-workflow/post-merge-cleanup.sh --merge-session "$MERGE_SESSION" [--repo <product-repo>] --base <base-branch> --pr <merged-pr-number> <merged-branch>
 ```
 
 - Cleanup never removes the caller's own worktree (#1386). When the merged
@@ -3360,9 +3713,14 @@ non-closing — recorded in the item report.
   evidence.
 - Before reporting post-merge cleanup or tracker reconciliation complete, run
   `item-completion-self-check.sh` for the cleanup claim, using the current base
-  branch (the merged workflow branch should already be deleted), the current
-  base worktree path, `--stage cleanup`, and
-  `--expected-tracker-status "<expected status>"`. Paste the
+  worktree path, `--stage cleanup`, and
+  `--expected-tracker-status "<expected status>"`. When the item filed
+  follow-ups, also pass `--pr <merged-pr>`, the merged workflow branch as
+  `--branch` (it is verified against the PR head, not the local checkout),
+  `--expected-base <current base branch>`, and one
+  `--followup <issue>=<fixed|deferred>` per follow-up issue, so every
+  `deferred` issue is confirmed still open. Without follow-ups, omit those
+  flags and use the current base branch as `--branch`, as before. Paste the
   `## Ground-Truth Completion Verification` section into the cleanup report.
   Any `discrepancy` or `unavailable_required` result keeps cleanup non-terminal.
 - If manual cleanup is required, clean up local branches and worktrees associated with the merged PR:

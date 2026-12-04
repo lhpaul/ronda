@@ -1,7 +1,7 @@
 import { createSystemClock } from "../core/clock.js";
 import { createLogger } from "../core/logger.js";
 import { runReviewPass } from "../core/run-review-pass.js";
-import { ConfigLoadError, loadConfig } from "../config/load-config.js";
+import { describeConfigLoadFailure, loadConfig } from "../config/load-config.js";
 import type { RondaConfig } from "../config/config.types.js";
 import type {
   GithubOperations,
@@ -17,6 +17,7 @@ import {
   readPullRequest,
 } from "../github/pull-request-reader.js";
 import { readRepositoryFileAtRef } from "../github/repo-content-reader.js";
+import { readReviewThreads } from "../github/review-thread-reader.js";
 import {
   DEFAULT_MAX_AUTHORITATIVE_DOC_CHARS,
   DEFAULT_MAX_AUTHORITATIVE_DOC_COUNT,
@@ -118,11 +119,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export interface WebhookReviewJobOptions {
+  /** Test seam: observes the pass deps without running a real pass. Default: `runReviewPass`. */
+  runPass?: typeof runReviewPass;
+}
+
 export async function runWebhookReviewJob(
   job: WebhookReviewJob,
   webhookConfig: WebhookConfig,
   signal?: AbortSignal,
   lifecycle: WebhookReviewJobLifecycle = {},
+  options: WebhookReviewJobOptions = {},
 ): Promise<WebhookReviewJobResult> {
   const appTokenSignal = combineAbortSignals(
     AbortSignal.timeout(webhookConfig.githubAppTokenTimeoutMs),
@@ -204,6 +211,14 @@ export async function runWebhookReviewJob(
         findExistingCheckRun(installationClient.octokit, o, r, sha, combinedSignal, options),
       );
     },
+    readReviewThreads: (o, r, n, requestSignal) =>
+      readReviewThreads(
+        installationClient.octokit,
+        o,
+        r,
+        n,
+        combineAbortSignals(requestSignal, signal),
+      ),
     publishReview: (reviewInput, requestSignal) =>
       publishReview(
         installationClient.octokit,
@@ -222,10 +237,7 @@ export async function runWebhookReviewJob(
   try {
     config = loadConfig();
   } catch (error) {
-    const loadError =
-      error instanceof ConfigLoadError
-        ? error.publicMessage
-        : "Failed to load Ronda config file at unknown path";
+    const { loadError, loadErrorDetail } = describeConfigLoadFailure(error);
     config = {
       model: { apiKey: "", baseUrl: "", modelName: "" },
       passTimeoutMs: 600_000,
@@ -244,6 +256,7 @@ export async function runWebhookReviewJob(
       repositoryContextBudgetFallbacks: [],
       excludePathGlobs: [],
       loadError,
+      loadErrorDetail,
     };
   }
 
@@ -257,7 +270,7 @@ export async function runWebhookReviewJob(
   );
   const logger = createLogger([config.model.apiKey, installationToken, webhookConfig.githubPrivateKey]);
 
-  const result = await runReviewPass(job, {
+  const result = await (options.runPass ?? runReviewPass)(job, {
     github,
     model,
     config,
@@ -265,6 +278,9 @@ export async function runWebhookReviewJob(
     logger,
     detailsUrl: webhookConfig.detailsUrl,
     onReviewPublished: lifecycle.onReviewPublished,
+    // #131 D13: a watchdog abort also stops an in-flight repository-context
+    // compile, so the aborted job settles as promptly as one with none.
+    ...(signal ? { jobAbortSignal: signal } : {}),
   });
   logger.event("webhook_review_completed", {
     deliveryId: job.deliveryId,
