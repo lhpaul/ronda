@@ -146,15 +146,17 @@ jobs:
     with:
       repository_context: ${{ vars.RONDA_REPOSITORY_CONTEXT }}
       # #135: pinned to the release tag, not the mutable default `main`, so
-      # every pass's evidence names one reviewer (v0.3.0 = 09e6aab). Bump it
+      # every pass's evidence names one reviewer (v0.4.0 = bc69869). Bump it
       # deliberately on each release and record the change in the evidence
-      # ledgers; do not leave it floating.
-      ronda_ref: v0.3.0
+      # ledgers; do not leave it floating. #201: v0.4.0 carries the #174
+      # refuted-finding suppression, so a finding answered `/ronda refuted`
+      # is no longer re-posted on every head.
+      ronda_ref: v0.4.0
       # #135: the category-forced sweep is on for this repository's real
       # passes so they accrue sweep-enabled reviews for
       # docs/testing/ronda/sweep-real-pr-evidence.md. Repository context is
       # set above by the owner-controlled variable (#132), not here; it is
-      # effective on v0.3.0, so passes run both features.
+      # effective since v0.3.0, so passes run both features.
       sweep_mode: "on"
       # #135: the dated snapshot the sweep campaign pinned, instead of the
       # mutable `qwen-plus` alias, so real-PR and fixture evidence describe

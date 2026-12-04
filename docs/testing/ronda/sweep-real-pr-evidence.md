@@ -27,7 +27,8 @@ record, and no automation that would catch the record drifting from the spec.
 
 **Sweep enabled for real dogfood passes (#135).** `ronda-review-dogfood.yml`
 sets `sweep_mode: "on"`, `model_name: qwen-plus-2025-12-01` and
-`ronda_ref: v0.3.0` (commit `09e6aab`), so every pass names one reviewer
+`ronda_ref` pinned to a release tag — `v0.3.0` (commit `09e6aab`) from #135,
+`v0.4.0` (commit `bc69869`) from #201 — so every pass names one reviewer
 implementation. **Evidence is split by reviewer**:
 
 | Reviewer ref | Sweep | Passes |
@@ -35,6 +36,7 @@ implementation. **Evidence is split by reviewer**:
 | `main` = v0.2.0 (`6de5192`) | off (feature absent) | #107–#130 and earlier; not counted |
 | `develop` (pinned by commit `9c5ca23`, unreleased code) | on | PR #145 runs before `66398b3`; **not counted** — unreleased, mutable reviewer |
 | `v0.3.0` (`09e6aab`) | on | from `66398b3` onward, including the planted-violation pair on #145 (runs 110818602318 and 110818884680) |
+| `v0.4.0` (`bc69869`) | on | from the #201 pin change's own PR pass onward; the sweep list is unchanged (`sweep-categories-v1`), but the reviewer adds #174 refuted-finding suppression, so these passes are recorded apart from `v0.3.0` |
 
 **Tier promotion.** The spec's first valid transition fires when the first
 sweep-enabled real-PR review is recorded, even before adjudication. The promotion
