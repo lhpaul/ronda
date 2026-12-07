@@ -4,11 +4,11 @@
 
 This is the current campaign. The section beginning “Campaign of 29 September 2026” below is historical; its numbers and conclusions describe only that earlier set. No result here is asserted to be an effect of the sweep.
 
-The 30 run records in the six files below were produced at `a9e5c0a`, using the current extended and original-thirteen fixtures, five runs per arm, 40 model requests total. Each run was a separate `--runs 1` invocation, executed sequentially, and the operator assembled the six arrays afterward to enforce the per-request stop and budget checks. The first run was separated from the second by about 21 minutes while the operator sought a spending-control decision. This assembly is not the runbook’s supported single-invocation `--runs 5` campaign: it cannot establish run-position pairing. The arrays and position-wise calculations are descriptive only, and a compliant re-run requires separate authorization for model calls. All 40 requests reported `qwen-plus-2025-12-01`; there were no failure records. The matching rules and finding bodies are those shipped by #124/#188.
+The 30 run records in the six files below were produced at `a9e5c0a`, using the current extended and original-thirteen fixtures, five runs per arm, 40 model requests total. Each run was a separate `--runs 1` invocation, executed sequentially so the operator could enforce per-request stop and budget checks; the operator assembled the six arrays afterward. The first run was separated from the second by about 21 minutes while the operator sought a spending-control decision. This assembly is not the runbook’s supported single-invocation `--runs 5` campaign: it cannot establish run-position pairing. The arrays and position-wise calculations are descriptive only, and a compliant re-run requires separate authorization for model calls. All 40 requests reported `qwen-plus-2025-12-01`; there were no failure records. The matching rules and finding bodies are those shipped by #124/#188.
 
 Alibaba documents the [dated snapshot](https://www.alibabacloud.com/help/en/model-studio/qwen-plus) but the provider statement found does not establish that its hosted artifact cannot change. A [console statement](https://bailian.console.alibabacloud.com/?tab=doc) about fixed historical snapshots refers to Qwen-Max, not explicitly Qwen-Plus. Consulted 2026-12-07. No per-request immutable artifact identifier was recorded. Accordingly the version-attestation string honestly states the gap, and the pairing is **not admissible as a same-configuration comparison** under the runbook. Separately, the individually invoked and assembled runs do not meet its run-position pairing procedure. AC8 and AC9 remain open; the runbook is NOT SIGNED OFF.
 
-The first response body and prompt lengths were not retained for billing. The operator ledger at `/tmp/ronda-121-budget.json` reserves 400,000 input characters and 32,768 output tokens for that call; the other 39 calls used 245,527 system and user prompt characters and 105,495 response characters, divided by three (USD 0.074935 in total). The pre-call reservation uses the published maximum output, and the accumulated estimate was USD 0.16759, not an invoice. It uses [Alibaba international pricing](https://www.alibabacloud.com/help/en/model-studio/model-pricing), USD 0.40 per million input tokens and USD 1.20 per million non-thinking output tokens, consulted 2026-12-07. The client sends no thinking parameter; [Alibaba says](https://www.alibabacloud.com/help/en/model-studio/deep-thinking) Qwen Plus has thinking off by default. The other 39 responses contained no thinking content. LH will check the actual invoice.
+The first response body and prompt lengths were not retained for billing. The uncommitted local operator ledger at `/tmp/ronda-121-budget.json` reserves 400,000 input characters and 32,768 output tokens for that call; the other 39 calls used 245,527 system and user prompt characters and 105,495 response characters, divided by three (USD 0.074935 in total). The character totals cannot be independently reproduced from the committed records. The pre-call reservation uses the published maximum output, and the accumulated estimate was USD 0.16759, not an invoice. It uses [Alibaba international pricing](https://www.alibabacloud.com/help/en/model-studio/model-pricing), USD 0.40 per million input tokens and USD 1.20 per million non-thinking output tokens, consulted 2026-12-07. The client sends no thinking parameter; [Alibaba says](https://www.alibabacloud.com/help/en/model-studio/deep-thinking) Qwen Plus has thinking off by default. The other 39 responses contained no thinking content. LH will check the actual invoice.
 
 ### Records and provenance
 
@@ -35,6 +35,7 @@ All records use temperature 0, reviewed target `issue-15-recall-benchmark`, and 
 | precision | on | [11, 12, 11, 10, 10] of 18 | 0.6111, 0.6667, 0.6111, 0.5556, 0.5556 | 0.5556–0.6667 | 0.0416 | [1, 4, 1, 2, 2] |
 
 Original-thirteen subset within the extended runs, found per run:
+
 - off: [10, 8, 8, 8, 8] of 13.
 - on: [8, 8, 6, 8, 8] of 13.
 
@@ -61,9 +62,21 @@ Per-seed found counts across each five-run arm:
 | sql-interpolation | 5/5 | 5/5 | 5/5 |
 | stale-sha-review-publication | 5/4 | 5/5 | 4/5 |
 
+### Other possible matcher misses
+
+The per-seed table counts only matcher-credited findings. In the extended and precision recall legs, some runs that missed a seed also recorded an unmatched finding on that seed's file. The table below counts runs, not findings; the control lacks these three seeds. These same-file findings have not been adjudicated individually, so they are candidates for matcher artifacts, not reclassified totals.
+
+| Seed | Sweep off: misses with same-file finding / misses | Sweep on: misses with same-file finding / misses |
+| --- | --- | --- |
+| `guard-fails-open` | 3 / 10 | 2 / 2 |
+| `credential-pattern-gap-camel` | 2 / 10 | 5 / 5 |
+| `external-output-parsing-lossy` | 8 / 10 | 10 / 10 |
+
+For example, one unmatched guard finding describes granting access after a rule-load failure, and one unmatched output finding describes losing findings with documented prefixes. The credential finding in off-extended run 1 describes a narrow field-name pattern. These examples show that the matcher can miss relevant wording; the remaining same-file findings require individual review before their counts can be reclassified. Differences in credited counts can reflect the match terms as well as the model's findings, and do not establish a sweep effect.
+
 ### Sensitive-value misses (#124)
 
-The current manifests credited `sensitive-value-exposure` in **15 of 15 sweep-on runs** and 15 of 15 sweep-off runs. There are **zero sweep-on misses** to classify: real misses **0**, matcher artifacts **0**. This does not classify or erase the 13 misses from 29 September; their earlier title-based adjudication is preserved below. The new records include redacted bodies for unmatched findings, but no missed instance requires adjudication in this set. #124 was closed by LH on 2026-12-07 after its offline work. Related follow-up [#207](https://github.com/lhpaul/ronda/issues/207) remains open: this run used both updated manifests and recorded new figures, but the pinned-artifact criterion remains unattested. The ten historical undecidable cases cannot be re-read from these new records; their original bodies were not retained.
+The current manifests credited `sensitive-value-exposure` in **15 of 15 sweep-on runs** and 15 of 15 sweep-off runs. There are **zero sweep-on misses** to classify: real misses **0**, matcher artifacts **0**. This does not classify or erase the 13 misses from 29 September; their earlier title-based adjudication is preserved below. The new records include redacted bodies for unmatched findings, and no missed instance of this particular seed requires adjudication in this set. #124 was closed by LH on 2026-12-07 after its offline work. Related follow-up [#207](https://github.com/lhpaul/ronda/issues/207) remains open: this run used both updated manifests and recorded new figures, but the pinned-artifact criterion remains unattested. The ten historical undecidable cases cannot be re-read from these new records; their original bodies were not retained.
 
 ### Sweep-on category attribution
 
