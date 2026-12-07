@@ -668,8 +668,8 @@ least 5 of 15 (extended 2 of 5, control 2 of 5, precision legs 1 of 5) and leave
 sweep-off at 15 of 15. It is a lower bound, because a body that mentions logging
 could credit more of the 10. It is not substituted for the recorded figures.
 A like-for-like answer needs the campaign re-run under the new manifests, which
-needs live model passes. That re-run is left to a human, and
-[#124](https://github.com/lhpaul/ronda/issues/124) stays open for it. From
+needs live model passes. That re-run is left to a human and is tracked in
+[#207](https://github.com/lhpaul/ronda/issues/207). From
 #124 on, each unmatched finding in a benchmark record also keeps its body,
 redacted the same way as its title, so the next campaign's misses can be read
 finding by finding from its records.
