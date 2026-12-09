@@ -1,6 +1,8 @@
 # Smoke Test Runbook: Category-Forced Review Sweep
 
-> **2026-12-07 campaign update:** The new records and results are in [sweep-effect-evidence.md](sweep-effect-evidence.md#campaign-of-7-december-2026-121-124). All 40 requests reported the requested dated model, but no provider attestation of an immutable hosted artifact was found. The 30 runs were individually invoked and assembled, which does not satisfy this runbook’s run-position pairing procedure. AC8 and AC9 remain unchecked and this runbook remains **NOT SIGNED OFF**. The figures below describe the 29 September campaign.
+> **Historical 2026-12-07 campaign update:** The new records and results are in [sweep-effect-evidence.md](sweep-effect-evidence.md#campaign-of-7-december-2026-121-124). All 40 requests reported the requested dated model, but no provider attestation of an immutable hosted artifact was found. The 30 runs were individually invoked and assembled, which does not satisfy this runbook’s run-position pairing procedure. AC8 and AC9 remained unchecked at that time. The figures below describe the 29 September campaign.
+
+> **2026-12-09 campaign:** [Paired evidence](sweep-effect-evidence.md#paired-campaign-of-9-december-2026-121) meets AC8/AC9 on the maintainer-accepted inference described there; this runbook is **SIGNED OFF** on that stated basis. The provider has not explicitly guaranteed immutability.
 
 **Feature**: Category-forced review sweep, scoped on real-PR evidence
 **Spec**: [`../../specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md`](../../specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md)
@@ -455,18 +457,8 @@ Each checkbox maps to an acceptance criterion from the spec.
       passes say neither.
 - [x] AC4/AC5/AC6/AC7: recorded list fields, counting unit, complete candidate
       accounting, single current version, revision history.
-- [ ] AC8: committed recall/variance evidence with per-run figures, spread,
-      standard deviation, non-comparable baseline label, sample count ≥ 5.
-      **Not met.** The figures are committed on the dated provider snapshot
-      `qwen-plus-2025-12-01`, but AC8 requires both arms to share an immutable
-      model version, and the operator's recorded basis says the snapshot's
-      frozen status rests on the provider's naming and is not independently
-      verified. Open until the endpoint's pin is attested.
-- [ ] AC9: paired precision evidence with category attribution for sweep-on
-      and the strict regression result. **Not met**, for the same reason as
-      AC8. The strict result is computed as NOT REGRESSED and reported as inconclusive (0 unexpected findings
-      on both arms, `harmless-session-refactor` clean in 5 of 5 runs each), but
-      it is not a same-configuration comparison.
+- [x] AC8: paired recall and variance evidence recorded on the maintainer-accepted snapshot basis; five runs per arm, per-run and per-defect results, subset and fresh control in the evidence.
+- [x] AC9: paired precision evidence and category attribution recorded; both arms clean, strict result NOT REGRESSED.
 - [x] AC10: no manufactured finding per category; clean pass stays clean.
 - [x] AC11: model calls and elapsed time per pass for both configurations,
       compared against the recorded per-PR figures.
@@ -590,26 +582,10 @@ deterministic steps re-run and this line updated.
 | 5 | Pass | Passes ending before the review request emit no sweep metadata; `run-review-pass` 44 / 0. |
 | 6 | Pass | Terminal failure after the review request records `not_determined` on the logs only; `run-review-pass` 44 / 0. |
 | 7 | Pass | Extended fixture is 18 seeds; the fixture-response run (`--response-file tests/fixtures/recall-benchmark/model-responses/passing.json --quality --precision-response-file tests/fixtures/recall-benchmark/model-responses/precision-clean.json`) at `5d4b413` reports `totalSeededDefects: 18`, found 17, missed 1 (`invalid-range-parsing`), false positives 0 - every seed found or missed, none invisible, and the five new seeds are all classified (the rewritten `external-output-parsing-lossy` patch and the updated fixture response leave these figures as they were at `0542d9e`). Clean precision fixture `harmless-session-refactor` stays clean (`clean: true`, 0 false positives). Credential scan: the repository's executable scan (`scanForCredentials`, run by the recall-benchmark tests `committed benchmark fixtures carry no real credential values` and `committed sweep evidence artifacts carry no real credential values`) passes at `5d4b413`, run in a worktree of that commit with this branch's `docs/testing/ronda/` files in place of its own, over the fixture tree and the nine committed sweep evidence artifacts, which include the six campaign records and both evidence documents: no hit outside the non-functional canary allowlist; `tests/unit/cli/recall-benchmark.test.ts` 60 pass / 0 fail. |
-| 8 | Incomplete | Both arms 5 / 5 runs on every leg, zero failure records. Recall off-extended 0.389-0.500 / pop-SD 0.0444, on-extended 0.389-0.611 / pop-SD 0.0889; original-thirteen control off 0.462-0.769 / pop-SD 0.1020, on 0.385-0.692 / pop-SD 0.1020. Paired arms differ only by `sweepMode`; `fixture` blocks equal across arms; every record carries `durabilityModeApplied: false` (the configured durability mode is not applied by the benchmark). All 40 requests report `qwen-plus-2025-12-01`, one identical attestation on all 30 records ("frozen-artifact status rests on the provider's dated-snapshot naming and is not independently verified"). The pairing is not admissible as a same-configuration comparison: frozen status is not independently verified, so AC8 is not met. Result: inconclusive, and no effect is claimed (mean recall difference sweep on minus sweep off −0.011111 extended, −0.076923 control, −0.044444 on the precision legs' recall pass, so lower on all three as observed, with per-run ranges overlapping or touching and 5 runs unable to resolve small effects); the largest seed-level movements observed are `guard-fails-open` 0 of 10 sweep-off against 10 of 10 sweep-on and `sensitive-value-exposure` 15 of 15 against 2 of 15 (all 13 sweep-on misses carry a same-file unmatched finding), then the harder credential seed `credential-pattern-gap-camel` 1 of 10 against 8 of 10 and the rewritten `external-output-parsing-lossy` seed 0 of 10 against 3 of 10, all of which model drift between the arms could explain. |
-| 9 | Incomplete | Both precision arms 5 / 5 runs, zero failure records. Every run: `harmless-session-refactor` clean, `falsePositiveCount` 0; sweep-on runs record `sweepListVersion: sweep-categories-v1`. Strict no-tolerance test: clause 1 (total unexpected findings) sweep-on 0 against sweep-off 0, not `>`, does not fire; clause 2 (fixture clean in every sweep-off run but not in every sweep-on run) 5 of 5 against 5 of 5, does not fire. Result computed as NOT REGRESSED and reported as inconclusive: the arms carry no same-configuration claim (same basis as Step 8), so AC9 is not met. The recall pass's own false positives (sweep-off 13, sweep-on 8 on the precision legs) are a different field and do not enter the test. |
-| 10 | Pass | Model calls per pass 1 (recall legs) and 2 (precision legs), identical on both configurations (paired difference 0). Elapsed mean per pass, sweep off / sweep on: extended 20.2 s / 15.9 s, original-thirteen 12.2 s / 13.1 s, precision 16.7 s / 14.5 s (paired means −4240.6, +961.2, −2168.6 ms, mixed in sign across the legs and within each leg; the extended and control means are smaller than the spread of their own paired differences and the precision-leg mean is not: no consistent elapsed difference, inconclusive; the six legs appear to have run concurrently, first records within 6 ms, so figures are likely under shared load). The recorded cost baseline holds no Ronda pass cost, so there is no baseline figure to compare against. No cost ceiling stated. |
+| 8 | Pass | The 2026-12-09 paired suite recorded five runs per arm per leg, 40 matching reported identities and no truncations. Configuration and fixture blocks match except for sweepMode; immutable status rests on the disclosed inference accepted by LH. See the current evidence for per-run recall, per-defect counts and population SD. |
+| 9 | Pass | Five paired precision runs per arm; all clean, zero unexpected findings, strict result NOT REGRESSED. The same maintainer-accepted model basis applies; category list sweep-categories-v1. |
+| 10 | Pass | New paired suite recorded one call per recall pass and two per precision pass in both arms; paired difference zero. Per-run elapsed values and paired means appear in current evidence. No per-PR Ronda pass cost exists in the recorded baseline. |
 | 11 | Pass | `sweep-categories.json` carries all seven fields per category, the counting-unit statement (finding instances, not distinct defects), 7 excluded candidates with rationale, 7 below-boundary sub-themes, one current version `sweep-categories-v1` activated 2026-09-27 with one initial revision-history entry. |
 | 12 | Pass | Tier `fixture_only`, counted pull requests `0`, list version `sweep-categories-v1`; independence caveat, own-repository label, adjudication and terminal-miss code values, and all transition rules present. `tests/unit/testing/evidence-records.test.ts` 16 pass / 0 fail. AC15's real-PR tier is deferred by construction. |
 
-**Result: NOT SIGNED OFF.** Steps 1-7 and 10-12 pass; none failed or was
-skipped. Steps 8 and 9 ran to completion and their records are committed, but
-they are recorded as incomplete: AC8 and AC9 require the two arms to share an
-immutable model version. Every request in the campaign reports the same dated
-provider snapshot `qwen-plus-2025-12-01` and the arms differ only in
-`sweepMode`, but the operator's recorded basis says the snapshot's frozen status
-rests on the provider's naming and is not independently verified, and the
-runbook admits the comparison only when the operator has recorded that the
-endpoint pins a frozen artifact. AC8 and AC9 stay open until an operator or
-provider attestation of that pin is recorded. Until then every between-arm
-comparison is inconclusive: the campaign observed no consistent difference in
-overall variance or elapsed time, a lower sweep-on mean recall on all three legs
-that model drift or run-to-run variation could explain, seed-level movements in
-both directions (notably `guard-fails-open` up and `sensitive-value-exposure`
-down) that model drift between the arms could equally explain, and a strict
-precision test that computes as NOT REGRESSED (0 against 0 unexpected
-findings). None of it is a claimed effect or benefit.
+**Result: SIGNED OFF.** Steps 1–12 pass on the recorded evidence. AC8 and AC9 use the 2026-12-09 paired campaign and LH's explicitly accepted inference that the dated snapshot is frozen; Alibaba does not explicitly guarantee immutability, and no artifact hash or per-request fingerprint is available. The campaign has no truncations and does not establish a causal sweep effect. Historical results above retain their original limitations.

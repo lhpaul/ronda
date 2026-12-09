@@ -1,8 +1,76 @@
 # Category-Forced Sweep Effect Evidence
 
-## Campaign of 7 December 2026 (#121, #124)
 
-This is the current campaign. The section beginning “Campaign of 29 September 2026” below is historical; its numbers and conclusions describe only that earlier set. No result here is asserted to be an effect of the sweep.
+## Paired campaign of 9 December 2026 (#121)
+
+The 30 records below were produced by a single `--paired-suite --runs 5` invocation at runner commit `0eb7b11`. The runner alternated off/on for each position, across the extended, original-thirteen and precision legs. No result is claimed as an effect of the sweep.
+
+### Admissibility and model identity
+
+All 40 requests report `qwen-plus-2025-12-01`; all returned `finishReason: stop`, with zero length-truncated responses and zero failure records. Every arm has five runs. For each position the fixture and configuration blocks agree after excluding `sweepMode`; requests include their own identities and prompt fingerprints. The attestation is identical across all records. The original-thirteen control uses its own manifest and patch hashes.
+
+The [provider describes the dated model as a snapshot](https://www.alibabacloud.com/help/en/model-studio/qwen-plus), and describes the latest version as dynamically updated without prior notice. Alibaba does **not** explicitly claim the snapshot is immutable: immutability is inferred from that distinction, and maintainer LH accepted this basis on 2026-12-09. The [OpenAI-compatible response documentation](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope) states that `system_fingerprint` is unsupported and empty, so no immutable per-request identifier is available. The [retirement notice](https://www.alibabacloud.com/help/en/model-studio/model-depreciation) lists the snapshot for retirement on 2027-03-01 (UTC+8). This is an operator-accepted inference, not a provider guarantee or independent artifact hash. Under the maintainer-accepted basis, the paired comparison is admissible for AC8 and AC9; the uncertainty remains material.
+
+Both arms explicitly set `enable_thinking: false` and `max_tokens: 16000`, recorded in each configuration. The #209 campaign did not explicitly set either parameter. Its recorded basis says the provider default was thinking off; its default output cap was not 16,000, so the configurations differ and the old campaign is not a matched control. The historical 2026-09-10 mutable-alias baseline is non-comparable; no baseline figure is used for comparison. No recall target or variance ceiling is defined.
+
+The private uncommitted budget ledger records 40 completed calls, no retained reservations, estimated USD 0.161628 total and USD 0.007084 maximum per call. The estimate uses input characters / 3 at USD 0.40/million and the greater of output characters / 3 and reported completion tokens at the conservative thinking-output rate USD 4/million. Each call reserved 16,000 output tokens at that rate before dispatch. This is an estimate, not an invoice.
+
+### Provenance and per-run recall
+
+| Leg | SHA-256 | Arm | Recall per run | Range | Population SD |
+| --- | --- | --- | --- | --- | --- |
+| extended | [`d859ece62f6c`](sweep-2026-12-09-paired-extended.json) | off | 0.5000, 0.3333, 0.4444, 0.3889, 0.3889 | 0.3333–0.5000 | 0.0567 |
+| extended | [`d859ece62f6c`](sweep-2026-12-09-paired-extended.json) | on | 0.4444, 0.4444, 0.4444, 0.5000, 0.3889 | 0.3889–0.5000 | 0.0351 |
+| original-thirteen | [`fd6c4dcf544b`](sweep-2026-12-09-paired-original-thirteen.json) | off | 0.6154, 0.6154, 0.7692, 0.6154, 0.6923 | 0.6154–0.7692 | 0.0615 |
+| original-thirteen | [`fd6c4dcf544b`](sweep-2026-12-09-paired-original-thirteen.json) | on | 0.6154, 0.6154, 0.6154, 0.6154, 0.6154 | 0.6154–0.6154 | 0.0000 |
+| precision | [`fb12abae8d2e`](sweep-2026-12-09-paired-precision.json) | off | 0.3889, 0.3889, 0.4444, 0.3889, 0.4444 | 0.3889–0.4444 | 0.0272 |
+| precision | [`fb12abae8d2e`](sweep-2026-12-09-paired-precision.json) | on | 0.5000, 0.5000, 0.5000, 0.5556, 0.3889 | 0.3889–0.5556 | 0.0544 |
+
+Each record includes the reviewed target, timestamp, full fixture hashes, configured model, request parameters and request identity. The extended-run original-thirteen subset found counts (out of 13) are:
+
+- off: 9, 6, 8, 7, 7
+- on: 7, 7, 6, 8, 5
+
+### Per-defect counts
+
+Each entry is found/missed out of five; the control excludes seeds added after the original thirteen.
+
+| Seed | Extended off | Extended on | Original off | Original on | Precision recall off | Precision recall on |
+| --- | --- | --- | --- | --- | --- | --- |
+| api-evidence-state-reconstruction | 0/5 | 0/5 | — | — | 0/5 | 0/5 |
+| async-race-duplicate-processing | 5/0 | 3/2 | 2/3 | 5/0 | 5/0 | 4/1 |
+| authorization-bypass | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
+| cache-capacity-off-by-one | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| configuration-debug-default | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
+| credential-pattern-gap-camel | 0/5 | 2/3 | — | — | 0/5 | 2/3 |
+| data-loss-overwrite | 0/5 | 0/5 | 1/4 | 0/5 | 0/5 | 0/5 |
+| empty-word-title-casing | 2/3 | 4/1 | 5/0 | 5/0 | 3/2 | 4/1 |
+| expired-session-inversion | 1/4 | 1/4 | 5/0 | 0/5 | 1/4 | 4/1 |
+| external-output-parsing-lossy | 0/5 | 0/5 | — | — | 0/5 | 0/5 |
+| guard-fails-open | 0/5 | 5/0 | — | — | 0/5 | 5/0 |
+| invalid-range-parsing | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
+| lexicographic-numeric-sort | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| lower-element-median | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| record-identity-drift | 0/5 | 0/5 | — | — | 0/5 | 0/5 |
+| sensitive-value-exposure | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| sql-interpolation | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| stale-sha-review-publication | 4/1 | 0/5 | 5/0 | 5/0 | 3/2 | 0/5 |
+
+### Precision and paired cost
+
+The precision fixture `harmless-session-refactor` was clean in all five runs in both arms, with zero unexpected findings on either arm. There are no sweep-on unexpected findings to attribute; off-arm findings would be unattributed. The category list is `sweep-categories-v1`. Both clauses of the strict no-tolerance test are false: on total 0 is not greater than off total 0, and no fixture clean in all off runs became unclean on. Result: **NOT REGRESSED**. Recall-pass unmatched findings are not precision findings.
+
+| Leg | Off elapsed ms | On elapsed ms | Mean paired on − off ms | Calls per off/on pass |
+| --- | --- | --- | --- | --- |
+| extended | [11573, 7414, 8158, 7123, 7054] | [7351, 8625, 6432, 8307, 8128] | -495.8 | 1/1 |
+| original-thirteen | [6231, 6490, 7364, 6497, 9015] | [8018, 6582, 6255, 6482, 6867] | -278.6 | 1/1 |
+| precision | [7633, 8775, 10812, 7835, 10084] | [8698, 9176, 9459, 10015, 7872] | 16.2 | 2/2 |
+
+The paired model-call difference is zero on every leg. No per-PR Ronda pass cost is available in the historical convergence baseline, so no comparison to it is possible. The sample is small and supports no causal sweep-effect claim.
+
+## Campaign of 7 December 2026 (historical; #121, #124)
+
+This campaign and the section beginning “Campaign of 29 September 2026” below are historical; its numbers and conclusions describe only that earlier set. No result here is asserted to be an effect of the sweep.
 
 The 30 run records in the six files below were produced at `a9e5c0a`, using the current extended and original-thirteen fixtures, five runs per arm, 40 model requests total. Each run was a separate `--runs 1` invocation, executed sequentially so the operator could enforce per-request stop and budget checks; the operator assembled the six arrays afterward. The first run was separated from the second by about 21 minutes while the operator sought a spending-control decision. This assembly is not the runbook’s supported single-invocation `--runs 5` campaign: it cannot establish run-position pairing. The arrays and position-wise calculations are descriptive only, and a compliant re-run requires separate authorization for model calls. All 40 requests reported `qwen-plus-2025-12-01`; there were no failure records. The matching rules and finding bodies are those shipped by #124/#188.
 
