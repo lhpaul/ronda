@@ -2126,7 +2126,7 @@ test("paired campaign alternates arms and records output caps and finish reasons
       return { content: JSON.stringify({ findings: [] }), reportedModel: "snapshot", finishReason: "stop", completionTokens: 10 };
     },
   }) });
-  const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
+  const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
   assert.equal(code, 0);
   const result = JSON.parse(readFileSync(output, "utf8"));
   assert.equal(result.off.length, 2);
@@ -2145,7 +2145,7 @@ test("paired campaign stops before a request exceeding its remaining reservation
   writeFileSync(ledger, JSON.stringify({ calls: [{ cost: 0.49, status: "complete" }] }));
   let calls = 0;
   const deps = campaignDeps({ createModel: () => ({ modelName: "snapshot", async complete() { calls++; return { content: "{}" }; } }) });
-  const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
+  const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
   assert.equal(code, 1);
   assert.equal(calls, 0);
   const result = JSON.parse(readFileSync(output, "utf8"));
@@ -2168,4 +2168,49 @@ test("paired suite runs all three fixture legs in one invocation and retains the
     assert.equal(records.off[0].configuration.requestParameters.enableThinking, false);
   }
   assert.equal(JSON.parse(readFileSync(ledger, "utf8")).calls.length, 8);
+});
+
+test("paired campaign rejects invalid arguments before model creation", async () => {
+  const base = { manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: outputPath("guard-ledger"), outputFilePath: outputPath("guard-output"), versionAttestation: "source" } as const;
+  for (const override of [{ expectedModel: undefined }, { budgetLedgerPath: undefined }, { outputFilePath: undefined }, { versionAttestation: undefined }, { sweepMode: "off" as const }]) {
+    await assert.rejects(() => runBenchmarkCampaign({ ...base, ...override }, campaignDeps()), /--paired requires/);
+  }
+  for (const args of [["--quality"], ["--manifest", "other.json"], ["--patches", "other.json"]]) {
+    await assert.rejects(() => main(["--paired-suite", "--expected-model", "snapshot", "--output-file", "ignored", ...args], campaignDeps()), /--paired-suite requires/);
+  }
+});
+
+test("paired campaign stops on timeout with its reservation and failure record", async () => {
+  const ledger = outputPath("paired-timeout-ledger");
+  const output = outputPath("paired-timeout-output");
+  writeFileSync(ledger, JSON.stringify({ calls: [] }));
+  let calls = 0;
+  const deps = campaignDeps({
+    loadConfig: () => testConfig({ passTimeoutMs: 50 }),
+    createModel: () => ({ modelName: "snapshot", async complete(_request, signal) {
+      calls++;
+      return await new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+    } }),
+  });
+  const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
+  assert.equal(code, 1);
+  assert.equal(calls, 1);
+  assert.equal(JSON.parse(readFileSync(ledger, "utf8")).calls[0].status, "reserved");
+  const result = JSON.parse(readFileSync(output, "utf8"));
+  assert.equal(result.off.length, 1);
+  assert.equal(result.on.length, 0);
+  assert.ok(result.off[0].failure);
+});
+
+test("paired campaign records a failure when the provider reports another model", async () => {
+  const ledger = outputPath("paired-identity-ledger");
+  const output = outputPath("paired-identity-output");
+  writeFileSync(ledger, JSON.stringify({ calls: [] }));
+  const deps = campaignDeps({ createModel: () => ({ modelName: "snapshot", async complete() {
+    return { content: JSON.stringify({ findings: [] }), reportedModel: "other", completionTokens: 5, finishReason: "stop" };
+  } }) });
+  const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
+  assert.equal(code, 1);
+  assert.equal(JSON.parse(readFileSync(ledger, "utf8")).calls[0].status, "complete");
+  assert.ok(JSON.parse(readFileSync(output, "utf8")).off[0].failure);
 });

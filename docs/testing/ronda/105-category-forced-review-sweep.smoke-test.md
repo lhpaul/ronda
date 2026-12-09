@@ -207,7 +207,12 @@ legs. The ledger must already exist as a JSON object with an empty `calls`
 array in a private file under `/tmp`. Each request reserves its worst-case
 cost before dispatch; missing usage or a failed request keeps the reservation.
 The output cap is 16,000 answer tokens with thinking explicitly disabled;
-both settings are recorded in both configurations. Inspect every request's reported model and finish
+both settings are recorded in both configurations. `--expected-model` selects the
+campaign model and requires every provider-reported identity to match it.
+Budgeted requests within each run are serialized, including precision fixtures;
+queue time counts against that run’s single pass deadline. A manifest with more
+precision fixtures may therefore time out more often, so compare failure and
+timing patterns across arms before admitting the evidence. Inspect every request's reported model and finish
 reason, including truncation, before determining admissibility. Never resume an
 uncertain or partial campaign as if it were complete.
 

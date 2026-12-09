@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import type { ModelClient } from "../inference/model-client.js";
 
 /** Conservative campaign ledger: in-flight and failed requests retain their reservation. */
-export function budgetModel(model: ModelClient, path: string, expectedModel?: string): ModelClient {
+export function budgetModel(model: ModelClient, path: string, expectedModel: string): ModelClient {
   let tail = Promise.resolve();
   return {
     modelName: model.modelName,
@@ -38,7 +38,7 @@ export function budgetModel(model: ModelClient, path: string, expectedModel?: st
         if (entry.cost > 0.10 || ledger.calls.reduce((sum, call) => sum + call.cost, 0) > 0.50) {
           throw new Error("Campaign budget exceeded");
         }
-        if (expectedModel !== undefined && completion.reportedModel !== expectedModel) {
+        if (completion.reportedModel !== expectedModel) {
           throw new Error("Provider reported a different or missing model identity");
         }
         return completion;

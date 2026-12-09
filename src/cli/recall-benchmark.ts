@@ -1346,7 +1346,7 @@ async function runOneCampaignRun(
   const runBody = async (): Promise<BenchmarkRunRecord> => {
     const rawModel = await deps.createModel({ options: context.options, config: context.config, runIndex });
     const model = counter.wrap(context.options.paired && context.options.budgetLedgerPath
-      ? budgetModel(rawModel, context.options.budgetLedgerPath, context.options.expectedModel) : rawModel);
+      ? budgetModel(rawModel, context.options.budgetLedgerPath, context.options.expectedModel as string) : rawModel);
 
     // A run whose deadline already fired has had its failure record returned. A
     // client that ignored the abort can still resume here, so each stage checks
@@ -1611,8 +1611,8 @@ export async function runBenchmarkCampaign(
   options: CliOptions,
   deps: BenchmarkCampaignDeps = DEFAULT_BENCHMARK_DEPS,
 ): Promise<number> {
-  if (options.paired && (!options.budgetLedgerPath || !options.outputFilePath || !options.versionAttestation || options.sweepMode)) {
-    throw new Error("--paired requires --budget-ledger, --output-file and --version-attestation, and excludes --sweep-mode");
+  if (options.paired && (!options.budgetLedgerPath || !options.outputFilePath || !options.versionAttestation || !options.expectedModel?.trim() || options.sweepMode)) {
+    throw new Error("--paired requires --budget-ledger, --output-file, --version-attestation and --expected-model, and excludes --sweep-mode");
   }
   const manifestText = readFileSync(options.manifestPath, "utf8");
   const patchesText = readFileSync(options.patchesPath, "utf8");
