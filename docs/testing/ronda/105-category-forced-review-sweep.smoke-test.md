@@ -220,95 +220,28 @@ npx tsx src/cli/recall-benchmark.ts --paired-suite --runs 5 \
 
 The output prefix creates extended, original-thirteen and precision files;
 each contains both arms. The separate
-commands below are historical examples and do not establish pairing.
+historical separate-arm invocations do not establish pairing.
 
 ### Step 8: Recall and variance campaign
 
 **Maps to**: Acceptance Criterion 8
 
-1. Run the benchmark at least 5 times with the sweep off and at least 5 times
-   with the sweep on, against the same target, immutable model version, and
-   configuration apart from the sweep setting, on the extended fixture. Each
-   configuration is one command, writing its own file:
+1. Run the single paired suite above with at least five runs per arm. It runs
+   the extended, original-thirteen control and precision legs in sequence,
+   alternating off/on at each run position. The same attestation applies to
+   all arms and is recorded when each run is written.
+2. Record all results from the three suite files in
+   `docs/testing/ronda/sweep-effect-evidence.md`; do not hand-assemble arms.
 
-   ```bash
-   set -euo pipefail
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode off --runs 5 \
-     --version-attestation "<the recorded basis>" \
-     --output-file docs/testing/ronda/sweep-off-extended.json
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode on --runs 5 \
-     --version-attestation "<the recorded basis>" \
-     --output-file docs/testing/ronda/sweep-on-extended.json
-   ```
-
-   Pass the **same** `--version-attestation` value on both arms, and on every
-   later leg: the attestation is part of the `configuration` block, so an
-   attestation present on one arm and absent on the other makes the pair differ
-   in a second field and its comparison inadmissible. Omitting it leaves the
-   version unattested at write time, which is the inconclusive case — it cannot
-   be repaired afterwards by editing the file.
-
-   The `set -euo pipefail` line is required, not decorative: each block writes
-   committed evidence files, so without it a failing arm would be masked by the
-   second arm succeeding, and the campaign would be recorded as complete while
-   one configuration's evidence is absent or truncated. `-e` is the part that
-   carries the guard for these literal command lines: the runner already exits
-   non-zero when any run of a campaign is recorded as a failure (its
-   record-and-continue policy writes the array, failure records included, before
-   exiting), so `-e` is what makes that non-zero exit **halt the block** — the
-   second arm does not run, the operator sees the stop, and the partial file that
-   is already on disk is read as partial rather than passed over by a succeeding
-   command. `-u` is the operator's safeguard when they substitute a shell
-   variable for the attestation basis — the quoted placeholder above is literal
-   text and is passed through as written, so `-u` bites only on a block the
-   operator has parameterized, where it stops an unset basis rather than writing
-   an unattested file.
-
-2. Repeat the same paired runs against the committed pre-extension snapshot
-   (original-thirteen subset control) — `--manifest` and `--patches` point at
-   `tests/fixtures/recall-benchmark/original-thirteen/`, created in
-   implementation step 10 by copying `manifest.json` and `patches.json` before
-   the five new seeds were added — each configuration writing its own file:
-
-   ```bash
-   set -euo pipefail
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode off --runs 5 \
-     --version-attestation "<the recorded basis>" \
-     --manifest tests/fixtures/recall-benchmark/original-thirteen/manifest.json \
-     --patches tests/fixtures/recall-benchmark/original-thirteen/patches.json \
-     --output-file docs/testing/ronda/sweep-off-original-thirteen.json
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode on --runs 5 \
-     --version-attestation "<the recorded basis>" \
-     --manifest tests/fixtures/recall-benchmark/original-thirteen/manifest.json \
-     --patches tests/fixtures/recall-benchmark/original-thirteen/patches.json \
-     --output-file docs/testing/ronda/sweep-on-original-thirteen.json
-   ```
-3. Record everything in `docs/testing/ronda/sweep-effect-evidence.md`, assembled
-   from those output files — no run is hand-transcribed.
-
-Each run record carries `fixture` (resolved manifest path, `benchmarkId`, seed
-count, manifest and patch content hashes) and `configuration` (effective
-`sweepMode`, each inference request's own provider-reported model identity
-alongside the configured model name, the version-attestation basis, config
-values, prompt fingerprint) blocks. A `--runs 5` file holds an **array** of five
-such records, one per run; a single-run invocation holds one summary object
-instead, so an existing consumer of the single-run summary still reads it
-unchanged.
-If a run fails mid-campaign, its array position holds a **failure record**
-instead of a run record: it carries the same `runIndex` and `fixture` /
-`configuration` blocks but a `failure` block (`reason`, redacted message,
-whether it was the pass deadline that aborted it) in place of every recall,
-per-category, and cost field, and the campaign keeps running so the array still
-holds one entry per attempted run. The command exits non-zero when any run
-failed, so check the exit code before reading a file as a clean campaign — a
-file whose entries all carry recall fields is a complete campaign; a file with
-any `failure` entry is partial evidence and is recorded as such, never dropped.
-Confirm before writing the evidence doc: the sweep-off and sweep-on files for a
-given leg have **equal** `fixture` blocks and `configuration` blocks differing
-only in `sweepMode` — that is what proves the arms differ only by the sweep
-setting. The original-thirteen files share the extended fixture's `benchmarkId`
-(the snapshot is a byte-identical copy) but must differ by path and content
-hash; if they do not, the control ran against the wrong inputs. On the model
+Each suite file is an object with `off` and `on` arrays, one record per
+attempted run. A failure record carries the fixture and configuration and the
+redacted failure detail. The suite writes the partial file and stops at the
+first failure; an unsettled request also stops it. Treat a partial file as
+partial evidence and never silently discard attempted runs. Compare the two
+arrays by position: each pair must have equal fixture and configuration blocks
+apart from `sweepMode`. The original-thirteen leg uses its own manifest and
+patch hashes and shares the benchmark ID with the extended fixture.
+On the model
 identity: read each request's own reported value from the record, never the
 configured alias and never a single value carried over from another request —
 the alias is mutable, and the precision fixtures run concurrently, so a
@@ -354,29 +287,11 @@ carry it.
 
 **Maps to**: Acceptance Criteria 9, 10
 
-1. Run the precision fixtures the same number of times as the recall runs,
-   sweep off and sweep on, under the same effective review configuration and
-   the same real model — the same commands as Step 8 plus `--quality`, each
-   writing its own file:
-
-   ```bash
-   set -euo pipefail
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode off --runs 5 --quality \
-     --version-attestation "<the recorded basis>" \
-     --output-file docs/testing/ronda/sweep-off-precision.json
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode on --runs 5 --quality \
-     --version-attestation "<the recorded basis>" \
-     --output-file docs/testing/ronda/sweep-on-precision.json
-   ```
-
-   Do **not** pass `--precision-response-file`: that option is a fixture-only
-   shortcut that feeds a canned response straight to the classifier and never
-   calls the model, so a run using it measures nothing about precision under
-   the recorded model and configuration. The precision campaign must run
-   inference, which is what `--quality` alone does with the model credential
-   already required by the Prerequisites.
-
-2. Read the unexpected-finding counts and per-fixture clean status.
+1. The paired suite above runs the precision fixtures with the same sample
+   count and effective review configuration as the recall legs. It does not
+   use `--precision-response-file`, which would bypass model inference.
+2. Read unexpected-finding counts and per-fixture clean status from its
+   precision file.
 
 **Expected result**: Sweep-on unexpected findings are attributed to their
 category (or categories, or uncategorized) from the per-category record;
@@ -498,7 +413,7 @@ The following seed data must be present:
 | Sweep never runs with `RONDA_SWEEP_MODE` set | The effective value resolved to a recognized off value, or the value was unrecognized (recorded in the logs) | Check the logs' unrecognized-enablement record; use a recognized on/off value. Note an empty or whitespace-only value at a higher-precedence source is **not** a cause: AC18 defers it to the next non-empty source, so the sweep still runs when that source resolves to `on` |
 | `sweep-did-not-run` in logs with a valid-looking list | The list fails AC19 validation (duplicate identifier, blank field, zero count) | Read the logged reason and fix the list file |
 | Per-category record on logs but not the check run | The pass's check-run write produced no review-outcome check run (failure or superseded path) | Expected AC1 behavior — not a bug |
-| Campaign runs fail mid-way | Model outage or rate limiting | Keep the emitted file: the failed run left a **failure record** at its array position (with its `failure.reason` and redacted message) and the other runs are intact, so the campaign is partial, not lost. Record the partial results with timestamps and the failure reason in the evidence doc; never silently drop attempted runs from the evidence. If the comparison needs a complete set, **re-run the whole campaign leg** with the same command — the driver exposes `--runs` and `--output-file` only, with no run-index, resume, append, or merge operation, so there is no supported way to re-run individual positions and hand-combining outputs would break run-position pairing. Write the new file to a distinct path and keep the partial one alongside it A run recorded with `failure.unsettledAfterDeadline: true` stops the campaign: its request was still in flight after the grace period, so no later run starts, the file holds records only up to that run, and the exit code is non-zero. Re-run the whole leg once the endpoint is healthy. |
+| Campaign runs fail mid-way | Model outage or rate limiting | Keep the emitted file: the failed run left a **failure record** at its array position (with its `failure.reason` and redacted message) and the other runs are intact, so the campaign is partial, not lost. Record the partial results with timestamps and the failure reason in the evidence doc; never silently drop attempted runs from the evidence. The paired suite stops at the first failure and retains the partial file; do not hand-combine runs or retry without the required operator authorization. An unsettled request also stops the suite. |
 
 ---
 
@@ -506,25 +421,15 @@ The following seed data must be present:
 
 - Steps 8–10 need a real model credential and are operator-run; their results
   are committed evidence, not CI.
-- The model identity is a provider-published dated snapshot
-  (`qwen-plus-2025-12-01`), reported identically on every request. Its frozen
-  status is not independently verified: the recorded attestation says it rests
-  on the provider's dated-snapshot naming, and no provider-signed attestation
-  or artifact hash exists. No same-configuration claim is made, and AC8 and AC9
-  stay open on that point.
-- The campaign is 5 runs per arm. It observed seed-level movements in both
-  directions (notably `guard-fails-open`, 0 of 10 sweep-off 18-seed runs against
-  10 of 10 sweep-on, and `sensitive-value-exposure`, 15 of 15 sweep-off runs
-  against 2 of 15 sweep-on), not attributed effects, and no consistent overall
-  variance or elapsed-time difference; the sweep-on mean recall is lower on all
-  three legs, which the pairing's inadmissibility and run-to-run variation leave
-  unattributed. It cannot rule small effects in or out, and recall figures count
-  only findings the lexical matcher credits (all 13 `sensitive-value-exposure`
-  sweep-on misses, and most `credential-pattern-gap-camel` and
-  `external-output-parsing-lossy` misses, coincide with same-file unmatched
-  findings).
-- The six campaign legs appear to have run concurrently (first records within
-  6 ms), so the elapsed-time figures were likely taken under shared load.
+- The provider describes a dated snapshot but does not explicitly guarantee
+  immutability or provide an artifact hash. LH accepted the inference from the
+  snapshot/dynamic distinction on 2026-12-09; AC8 and AC9 use that disclosed
+  basis, with no independent per-request immutable identifier.
+- Five runs per arm cannot resolve small effects. Recall counts only findings
+  credited by the lexical matcher; differences are not attributed to the sweep.
+- The 29 September and 7 December campaigns are historical and retain their own
+  pairing and attestation limitations. Their timing and seed-level results do
+  not describe the 9 December paired suite.
 - The benchmark never applies the durability mode: `durabilityMode` and
   `durabilityModeDefault` are recorded configuration values, and every record
   carries `durabilityModeApplied: false`.

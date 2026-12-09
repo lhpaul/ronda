@@ -13,20 +13,31 @@ The [provider describes the dated model as a snapshot](https://www.alibabacloud.
 
 Both arms explicitly set `enable_thinking: false` and `max_tokens: 16000`, recorded in each configuration. The #209 campaign did not explicitly set either parameter. Its recorded basis says the provider default was thinking off; its default output cap was not 16,000, so the configurations differ and the old campaign is not a matched control. The historical 2026-09-10 mutable-alias baseline is non-comparable; no baseline figure is used for comparison. No recall target or variance ceiling is defined.
 
-The private uncommitted budget ledger records 40 completed calls, no retained reservations, estimated USD 0.161628 total and USD 0.007084 maximum per call. The estimate uses input characters / 3 at USD 0.40/million and the greater of output characters / 3 and reported completion tokens at the conservative thinking-output rate USD 4/million. Each call reserved 16,000 output tokens at that rate before dispatch. This is an estimate, not an invoice.
+The private uncommitted budget ledger records 40 completed calls, no retained reservations, estimated USD 0.161628 total and USD 0.0070844 maximum per call. The estimate uses input characters / 3 at USD 0.40/million and the greater of output characters / 3 and reported completion tokens at the conservative thinking-output rate USD 4/million. Each call reserved 16,000 output tokens at that rate before dispatch. This is an estimate, not an invoice.
 
 ### Provenance and per-run recall
 
 | Leg | SHA-256 | Arm | Recall per run | Range | Population SD |
 | --- | --- | --- | --- | --- | --- |
-| extended | [`d859ece62f6c`](sweep-2026-12-09-paired-extended.json) | off | 0.5000, 0.3333, 0.4444, 0.3889, 0.3889 | 0.3333–0.5000 | 0.0567 |
-| extended | [`d859ece62f6c`](sweep-2026-12-09-paired-extended.json) | on | 0.4444, 0.4444, 0.4444, 0.5000, 0.3889 | 0.3889–0.5000 | 0.0351 |
-| original-thirteen | [`fd6c4dcf544b`](sweep-2026-12-09-paired-original-thirteen.json) | off | 0.6154, 0.6154, 0.7692, 0.6154, 0.6923 | 0.6154–0.7692 | 0.0615 |
-| original-thirteen | [`fd6c4dcf544b`](sweep-2026-12-09-paired-original-thirteen.json) | on | 0.6154, 0.6154, 0.6154, 0.6154, 0.6154 | 0.6154–0.6154 | 0.0000 |
-| precision | [`fb12abae8d2e`](sweep-2026-12-09-paired-precision.json) | off | 0.3889, 0.3889, 0.4444, 0.3889, 0.4444 | 0.3889–0.4444 | 0.0272 |
-| precision | [`fb12abae8d2e`](sweep-2026-12-09-paired-precision.json) | on | 0.5000, 0.5000, 0.5000, 0.5556, 0.3889 | 0.3889–0.5556 | 0.0544 |
+| extended | [`d859ece62f6c849f7ab1177732982fb66f14ebae96c3f9449ff4d6e8e51ebe83`](sweep-2026-12-09-paired-extended.json) | off | 0.5000, 0.3333, 0.4444, 0.3889, 0.3889 | 0.3333–0.5000 | 0.0567 |
+| extended | [`d859ece62f6c849f7ab1177732982fb66f14ebae96c3f9449ff4d6e8e51ebe83`](sweep-2026-12-09-paired-extended.json) | on | 0.4444, 0.4444, 0.4444, 0.5000, 0.3889 | 0.3889–0.5000 | 0.0351 |
+| original-thirteen | [`fd6c4dcf544bc2a55d1f67705384064eeb5038c024f7b1b7e96275f928100d99`](sweep-2026-12-09-paired-original-thirteen.json) | off | 0.6154, 0.6154, 0.7692, 0.6154, 0.6923 | 0.6154–0.7692 | 0.0615 |
+| original-thirteen | [`fd6c4dcf544bc2a55d1f67705384064eeb5038c024f7b1b7e96275f928100d99`](sweep-2026-12-09-paired-original-thirteen.json) | on | 0.6154, 0.6154, 0.6154, 0.6154, 0.6154 | 0.6154–0.6154 | 0.0000 |
+| precision | [`fb12abae8d2e8a9d0773d4210480bee1062a1e4426558037b59296ffe8dda3b5`](sweep-2026-12-09-paired-precision.json) | off | 0.3889, 0.3889, 0.4444, 0.3889, 0.4444 | 0.3889–0.4444 | 0.0272 |
+| precision | [`fb12abae8d2e8a9d0773d4210480bee1062a1e4426558037b59296ffe8dda3b5`](sweep-2026-12-09-paired-precision.json) | on | 0.5000, 0.5000, 0.5000, 0.5556, 0.3889 | 0.3889–0.5556 | 0.0544 |
 
-Each record includes the reviewed target, timestamp, full fixture hashes, configured model, request parameters and request identity. The extended-run original-thirteen subset found counts (out of 13) are:
+The reviewed target was `issue-15-recall-benchmark` in all runs. Fixture version is identified by the manifest and patch hashes below; each record also contains its resolved paths and request identities.
+
+| Leg | Arm | Timestamps (UTC, per run) | Manifest SHA-256 | Patches SHA-256 |
+| --- | --- | --- | --- | --- |
+| extended | off | 2026-12-09T16:46:44.835Z, 2026-12-09T16:47:03.759Z, 2026-12-09T16:47:19.799Z, 2026-12-09T16:47:34.390Z, 2026-12-09T16:47:49.820Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| extended | on | 2026-12-09T16:46:56.408Z, 2026-12-09T16:47:11.174Z, 2026-12-09T16:47:27.957Z, 2026-12-09T16:47:41.513Z, 2026-12-09T16:47:56.874Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| original-thirteen | off | 2026-12-09T16:48:05.005Z, 2026-12-09T16:48:19.254Z, 2026-12-09T16:48:32.327Z, 2026-12-09T16:48:45.946Z, 2026-12-09T16:48:58.926Z | `ce8a0d1038c33c7e474fe39d76831ff64e34a209d837bcab53233ed2374d7012` | `e548bd03e17accf6f003d16c361c941fb26d57cddd23e2f8999443d98f0e1b61` |
+| original-thirteen | on | 2026-12-09T16:48:11.236Z, 2026-12-09T16:48:25.744Z, 2026-12-09T16:48:39.691Z, 2026-12-09T16:48:52.443Z, 2026-12-09T16:49:07.941Z | `ce8a0d1038c33c7e474fe39d76831ff64e34a209d837bcab53233ed2374d7012` | `e548bd03e17accf6f003d16c361c941fb26d57cddd23e2f8999443d98f0e1b61` |
+| precision | off | 2026-12-09T16:49:14.809Z, 2026-12-09T16:49:31.140Z, 2026-12-09T16:49:49.092Z, 2026-12-09T16:50:09.364Z, 2026-12-09T16:50:27.214Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| precision | on | 2026-12-09T16:49:22.442Z, 2026-12-09T16:49:39.915Z, 2026-12-09T16:49:59.904Z, 2026-12-09T16:50:17.199Z, 2026-12-09T16:50:37.298Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+
+The extended-run original-thirteen subset found counts (out of 13) are:
 
 - off: 9, 6, 8, 7, 7
 - on: 7, 7, 6, 8, 5
@@ -66,7 +77,7 @@ The precision fixture `harmless-session-refactor` was clean in all five runs in 
 | original-thirteen | [6231, 6490, 7364, 6497, 9015] | [8018, 6582, 6255, 6482, 6867] | -278.6 | 1/1 |
 | precision | [7633, 8775, 10812, 7835, 10084] | [8698, 9176, 9459, 10015, 7872] | 16.2 | 2/2 |
 
-The paired model-call difference is zero on every leg. No per-PR Ronda pass cost is available in the historical convergence baseline, so no comparison to it is possible. The sample is small and supports no causal sweep-effect claim.
+No cost ceiling applies under AC11; the separate operator spending limits controlled this campaign. The paired model-call difference is zero on every leg. No per-PR Ronda pass cost is available in the historical convergence baseline, so no comparison to it is possible. The sample is small and supports no causal sweep-effect claim.
 
 ## Campaign of 7 December 2026 (historical; #121, #124)
 
