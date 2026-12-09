@@ -2180,6 +2180,13 @@ test("paired campaign rejects invalid arguments before model creation", async ()
   }
 });
 
+test("campaign rejects paired-only budget and model flags without paired mode", async () => {
+  const base = { manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json") };
+  for (const flag of [{ budgetLedgerPath: "ledger.json" }, { expectedModel: "snapshot" }]) {
+    await assert.rejects(() => runBenchmarkCampaign({ ...base, ...flag }, campaignDeps()), /require --paired/);
+  }
+});
+
 test("paired campaign stops on timeout with its reservation and failure record", async () => {
   const ledger = outputPath("paired-timeout-ledger");
   const output = outputPath("paired-timeout-output");

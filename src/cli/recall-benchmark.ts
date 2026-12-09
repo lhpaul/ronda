@@ -1611,6 +1611,9 @@ export async function runBenchmarkCampaign(
   options: CliOptions,
   deps: BenchmarkCampaignDeps = DEFAULT_BENCHMARK_DEPS,
 ): Promise<number> {
+  if (!options.paired && (options.budgetLedgerPath !== undefined || options.expectedModel !== undefined)) {
+    throw new Error("--budget-ledger and --expected-model require --paired or --paired-suite");
+  }
   if (options.paired && (!options.budgetLedgerPath || !options.outputFilePath || !options.versionAttestation || !options.expectedModel?.trim() || options.sweepMode)) {
     throw new Error("--paired requires --budget-ledger, --output-file, --version-attestation and --expected-model, and excludes --sweep-mode");
   }
