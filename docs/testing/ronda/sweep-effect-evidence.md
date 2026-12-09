@@ -1,5 +1,111 @@
 # Category-Forced Sweep Effect Evidence
 
+## Campaign of 7 December 2026 (#121, #124)
+
+This is the current campaign. The section beginning “Campaign of 29 September 2026” below is historical; its numbers and conclusions describe only that earlier set. No result here is asserted to be an effect of the sweep.
+
+The 30 run records in the six files below were produced at `a9e5c0a`, using the current extended and original-thirteen fixtures, five runs per arm, 40 model requests total. Each run was a separate `--runs 1` invocation, executed sequentially so the operator could enforce per-request stop and budget checks; the operator assembled the six arrays afterward. The first run was separated from the second by about 21 minutes while the operator sought a spending-control decision. This assembly is not the runbook’s supported single-invocation `--runs 5` campaign: it cannot establish run-position pairing. The arrays and position-wise calculations are descriptive only, and a compliant re-run requires separate authorization for model calls. All 40 requests reported `qwen-plus-2025-12-01`; there were no failure records. The matching rules and finding bodies are those shipped by #124/#188.
+
+Alibaba documents the [dated snapshot](https://www.alibabacloud.com/help/en/model-studio/qwen-plus) but the provider statement found does not establish that its hosted artifact cannot change. A [console statement](https://bailian.console.alibabacloud.com/?tab=doc) about fixed historical snapshots refers to Qwen-Max, not explicitly Qwen-Plus. Consulted 2026-12-07. No per-request immutable artifact identifier was recorded. Accordingly the version-attestation string honestly states the gap, and the pairing is **not admissible as a same-configuration comparison** under the runbook. Separately, the individually invoked and assembled runs do not meet its run-position pairing procedure. AC8 and AC9 remain open; the runbook is NOT SIGNED OFF.
+
+The first response body and prompt lengths were not retained for billing. The uncommitted local operator ledger at `/tmp/ronda-121-budget.json` reserves 400,000 input characters and 32,768 output tokens for that call; the other 39 calls used 245,527 system and user prompt characters and 105,495 response characters, divided by three (USD 0.074935 in total). The character totals cannot be independently reproduced from the committed records. The pre-call reservation uses the published maximum output, and the accumulated estimate was USD 0.16759, not an invoice. It uses [Alibaba international pricing](https://www.alibabacloud.com/help/en/model-studio/model-pricing), USD 0.40 per million input tokens and USD 1.20 per million non-thinking output tokens, consulted 2026-12-07. The client sends no thinking parameter; [Alibaba says](https://www.alibabacloud.com/help/en/model-studio/deep-thinking) Qwen Plus has thinking off by default. The other 39 responses contained no thinking content. LH will check the actual invoice.
+
+### Records and provenance
+
+| Leg | Arm | SHA-256 | First–last timestamp | Manifest SHA-256 | Patches SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| extended | off | [`f564e00a6d70346a3f8133910cde7a5d0fcb8a42015a561a4833075e0190c3fb`](sweep-2026-12-07-off-extended.json) | 2026-12-07T12:19:54.598Z – 2026-12-07T12:41:43.537Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| extended | on | [`23cd717a3e5b46b5266e48c0bbaea77da6a183711644732a04b879b8cca60efb`](sweep-2026-12-07-on-extended.json) | 2026-12-07T12:41:56.845Z – 2026-12-07T12:42:47.498Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| original-thirteen | off | [`5c7cc702a081fa5b3a01c3a258e4faa58c5c401dc633675bdef921f6341b2a1f`](sweep-2026-12-07-off-original-thirteen.json) | 2026-12-07T12:42:59.955Z – 2026-12-07T12:43:34.191Z | `ce8a0d1038c33c7e474fe39d76831ff64e34a209d837bcab53233ed2374d7012` | `e548bd03e17accf6f003d16c361c941fb26d57cddd23e2f8999443d98f0e1b61` |
+| original-thirteen | on | [`9e0a38f2929ccf298fbfb1ddabcf5f9de2db1550b78a4b99bc810fa87a9fb7d2`](sweep-2026-12-07-on-original-thirteen.json) | 2026-12-07T12:43:42.683Z – 2026-12-07T12:44:16.640Z | `ce8a0d1038c33c7e474fe39d76831ff64e34a209d837bcab53233ed2374d7012` | `e548bd03e17accf6f003d16c361c941fb26d57cddd23e2f8999443d98f0e1b61` |
+| precision | off | [`f674c0a03d90a7f0c9356656f7030a968aa89a54245c896c5a7efe0013fa72ab`](sweep-2026-12-07-off-precision.json) | 2026-12-07T12:44:29.299Z – 2026-12-07T12:45:14.835Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| precision | on | [`123596945d71f7eb23a4a9fc4dea4b4e50f1b9e87bfca12d6dd09ec07e06f2d8`](sweep-2026-12-07-on-precision.json) | 2026-12-07T12:45:26.941Z – 2026-12-07T12:46:21.758Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+
+All records use temperature 0, reviewed target `issue-15-recall-benchmark`, and `durabilityModeApplied: false`. Paired fixture blocks and configuration blocks were checked for equality after removing `sweepMode`; provider identity alone does not prove frozen weights.
+
+### Recall and spread
+
+| Leg | Arm | Found per run | Recall per run | Range | Population SD | Recall-pass unmatched findings |
+| --- | --- | --- | --- | --- | --- | --- |
+| extended | off | [10, 8, 8, 8, 8] of 18 | 0.5556, 0.4444, 0.4444, 0.4444, 0.4444 | 0.4444–0.5556 | 0.0444 | [4, 2, 2, 1, 2] |
+| extended | on | [9, 11, 8, 8, 9] of 18 | 0.5000, 0.6111, 0.4444, 0.4444, 0.5000 | 0.4444–0.6111 | 0.0609 | [3, 1, 4, 3, 3] |
+| original-thirteen | off | [8, 8, 8, 7, 8] of 13 | 0.6154, 0.6154, 0.6154, 0.5385, 0.6154 | 0.5385–0.6154 | 0.0308 | [0, 0, 0, 0, 0] |
+| original-thirteen | on | [8, 8, 7, 8, 9] of 13 | 0.6154, 0.6154, 0.5385, 0.6154, 0.6923 | 0.5385–0.6923 | 0.0487 | [0, 0, 1, 0, 2] |
+| precision | off | [9, 8, 8, 8, 7] of 18 | 0.5000, 0.4444, 0.4444, 0.4444, 0.3889 | 0.3889–0.5000 | 0.0351 | [1, 2, 1, 2, 2] |
+| precision | on | [11, 12, 11, 10, 10] of 18 | 0.6111, 0.6667, 0.6111, 0.5556, 0.5556 | 0.5556–0.6667 | 0.0416 | [1, 4, 1, 2, 2] |
+
+Original-thirteen subset within the extended runs, found per run:
+
+- off: [10, 8, 8, 8, 8] of 13.
+- on: [8, 8, 6, 8, 8] of 13.
+
+Per-seed found counts across each five-run arm:
+
+| Seed | Extended off/on | Control off/on | Precision recall off/on |
+| --- | --- | --- | --- |
+| api-evidence-state-reconstruction | 0/2 | not in fixture | 0/4 |
+| async-race-duplicate-processing | 5/4 | 0/1 | 5/5 |
+| authorization-bypass | 0/0 | 0/0 | 0/0 |
+| cache-capacity-off-by-one | 5/5 | 5/5 | 5/5 |
+| configuration-debug-default | 0/0 | 0/0 | 0/0 |
+| credential-pattern-gap-camel | 0/2 | not in fixture | 0/3 |
+| data-loss-overwrite | 1/0 | 0/0 | 1/0 |
+| empty-word-title-casing | 5/5 | 5/5 | 5/5 |
+| expired-session-inversion | 1/0 | 4/4 | 0/1 |
+| external-output-parsing-lossy | 0/0 | not in fixture | 0/0 |
+| guard-fails-open | 0/3 | not in fixture | 0/5 |
+| invalid-range-parsing | 0/0 | 0/0 | 0/0 |
+| lexicographic-numeric-sort | 5/5 | 5/5 | 5/5 |
+| lower-element-median | 5/5 | 5/5 | 5/5 |
+| record-identity-drift | 0/0 | not in fixture | 0/1 |
+| sensitive-value-exposure | 5/5 | 5/5 | 5/5 |
+| sql-interpolation | 5/5 | 5/5 | 5/5 |
+| stale-sha-review-publication | 5/4 | 5/5 | 4/5 |
+
+### Other possible matcher misses
+
+The per-seed table counts only matcher-credited findings. In the extended and precision recall legs, some runs that missed a seed also recorded an unmatched finding on that seed's file. The table below counts runs, not findings; the control lacks these three seeds. These same-file findings have not been adjudicated individually, so they are candidates for matcher artifacts, not reclassified totals.
+
+| Seed | Sweep off: misses with same-file finding / misses | Sweep on: misses with same-file finding / misses |
+| --- | --- | --- |
+| `guard-fails-open` | 3 / 10 | 2 / 2 |
+| `credential-pattern-gap-camel` | 2 / 10 | 5 / 5 |
+| `external-output-parsing-lossy` | 8 / 10 | 10 / 10 |
+
+For example, one unmatched guard finding describes granting access after a rule-load failure, and one unmatched output finding describes losing findings with documented prefixes. The credential finding in off-extended run 1 describes a narrow field-name pattern. These examples show that the matcher can miss relevant wording; the remaining same-file findings require individual review before their counts can be reclassified. Differences in credited counts can reflect the match terms as well as the model's findings, and do not establish a sweep effect.
+
+### Sensitive-value misses (#124)
+
+The current manifests credited `sensitive-value-exposure` in **15 of 15 sweep-on runs** and 15 of 15 sweep-off runs. There are **zero sweep-on misses** to classify: real misses **0**, matcher artifacts **0**. This does not classify or erase the 13 misses from 29 September; their earlier title-based adjudication is preserved below. The new records include redacted bodies for unmatched findings, and no missed instance of this particular seed requires adjudication in this set. #124 was closed by LH on 2026-12-07 after its offline work. Related follow-up [#207](https://github.com/lhpaul/ronda/issues/207) remains open: this run used both updated manifests and recorded new figures, but the pinned-artifact criterion remains unattested. The ten historical undecidable cases cannot be re-read from these new records; their original bodies were not retained.
+
+### Sweep-on category attribution
+
+Across 15 recall passes, 166 findings were published; 144 were uncategorized and 22 carried a category. Category outcomes and attributed findings are read from `sweepPassRecord`; a sweep-off pass has no category attribution.
+
+| Category | Runs producing findings | Attributed findings |
+| --- | --- | --- |
+| `guard-fails-open` | 10 | 10 |
+| `pr-head-push-order` | 7 | 7 |
+| `credential-pattern-gap` | 5 | 5 |
+| `external-output-parsing` | 0 | 0 |
+| `record-identity` | 0 | 0 |
+
+### Precision and cost observations
+
+The precision fixture was clean in all five runs in each arm, with zero unexpected precision-fixture findings on each. Neither clause of the strict test fires, but that computed result is inconclusive because the same-configuration comparison is unattested. The recall-pass unmatched finding counts in the table above are not precision-fixture findings.
+
+The following position-wise differences are descriptive only; the individual invocations do not establish the runbook’s pairing.
+
+| Leg | Off elapsed ms | On elapsed ms | Position-wise mean on − off ms |
+| --- | --- | --- | --- |
+| extended | [13993, 12145, 10329, 10862, 12794] | [12794, 11902, 12807, 10863, 11825] | 13.6 |
+| original-thirteen | [7191, 7317, 8110, 7248, 7753] | [7761, 7288, 8422, 7525, 11983] | 1072.0 |
+| precision | [10486, 10609, 10582, 11340, 11306] | [12203, 16326, 12109, 11819, 13168] | 2260.4 |
+
+Each recall-only run made one call and each precision run made two. The 2026-09-10 mutable-alias baseline remains non-comparable. This small, own-repository sample is descriptive and cannot establish a sweep effect.
+
+## Campaign of 29 September 2026 (historical)
+
 Evidence for the category-forced review sweep
 ([#105](https://github.com/lhpaul/ronda/issues/105), epic
 [#52](https://github.com/lhpaul/ronda/issues/52)): what the sweep changed about

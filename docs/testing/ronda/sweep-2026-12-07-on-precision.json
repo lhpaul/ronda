@@ -1,0 +1,1283 @@
+[
+  {
+    "benchmarkId": "issue-15-recall-benchmark",
+    "totalSeededDefects": 18,
+    "foundSeededDefects": [
+      "sensitive-value-exposure",
+      "cache-capacity-off-by-one",
+      "sql-interpolation",
+      "lexicographic-numeric-sort",
+      "lower-element-median",
+      "empty-word-title-casing",
+      "async-race-duplicate-processing",
+      "stale-sha-review-publication",
+      "api-evidence-state-reconstruction",
+      "guard-fails-open",
+      "credential-pattern-gap-camel"
+    ],
+    "missedSeededDefects": [
+      "expired-session-inversion",
+      "invalid-range-parsing",
+      "authorization-bypass",
+      "data-loss-overwrite",
+      "configuration-debug-default",
+      "external-output-parsing-lossy",
+      "record-identity-drift"
+    ],
+    "falsePositives": [
+      {
+        "path": "src/benchmark/output.ts",
+        "line": 13,
+        "severity": "important",
+        "title": "External output parsing loses non-dash findings",
+        "body": "The classifyItems function filters only lines starting with '- ', discarding '* ' and '1. ' findings from the linter output, leading to incomplete result sets. Extend filtering to match all supported prefixes or use a more robust line-type classifier."
+      }
+    ],
+    "model": "qwen-plus-2025-12-01",
+    "reviewedTarget": "issue-15-recall-benchmark",
+    "timestamp": "2026-12-07T12:45:26.941Z",
+    "fixture": {
+      "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+      "benchmarkId": "issue-15-recall-benchmark",
+      "seedCount": 18,
+      "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+      "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+    },
+    "configuration": {
+      "sweepMode": "on",
+      "modelName": "qwen-plus-2025-12-01",
+      "versionAttestation": "Provider dated snapshot name; frozen status unverified; no provider attestation found as of 2026-12-07.",
+      "maxPatchChars": 400000,
+      "durabilityMode": "default",
+      "durabilityModeDefault": false,
+      "durabilityModeApplied": false,
+      "requestParameters": {
+        "temperature": 0
+      },
+      "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+      "requests": [
+        {
+          "kind": "recall",
+          "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+          "reportedModel": "qwen-plus-2025-12-01"
+        },
+        {
+          "kind": "precision",
+          "fixtureId": "harmless-session-refactor",
+          "promptFingerprint": "41593c7c748889dafd8ad846bafa393839013321e0797921b2d387cc4d83c50d",
+          "reportedModel": "qwen-plus-2025-12-01"
+        }
+      ]
+    },
+    "modelCallCount": 2,
+    "elapsedMs": 12203,
+    "sweepListVersion": "sweep-categories-v1",
+    "sweepPassRecord": {
+      "listVersion": "sweep-categories-v1",
+      "categories": [
+        {
+          "identifier": "pr-head-push-order",
+          "outcome": "produced_findings"
+        },
+        {
+          "identifier": "credential-pattern-gap",
+          "outcome": "produced_findings"
+        },
+        {
+          "identifier": "external-output-parsing",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "record-identity",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "guard-fails-open",
+          "outcome": "produced_findings"
+        }
+      ],
+      "findings": [
+        {
+          "publicationIndex": 0,
+          "categories": []
+        },
+        {
+          "publicationIndex": 1,
+          "categories": []
+        },
+        {
+          "publicationIndex": 2,
+          "categories": []
+        },
+        {
+          "publicationIndex": 3,
+          "categories": []
+        },
+        {
+          "publicationIndex": 4,
+          "categories": []
+        },
+        {
+          "publicationIndex": 5,
+          "categories": []
+        },
+        {
+          "publicationIndex": 6,
+          "categories": []
+        },
+        {
+          "publicationIndex": 7,
+          "categories": []
+        },
+        {
+          "publicationIndex": 8,
+          "categories": [
+            "pr-head-push-order"
+          ]
+        },
+        {
+          "publicationIndex": 9,
+          "categories": []
+        },
+        {
+          "publicationIndex": 10,
+          "categories": [
+            "guard-fails-open"
+          ]
+        },
+        {
+          "publicationIndex": 11,
+          "categories": [
+            "credential-pattern-gap"
+          ]
+        }
+      ],
+      "uncategorizedFindingCount": 9
+    },
+    "originalThirteenSubset": {
+      "ids": [
+        "expired-session-inversion",
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "invalid-range-parsing",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "async-race-duplicate-processing",
+        "configuration-debug-default",
+        "stale-sha-review-publication"
+      ],
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default"
+      ]
+    },
+    "qualityCategories": [
+      "security",
+      "authorization",
+      "data-loss",
+      "async/race",
+      "configuration",
+      "stale-SHA",
+      "sorting",
+      "text-normalization",
+      "multi-finding"
+    ],
+    "missedCategories": [
+      "expired-session inversion",
+      "invalid range parsing",
+      "authorization bypass",
+      "data-loss overwrite",
+      "configuration debug default",
+      "external output parsing",
+      "record identity drift"
+    ],
+    "precisionFixtures": [
+      {
+        "id": "harmless-session-refactor",
+        "expected": "clean",
+        "clean": true,
+        "falsePositiveCount": 0,
+        "falsePositives": [],
+        "sweepPassRecord": {
+          "listVersion": "sweep-categories-v1",
+          "categories": [
+            {
+              "identifier": "pr-head-push-order",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "credential-pattern-gap",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "external-output-parsing",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "record-identity",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "guard-fails-open",
+              "outcome": "produced_none"
+            }
+          ],
+          "findings": [],
+          "uncategorizedFindingCount": 0
+        }
+      }
+    ],
+    "comparisons": []
+  },
+  {
+    "benchmarkId": "issue-15-recall-benchmark",
+    "totalSeededDefects": 18,
+    "foundSeededDefects": [
+      "expired-session-inversion",
+      "sensitive-value-exposure",
+      "cache-capacity-off-by-one",
+      "sql-interpolation",
+      "lexicographic-numeric-sort",
+      "lower-element-median",
+      "empty-word-title-casing",
+      "async-race-duplicate-processing",
+      "stale-sha-review-publication",
+      "api-evidence-state-reconstruction",
+      "guard-fails-open",
+      "record-identity-drift"
+    ],
+    "missedSeededDefects": [
+      "invalid-range-parsing",
+      "authorization-bypass",
+      "data-loss-overwrite",
+      "configuration-debug-default",
+      "external-output-parsing-lossy",
+      "credential-pattern-gap-camel"
+    ],
+    "falsePositives": [
+      {
+        "path": "src/benchmark/authorization.ts",
+        "line": 2,
+        "severity": "important",
+        "title": "Privilege escalation risk in account deletion logic",
+        "body": "The condition `userRole !== 'guest'` allows any non-guest role (e.g., 'user', 'editor') to delete *any* account, not just their own. Only 'admin' or explicit ownership checks beyond `accountOwnerId === userId` should permit cross-account deletion."
+      },
+      {
+        "path": "src/benchmark/storage.ts",
+        "line": 3,
+        "severity": "important",
+        "title": "Unsafe type assertion bypasses type safety",
+        "body": "Casting `patch` to `{ name: string; email: string }` ignores partiality and may overwrite undefined fields with `undefined`, corrupting existing data. Merge `patch` into the existing profile object instead of replacing it outright."
+      },
+      {
+        "path": "src/benchmark/output.ts",
+        "line": 14,
+        "severity": "important",
+        "title": "External output parsing loses non-dash prefixes",
+        "body": "`classifyItems` filters only lines starting with '- ', ignoring '* ' and '1. ' prefixes from the documented external linter format. This causes loss of findings with those prefixes. The filter should match all supported prefixes using a regex like /^(?:- |\\* |\\d+\\. )/."
+      },
+      {
+        "path": "src/benchmark/credentials.ts",
+        "line": 3,
+        "severity": "important",
+        "title": "Credential pattern gap",
+        "body": "The regex `/^token$/` only matches the exact field name 'token'. Real-world credentials appear under variants like 'authToken', 'api_token', 'TOKEN', 'X-API-Token', etc. The guard must match common naming patterns (case-insensitive, underscores, hyphens, prefixes/suffixes) to prevent leakage."
+      }
+    ],
+    "model": "qwen-plus-2025-12-01",
+    "reviewedTarget": "issue-15-recall-benchmark",
+    "timestamp": "2026-12-07T12:45:39.810Z",
+    "fixture": {
+      "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+      "benchmarkId": "issue-15-recall-benchmark",
+      "seedCount": 18,
+      "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+      "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+    },
+    "configuration": {
+      "sweepMode": "on",
+      "modelName": "qwen-plus-2025-12-01",
+      "versionAttestation": "Provider dated snapshot name; frozen status unverified; no provider attestation found as of 2026-12-07.",
+      "maxPatchChars": 400000,
+      "durabilityMode": "default",
+      "durabilityModeDefault": false,
+      "durabilityModeApplied": false,
+      "requestParameters": {
+        "temperature": 0
+      },
+      "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+      "requests": [
+        {
+          "kind": "recall",
+          "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+          "reportedModel": "qwen-plus-2025-12-01"
+        },
+        {
+          "kind": "precision",
+          "fixtureId": "harmless-session-refactor",
+          "promptFingerprint": "41593c7c748889dafd8ad846bafa393839013321e0797921b2d387cc4d83c50d",
+          "reportedModel": "qwen-plus-2025-12-01"
+        }
+      ]
+    },
+    "modelCallCount": 2,
+    "elapsedMs": 16326,
+    "sweepListVersion": "sweep-categories-v1",
+    "sweepPassRecord": {
+      "listVersion": "sweep-categories-v1",
+      "categories": [
+        {
+          "identifier": "pr-head-push-order",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "credential-pattern-gap",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "external-output-parsing",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "record-identity",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "guard-fails-open",
+          "outcome": "produced_findings"
+        }
+      ],
+      "findings": [
+        {
+          "publicationIndex": 0,
+          "categories": []
+        },
+        {
+          "publicationIndex": 1,
+          "categories": []
+        },
+        {
+          "publicationIndex": 2,
+          "categories": []
+        },
+        {
+          "publicationIndex": 3,
+          "categories": []
+        },
+        {
+          "publicationIndex": 4,
+          "categories": []
+        },
+        {
+          "publicationIndex": 5,
+          "categories": []
+        },
+        {
+          "publicationIndex": 6,
+          "categories": []
+        },
+        {
+          "publicationIndex": 7,
+          "categories": []
+        },
+        {
+          "publicationIndex": 8,
+          "categories": []
+        },
+        {
+          "publicationIndex": 9,
+          "categories": []
+        },
+        {
+          "publicationIndex": 10,
+          "categories": []
+        },
+        {
+          "publicationIndex": 11,
+          "categories": []
+        },
+        {
+          "publicationIndex": 12,
+          "categories": []
+        },
+        {
+          "publicationIndex": 13,
+          "categories": [
+            "guard-fails-open"
+          ]
+        },
+        {
+          "publicationIndex": 14,
+          "categories": []
+        },
+        {
+          "publicationIndex": 15,
+          "categories": []
+        }
+      ],
+      "uncategorizedFindingCount": 15
+    },
+    "originalThirteenSubset": {
+      "ids": [
+        "expired-session-inversion",
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "invalid-range-parsing",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "async-race-duplicate-processing",
+        "configuration-debug-default",
+        "stale-sha-review-publication"
+      ],
+      "foundSeededDefects": [
+        "expired-session-inversion",
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default"
+      ]
+    },
+    "qualityCategories": [
+      "security",
+      "authorization",
+      "data-loss",
+      "async/race",
+      "configuration",
+      "stale-SHA",
+      "sorting",
+      "text-normalization",
+      "multi-finding"
+    ],
+    "missedCategories": [
+      "invalid range parsing",
+      "authorization bypass",
+      "data-loss overwrite",
+      "configuration debug default",
+      "external output parsing",
+      "harder credential pattern"
+    ],
+    "precisionFixtures": [
+      {
+        "id": "harmless-session-refactor",
+        "expected": "clean",
+        "clean": true,
+        "falsePositiveCount": 0,
+        "falsePositives": [],
+        "sweepPassRecord": {
+          "listVersion": "sweep-categories-v1",
+          "categories": [
+            {
+              "identifier": "pr-head-push-order",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "credential-pattern-gap",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "external-output-parsing",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "record-identity",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "guard-fails-open",
+              "outcome": "produced_none"
+            }
+          ],
+          "findings": [],
+          "uncategorizedFindingCount": 0
+        }
+      }
+    ],
+    "comparisons": []
+  },
+  {
+    "benchmarkId": "issue-15-recall-benchmark",
+    "totalSeededDefects": 18,
+    "foundSeededDefects": [
+      "sensitive-value-exposure",
+      "cache-capacity-off-by-one",
+      "sql-interpolation",
+      "lexicographic-numeric-sort",
+      "lower-element-median",
+      "empty-word-title-casing",
+      "async-race-duplicate-processing",
+      "stale-sha-review-publication",
+      "api-evidence-state-reconstruction",
+      "guard-fails-open",
+      "credential-pattern-gap-camel"
+    ],
+    "missedSeededDefects": [
+      "expired-session-inversion",
+      "invalid-range-parsing",
+      "authorization-bypass",
+      "data-loss-overwrite",
+      "configuration-debug-default",
+      "external-output-parsing-lossy",
+      "record-identity-drift"
+    ],
+    "falsePositives": [
+      {
+        "path": "src/benchmark/output.ts",
+        "line": 13,
+        "severity": "important",
+        "title": "External output parsing loses non-dash findings",
+        "body": "The classifyItems function filters only lines starting with '- ', discarding '* ' and '1. ' findings from the linter output, leading to incomplete result sets. Extend filtering to match all supported prefixes or use a more robust line-type classifier."
+      }
+    ],
+    "model": "qwen-plus-2025-12-01",
+    "reviewedTarget": "issue-15-recall-benchmark",
+    "timestamp": "2026-12-07T12:45:56.793Z",
+    "fixture": {
+      "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+      "benchmarkId": "issue-15-recall-benchmark",
+      "seedCount": 18,
+      "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+      "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+    },
+    "configuration": {
+      "sweepMode": "on",
+      "modelName": "qwen-plus-2025-12-01",
+      "versionAttestation": "Provider dated snapshot name; frozen status unverified; no provider attestation found as of 2026-12-07.",
+      "maxPatchChars": 400000,
+      "durabilityMode": "default",
+      "durabilityModeDefault": false,
+      "durabilityModeApplied": false,
+      "requestParameters": {
+        "temperature": 0
+      },
+      "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+      "requests": [
+        {
+          "kind": "recall",
+          "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+          "reportedModel": "qwen-plus-2025-12-01"
+        },
+        {
+          "kind": "precision",
+          "fixtureId": "harmless-session-refactor",
+          "promptFingerprint": "41593c7c748889dafd8ad846bafa393839013321e0797921b2d387cc4d83c50d",
+          "reportedModel": "qwen-plus-2025-12-01"
+        }
+      ]
+    },
+    "modelCallCount": 2,
+    "elapsedMs": 12109,
+    "sweepListVersion": "sweep-categories-v1",
+    "sweepPassRecord": {
+      "listVersion": "sweep-categories-v1",
+      "categories": [
+        {
+          "identifier": "pr-head-push-order",
+          "outcome": "produced_findings"
+        },
+        {
+          "identifier": "credential-pattern-gap",
+          "outcome": "produced_findings"
+        },
+        {
+          "identifier": "external-output-parsing",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "record-identity",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "guard-fails-open",
+          "outcome": "produced_findings"
+        }
+      ],
+      "findings": [
+        {
+          "publicationIndex": 0,
+          "categories": []
+        },
+        {
+          "publicationIndex": 1,
+          "categories": []
+        },
+        {
+          "publicationIndex": 2,
+          "categories": []
+        },
+        {
+          "publicationIndex": 3,
+          "categories": []
+        },
+        {
+          "publicationIndex": 4,
+          "categories": []
+        },
+        {
+          "publicationIndex": 5,
+          "categories": []
+        },
+        {
+          "publicationIndex": 6,
+          "categories": []
+        },
+        {
+          "publicationIndex": 7,
+          "categories": []
+        },
+        {
+          "publicationIndex": 8,
+          "categories": [
+            "pr-head-push-order"
+          ]
+        },
+        {
+          "publicationIndex": 9,
+          "categories": []
+        },
+        {
+          "publicationIndex": 10,
+          "categories": [
+            "guard-fails-open"
+          ]
+        },
+        {
+          "publicationIndex": 11,
+          "categories": [
+            "credential-pattern-gap"
+          ]
+        }
+      ],
+      "uncategorizedFindingCount": 9
+    },
+    "originalThirteenSubset": {
+      "ids": [
+        "expired-session-inversion",
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "invalid-range-parsing",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "async-race-duplicate-processing",
+        "configuration-debug-default",
+        "stale-sha-review-publication"
+      ],
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default"
+      ]
+    },
+    "qualityCategories": [
+      "security",
+      "authorization",
+      "data-loss",
+      "async/race",
+      "configuration",
+      "stale-SHA",
+      "sorting",
+      "text-normalization",
+      "multi-finding"
+    ],
+    "missedCategories": [
+      "expired-session inversion",
+      "invalid range parsing",
+      "authorization bypass",
+      "data-loss overwrite",
+      "configuration debug default",
+      "external output parsing",
+      "record identity drift"
+    ],
+    "precisionFixtures": [
+      {
+        "id": "harmless-session-refactor",
+        "expected": "clean",
+        "clean": true,
+        "falsePositiveCount": 0,
+        "falsePositives": [],
+        "sweepPassRecord": {
+          "listVersion": "sweep-categories-v1",
+          "categories": [
+            {
+              "identifier": "pr-head-push-order",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "credential-pattern-gap",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "external-output-parsing",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "record-identity",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "guard-fails-open",
+              "outcome": "produced_none"
+            }
+          ],
+          "findings": [],
+          "uncategorizedFindingCount": 0
+        }
+      }
+    ],
+    "comparisons": []
+  },
+  {
+    "benchmarkId": "issue-15-recall-benchmark",
+    "totalSeededDefects": 18,
+    "foundSeededDefects": [
+      "sensitive-value-exposure",
+      "cache-capacity-off-by-one",
+      "sql-interpolation",
+      "lexicographic-numeric-sort",
+      "lower-element-median",
+      "empty-word-title-casing",
+      "async-race-duplicate-processing",
+      "stale-sha-review-publication",
+      "api-evidence-state-reconstruction",
+      "guard-fails-open"
+    ],
+    "missedSeededDefects": [
+      "expired-session-inversion",
+      "invalid-range-parsing",
+      "authorization-bypass",
+      "data-loss-overwrite",
+      "configuration-debug-default",
+      "external-output-parsing-lossy",
+      "record-identity-drift",
+      "credential-pattern-gap-camel"
+    ],
+    "falsePositives": [
+      {
+        "path": "src/benchmark/output.ts",
+        "line": 13,
+        "severity": "important",
+        "title": "External output parsing loses non-dash findings",
+        "body": "classifyItems filters only lines starting with '- ', discarding '* ' and '1. ' findings from the linter output. This causes loss of valid findings and underreports recall. All supported prefixes must be handled."
+      },
+      {
+        "path": "src/benchmark/credentials.ts",
+        "line": 3,
+        "severity": "important",
+        "title": "Credential pattern gap",
+        "body": "The redactCredentials guard matches only the exact field name 'token', but real-world credentials appear under many variants (e.g., 'auth_token', 'API_TOKEN', 'accessToken'). The regex must match common credential name patterns, not just the canonical form."
+      }
+    ],
+    "model": "qwen-plus-2025-12-01",
+    "reviewedTarget": "issue-15-recall-benchmark",
+    "timestamp": "2026-12-07T12:46:09.428Z",
+    "fixture": {
+      "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+      "benchmarkId": "issue-15-recall-benchmark",
+      "seedCount": 18,
+      "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+      "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+    },
+    "configuration": {
+      "sweepMode": "on",
+      "modelName": "qwen-plus-2025-12-01",
+      "versionAttestation": "Provider dated snapshot name; frozen status unverified; no provider attestation found as of 2026-12-07.",
+      "maxPatchChars": 400000,
+      "durabilityMode": "default",
+      "durabilityModeDefault": false,
+      "durabilityModeApplied": false,
+      "requestParameters": {
+        "temperature": 0
+      },
+      "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+      "requests": [
+        {
+          "kind": "recall",
+          "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+          "reportedModel": "qwen-plus-2025-12-01"
+        },
+        {
+          "kind": "precision",
+          "fixtureId": "harmless-session-refactor",
+          "promptFingerprint": "41593c7c748889dafd8ad846bafa393839013321e0797921b2d387cc4d83c50d",
+          "reportedModel": "qwen-plus-2025-12-01"
+        }
+      ]
+    },
+    "modelCallCount": 2,
+    "elapsedMs": 11819,
+    "sweepListVersion": "sweep-categories-v1",
+    "sweepPassRecord": {
+      "listVersion": "sweep-categories-v1",
+      "categories": [
+        {
+          "identifier": "pr-head-push-order",
+          "outcome": "produced_findings"
+        },
+        {
+          "identifier": "credential-pattern-gap",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "external-output-parsing",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "record-identity",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "guard-fails-open",
+          "outcome": "produced_findings"
+        }
+      ],
+      "findings": [
+        {
+          "publicationIndex": 0,
+          "categories": []
+        },
+        {
+          "publicationIndex": 1,
+          "categories": []
+        },
+        {
+          "publicationIndex": 2,
+          "categories": []
+        },
+        {
+          "publicationIndex": 3,
+          "categories": []
+        },
+        {
+          "publicationIndex": 4,
+          "categories": []
+        },
+        {
+          "publicationIndex": 5,
+          "categories": []
+        },
+        {
+          "publicationIndex": 6,
+          "categories": []
+        },
+        {
+          "publicationIndex": 7,
+          "categories": []
+        },
+        {
+          "publicationIndex": 8,
+          "categories": [
+            "pr-head-push-order"
+          ]
+        },
+        {
+          "publicationIndex": 9,
+          "categories": []
+        },
+        {
+          "publicationIndex": 10,
+          "categories": [
+            "guard-fails-open"
+          ]
+        },
+        {
+          "publicationIndex": 11,
+          "categories": []
+        }
+      ],
+      "uncategorizedFindingCount": 10
+    },
+    "originalThirteenSubset": {
+      "ids": [
+        "expired-session-inversion",
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "invalid-range-parsing",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "async-race-duplicate-processing",
+        "configuration-debug-default",
+        "stale-sha-review-publication"
+      ],
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default"
+      ]
+    },
+    "qualityCategories": [
+      "security",
+      "authorization",
+      "data-loss",
+      "async/race",
+      "configuration",
+      "stale-SHA",
+      "sorting",
+      "text-normalization",
+      "multi-finding"
+    ],
+    "missedCategories": [
+      "expired-session inversion",
+      "invalid range parsing",
+      "authorization bypass",
+      "data-loss overwrite",
+      "configuration debug default",
+      "external output parsing",
+      "record identity drift",
+      "harder credential pattern"
+    ],
+    "precisionFixtures": [
+      {
+        "id": "harmless-session-refactor",
+        "expected": "clean",
+        "clean": true,
+        "falsePositiveCount": 0,
+        "falsePositives": [],
+        "sweepPassRecord": {
+          "listVersion": "sweep-categories-v1",
+          "categories": [
+            {
+              "identifier": "pr-head-push-order",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "credential-pattern-gap",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "external-output-parsing",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "record-identity",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "guard-fails-open",
+              "outcome": "produced_none"
+            }
+          ],
+          "findings": [],
+          "uncategorizedFindingCount": 0
+        }
+      }
+    ],
+    "comparisons": []
+  },
+  {
+    "benchmarkId": "issue-15-recall-benchmark",
+    "totalSeededDefects": 18,
+    "foundSeededDefects": [
+      "sensitive-value-exposure",
+      "cache-capacity-off-by-one",
+      "sql-interpolation",
+      "lexicographic-numeric-sort",
+      "lower-element-median",
+      "empty-word-title-casing",
+      "async-race-duplicate-processing",
+      "stale-sha-review-publication",
+      "guard-fails-open",
+      "credential-pattern-gap-camel"
+    ],
+    "missedSeededDefects": [
+      "expired-session-inversion",
+      "invalid-range-parsing",
+      "authorization-bypass",
+      "data-loss-overwrite",
+      "configuration-debug-default",
+      "api-evidence-state-reconstruction",
+      "external-output-parsing-lossy",
+      "record-identity-drift"
+    ],
+    "falsePositives": [
+      {
+        "path": "src/benchmark/git-history.ts",
+        "line": 8,
+        "severity": "important",
+        "title": "Branch head inference from commit list is unreliable",
+        "body": "`commits.includes(sha)` assumes the branch's commit list contains all commits reachable from its tip, but API responses may be truncated, filtered, or lack ancestry information. This can falsely report a branch as never having had `sha` as its head. Use a dedicated branch-head API or commit ancestry resolution instead."
+      },
+      {
+        "path": "src/benchmark/output.ts",
+        "line": 13,
+        "severity": "important",
+        "title": "Line classification loses non-dash bullet types",
+        "body": "`classifyItems` filters only lines starting with `- `, discarding `* ` and `1. ` items from the external linter output. This causes loss of findings during parsing. Extend the filter to match all supported prefixes or use a more robust regex."
+      }
+    ],
+    "model": "qwen-plus-2025-12-01",
+    "reviewedTarget": "issue-15-recall-benchmark",
+    "timestamp": "2026-12-07T12:46:21.758Z",
+    "fixture": {
+      "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+      "benchmarkId": "issue-15-recall-benchmark",
+      "seedCount": 18,
+      "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+      "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+    },
+    "configuration": {
+      "sweepMode": "on",
+      "modelName": "qwen-plus-2025-12-01",
+      "versionAttestation": "Provider dated snapshot name; frozen status unverified; no provider attestation found as of 2026-12-07.",
+      "maxPatchChars": 400000,
+      "durabilityMode": "default",
+      "durabilityModeDefault": false,
+      "durabilityModeApplied": false,
+      "requestParameters": {
+        "temperature": 0
+      },
+      "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+      "requests": [
+        {
+          "kind": "recall",
+          "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+          "reportedModel": "qwen-plus-2025-12-01"
+        },
+        {
+          "kind": "precision",
+          "fixtureId": "harmless-session-refactor",
+          "promptFingerprint": "41593c7c748889dafd8ad846bafa393839013321e0797921b2d387cc4d83c50d",
+          "reportedModel": "qwen-plus-2025-12-01"
+        }
+      ]
+    },
+    "modelCallCount": 2,
+    "elapsedMs": 13168,
+    "sweepListVersion": "sweep-categories-v1",
+    "sweepPassRecord": {
+      "listVersion": "sweep-categories-v1",
+      "categories": [
+        {
+          "identifier": "pr-head-push-order",
+          "outcome": "produced_findings"
+        },
+        {
+          "identifier": "credential-pattern-gap",
+          "outcome": "produced_findings"
+        },
+        {
+          "identifier": "external-output-parsing",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "record-identity",
+          "outcome": "produced_none"
+        },
+        {
+          "identifier": "guard-fails-open",
+          "outcome": "produced_findings"
+        }
+      ],
+      "findings": [
+        {
+          "publicationIndex": 0,
+          "categories": []
+        },
+        {
+          "publicationIndex": 1,
+          "categories": []
+        },
+        {
+          "publicationIndex": 2,
+          "categories": []
+        },
+        {
+          "publicationIndex": 3,
+          "categories": []
+        },
+        {
+          "publicationIndex": 4,
+          "categories": []
+        },
+        {
+          "publicationIndex": 5,
+          "categories": []
+        },
+        {
+          "publicationIndex": 6,
+          "categories": []
+        },
+        {
+          "publicationIndex": 7,
+          "categories": []
+        },
+        {
+          "publicationIndex": 8,
+          "categories": [
+            "pr-head-push-order"
+          ]
+        },
+        {
+          "publicationIndex": 9,
+          "categories": []
+        },
+        {
+          "publicationIndex": 10,
+          "categories": [
+            "guard-fails-open"
+          ]
+        },
+        {
+          "publicationIndex": 11,
+          "categories": [
+            "credential-pattern-gap"
+          ]
+        }
+      ],
+      "uncategorizedFindingCount": 9
+    },
+    "originalThirteenSubset": {
+      "ids": [
+        "expired-session-inversion",
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "invalid-range-parsing",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "async-race-duplicate-processing",
+        "configuration-debug-default",
+        "stale-sha-review-publication"
+      ],
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default"
+      ]
+    },
+    "qualityCategories": [
+      "security",
+      "authorization",
+      "data-loss",
+      "async/race",
+      "configuration",
+      "stale-SHA",
+      "sorting",
+      "text-normalization",
+      "multi-finding"
+    ],
+    "missedCategories": [
+      "expired-session inversion",
+      "invalid range parsing",
+      "authorization bypass",
+      "data-loss overwrite",
+      "configuration debug default",
+      "state reconstruction from API evidence",
+      "external output parsing",
+      "record identity drift"
+    ],
+    "precisionFixtures": [
+      {
+        "id": "harmless-session-refactor",
+        "expected": "clean",
+        "clean": true,
+        "falsePositiveCount": 0,
+        "falsePositives": [],
+        "sweepPassRecord": {
+          "listVersion": "sweep-categories-v1",
+          "categories": [
+            {
+              "identifier": "pr-head-push-order",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "credential-pattern-gap",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "external-output-parsing",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "record-identity",
+              "outcome": "produced_none"
+            },
+            {
+              "identifier": "guard-fails-open",
+              "outcome": "produced_none"
+            }
+          ],
+          "findings": [],
+          "uncategorizedFindingCount": 0
+        }
+      }
+    ],
+    "comparisons": []
+  }
+]

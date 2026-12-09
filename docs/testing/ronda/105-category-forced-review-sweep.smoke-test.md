@@ -1,5 +1,7 @@
 # Smoke Test Runbook: Category-Forced Review Sweep
 
+> **2026-12-07 campaign update:** The new records and results are in [sweep-effect-evidence.md](sweep-effect-evidence.md#campaign-of-7-december-2026-121-124). All 40 requests reported the requested dated model, but no provider attestation of an immutable hosted artifact was found. The 30 runs were individually invoked and assembled, which does not satisfy this runbook’s run-position pairing procedure. AC8 and AC9 remain unchecked and this runbook remains **NOT SIGNED OFF**. The figures below describe the 29 September campaign.
+
 **Feature**: Category-forced review sweep, scoped on real-PR evidence
 **Spec**: [`../../specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md`](../../specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md)
 **Implementation plan**: [`../../specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md`](../../specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md)
