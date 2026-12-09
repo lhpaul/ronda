@@ -460,7 +460,8 @@ local suite passed 891/891, including the fixture and evidence credential scans.
 The offline Step 7 fixture-response run found 17 of 18 seeds, missed
 `invalid-range-parsing`, had zero false positives, and kept the precision
 fixture clean with zero false positives. No provider was called. The later
-commit containing this documentation changes no executable code or fixtures.
+commits add documentation and an offline proof harness; they do not change
+application code or fixtures.
 
 ### Historical 29 September test provenance
 

@@ -10,7 +10,7 @@ npx tsx docs/testing/ronda/121-paired-guard-proof.ts
 
 The script uses in-memory model doubles, an injected fake HTTP response and
 fresh temporary ledgers; it makes no network or provider calls. Each row uses
-one invalid input and then its corrected counterpart. The first must throw and
+one invalid input and then its corrected counterpart. The first must throw the expected guard-specific error and
 the second must succeed; the script exits nonzero if either direction fails.
 The exact input changes are in the named cases in the script. Location refers
 to the guard whose decision is exercised, not to a claimed provider response.

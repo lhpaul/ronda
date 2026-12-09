@@ -14,7 +14,18 @@ const req={systemPrompt:'hello',userPrompt:'world'};
 const sig=new AbortController().signal;
 function ledger(data: unknown={calls:[]}) {const p=join(root,`${index++}.json`);writeFileSync(p,JSON.stringify(data));return p;}
 async function paired(name:string,where:string, bad:()=>Promise<unknown>, fixed:()=>Promise<unknown>) {
- let failed=false,passed=false; try{await bad()}catch{failed=true} try{await fixed();passed=true}catch{}
+ const reason = name.startsWith('ledger ') ? 'Invalid campaign budget ledger'
+  : ['per-call reservation','total reservation'].includes(name) ? 'Campaign budget limit prevents request'
+  : ['missing token usage','negative token usage','excess token usage','missing finish reason'].includes(name) ? 'Missing or invalid completion usage or finish reason'
+  : ['post-call cost','post-total cost'].includes(name) ? 'Campaign budget exceeded'
+  : name === 'model identity' ? 'Provider reported a different or missing model identity'
+  : name.startsWith('reasoning ') ? 'Unexpected reasoning in non-thinking campaign'
+  : name.startsWith('suite ') ? '--paired-suite requires'
+  : name.startsWith('unpaired ') ? '--budget-ledger and --expected-model require'
+  : '--paired requires';
+ let failed=false,passed=false;
+ try{await bad()}catch(error){failed=error instanceof Error && error.message.includes(reason)}
+ try{await fixed();passed=true}catch{}
  if(!failed || !passed) throw new Error(`proof failed ${name}: ${failed}/${passed}`);
  console.log(`| ${name} | ${where} | rejected | accepted |`);
 }
