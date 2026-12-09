@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { budgetModel } from "./campaign-budget.js";
+import { budgetModel, CAMPAIGN_MAX_OUTPUT_TOKENS } from "./campaign-budget.js";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import {
@@ -1072,7 +1072,7 @@ function buildConfigurationBase(input: {
     durabilityMode: input.config.durabilityMode,
     durabilityModeDefault: input.config.durabilityModeDefault,
     durabilityModeApplied: false,
-    requestParameters: { temperature: CHAT_COMPLETION_TEMPERATURE, ...(input.paired ? { maxOutputTokens: 16_000, enableThinking: false } : {}) },
+    requestParameters: { temperature: CHAT_COMPLETION_TEMPERATURE, ...(input.paired ? { maxOutputTokens: CAMPAIGN_MAX_OUTPUT_TOKENS, enableThinking: false } : {}) },
     promptFingerprint: input.promptFingerprint,
     ...(input.repositoryContextMode !== undefined
       ? { repositoryContextMode: input.repositoryContextMode }
@@ -1596,7 +1596,7 @@ export const DEFAULT_BENCHMARK_DEPS: BenchmarkCampaignDeps = {
           apiKey: config.model.apiKey,
           baseUrl: config.model.baseUrl,
           modelName: config.model.modelName,
-          ...(options.paired ? { maxOutputTokens: 16_000 } : {}),
+          ...(options.paired ? { maxOutputTokens: CAMPAIGN_MAX_OUTPUT_TOKENS } : {}),
         }),
   loadSweepList,
 };

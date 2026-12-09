@@ -252,3 +252,11 @@ test("campaign rejects unexpected thinking and retains no false success", async 
   });
   await assert.rejects(() => client.complete({ systemPrompt: "system", userPrompt: "user" }, new AbortController().signal), /Unexpected reasoning/);
 });
+
+test("campaign rejects provider-reported reasoning tokens", async () => {
+  const client = createOpenAiCompatibleClient({
+    apiKey: "fixture", baseUrl: "https://fixture.invalid", modelName: "snapshot", maxOutputTokens: 16000,
+    fetchImpl: async () => new Response(JSON.stringify({ model: "snapshot", choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { completion_tokens: 30, completion_tokens_details: { reasoning_tokens: 1 } } }), { status: 200 }),
+  });
+  await assert.rejects(() => client.complete({ systemPrompt: "system", userPrompt: "user" }, new AbortController().signal), /Unexpected reasoning/);
+});

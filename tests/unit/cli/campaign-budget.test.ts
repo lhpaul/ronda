@@ -89,3 +89,12 @@ test("concurrent requests are serialized before reading and writing the ledger",
   assert.equal(maxActive, 1);
   assert.equal(JSON.parse(readFileSync(path, "utf8")).calls.length, 3);
 });
+
+test("invalid ledgers are rejected before any request", async () => {
+  let calls = 0;
+  const model: ModelClient = { modelName: "snapshot", async complete() { calls++; return { content: "" }; } };
+  for (const invalid of [{ calls: [{ cost: -1, status: "complete" }] }, { calls: {} }]) {
+    await assert.rejects(() => budgetModel(model, ledger(invalid), "snapshot").complete(request, signal), /Invalid campaign budget ledger/);
+  }
+  assert.equal(calls, 0);
+});
