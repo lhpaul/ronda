@@ -1614,8 +1614,8 @@ export async function runBenchmarkCampaign(
   if (!options.paired && (options.budgetLedgerPath !== undefined || options.expectedModel !== undefined)) {
     throw new Error("--budget-ledger and --expected-model require --paired or --paired-suite");
   }
-  if (options.paired && (!options.budgetLedgerPath || !options.outputFilePath || !options.versionAttestation || !options.expectedModel?.trim() || options.sweepMode)) {
-    throw new Error("--paired requires --budget-ledger, --output-file, --version-attestation and --expected-model, and excludes --sweep-mode");
+  if (options.paired && (!options.budgetLedgerPath || !options.outputFilePath || !options.versionAttestation?.trim() || !options.expectedModel?.trim() || options.sweepMode || options.responsePath || options.precisionResponsePath || options.previousSummaryPath)) {
+    throw new Error("--paired requires --budget-ledger, --output-file, --version-attestation and --expected-model, and excludes --sweep-mode and fixture response/previous summary files");
   }
   const manifestText = readFileSync(options.manifestPath, "utf8");
   const patchesText = readFileSync(options.patchesPath, "utf8");

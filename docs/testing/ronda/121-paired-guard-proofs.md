@@ -1,8 +1,8 @@
 # Paired campaign guard proofs (#121)
 
-These isolating planted-violation checks were run on 2026-12-09 against
-`9a8624efacb47bb6442bc22943279bd47b7c47fd`. Reproduce them from the
-repository root with:
+These isolating planted-violation checks were run on 2026-12-09 using the
+proof script and paired-mode implementation in this PR. Reproduce them from
+the repository root with:
 
 ```bash
 npx tsx docs/testing/ronda/121-paired-guard-proof.ts
@@ -34,6 +34,10 @@ The observed run exited zero and printed:
 | missing ledger | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
 | missing output | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
 | missing attestation | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
+| blank attestation | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
+| fixture recall response | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
+| fixture precision response | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
+| previous summary | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
 | missing expected model | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
 | conflicting sweep mode | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
 | unpaired ledger | src/cli/recall-benchmark.ts:1614 | rejected | accepted |

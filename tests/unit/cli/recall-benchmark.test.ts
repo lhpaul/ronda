@@ -2172,7 +2172,7 @@ test("paired suite runs all three fixture legs in one invocation and retains the
 
 test("paired campaign rejects invalid arguments before model creation", async () => {
   const base = { manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: outputPath("guard-ledger"), outputFilePath: outputPath("guard-output"), versionAttestation: "source" } as const;
-  for (const override of [{ expectedModel: undefined }, { budgetLedgerPath: undefined }, { outputFilePath: undefined }, { versionAttestation: undefined }, { sweepMode: "off" as const }]) {
+  for (const override of [{ expectedModel: undefined }, { budgetLedgerPath: undefined }, { outputFilePath: undefined }, { versionAttestation: undefined }, { versionAttestation: "  " }, { sweepMode: "off" as const }, { responsePath: "fixture.json" }, { precisionResponsePath: "fixture.json" }, { previousSummaryPath: "summary.json" }]) {
     await assert.rejects(() => runBenchmarkCampaign({ ...base, ...override }, campaignDeps()), /--paired requires/);
   }
   for (const args of [["--quality"], ["--manifest", "other.json"], ["--patches", "other.json"]]) {
