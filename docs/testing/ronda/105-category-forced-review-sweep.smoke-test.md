@@ -454,8 +454,13 @@ The current sign-off uses the 9 December 2026 paired suite at runner commit
 `0eb7b11`, recorded in [extended](sweep-2026-12-09-paired-extended.json),
 [original-thirteen](sweep-2026-12-09-paired-original-thirteen.json), and
 [precision](sweep-2026-12-09-paired-precision.json) files. Steps 8–10 in the
-results table below refer to that suite. The remaining deterministic steps
-retain their earlier tested-commit evidence described below.
+results table below refer to that suite. The deterministic checks were rerun
+on 9 December at `9eb5a9b7b0325ff27410d3280a210af0d9f7cbaa`: the full
+local suite passed 889/889, including the fixture and evidence credential scans.
+The offline Step 7 fixture-response run found 17 of 18 seeds, missed
+`invalid-range-parsing`, had zero false positives, and kept the precision
+fixture clean with zero false positives. No provider was called. The later
+commit containing this documentation changes no executable code or fixtures.
 
 ### Historical 29 September test provenance
 
@@ -486,10 +491,9 @@ hashes match #118's fixtures, not the ones on `develop`.
 
 The evidence pull request (the follow-up that re-records the campaign against
 the reworked `external-output-parsing-lossy` seed) ships documents and data
-only, so its own head has nothing for these steps to execute. This sign-off
-attests the tested commit above; it is not current-head evidence for the
-evidence pull request, and a change to the feature after that commit needs the
-deterministic steps re-run and this line updated.
+only, so its own head has nothing for these steps to execute. That historical sign-off attested the tested commit above, not the later
+evidence pull request. The current deterministic rerun and its tested commit
+are recorded at the start of this sign-off section.
 
 | Step | Result (Pass/Fail/Skip) | Notes |
 | --- | --- | --- |
@@ -499,7 +503,7 @@ deterministic steps re-run and this line updated.
 | 4 | Pass | Malformed list degrades to a non-sweep review without failing the pass; `tests/unit/review/sweep-categories.test.ts` 25 pass / 0 fail, plus the degradation arms of `run-review-pass`. |
 | 5 | Pass | Passes ending before the review request emit no sweep metadata; `run-review-pass` 44 / 0. |
 | 6 | Pass | Terminal failure after the review request records `not_determined` on the logs only; `run-review-pass` 44 / 0. |
-| 7 | Pass | Extended fixture is 18 seeds; the fixture-response run (`--response-file tests/fixtures/recall-benchmark/model-responses/passing.json --quality --precision-response-file tests/fixtures/recall-benchmark/model-responses/precision-clean.json`) at `5d4b413` reports `totalSeededDefects: 18`, found 17, missed 1 (`invalid-range-parsing`), false positives 0 - every seed found or missed, none invisible, and the five new seeds are all classified (the rewritten `external-output-parsing-lossy` patch and the updated fixture response leave these figures as they were at `0542d9e`). Clean precision fixture `harmless-session-refactor` stays clean (`clean: true`, 0 false positives). Credential scan: the repository's executable scan (`scanForCredentials`, run by the recall-benchmark tests `committed benchmark fixtures carry no real credential values` and `committed sweep evidence artifacts carry no real credential values`) passes at `5d4b413`, run in a worktree of that commit with this branch's `docs/testing/ronda/` files in place of its own, over the fixture tree and the nine committed sweep evidence artifacts, which include the six campaign records and both evidence documents: no hit outside the non-functional canary allowlist; `tests/unit/cli/recall-benchmark.test.ts` 60 pass / 0 fail. |
+| 7 | Pass | Offline fixture-response run at `9eb5a9b7b0325ff27410d3280a210af0d9f7cbaa`: 18 seeds, 17 found, `invalid-range-parsing` missed, zero false positives; `harmless-session-refactor` clean with zero false positives. The full suite at the same commit passed 889/889 including fixture and evidence credential-pattern scans. |
 | 8 | Pass | The 2026-12-09 paired suite recorded five runs per arm per leg, 40 matching reported identities and no truncations. Configuration and fixture blocks match except for sweepMode; immutable status rests on the disclosed inference accepted by LH. See the current evidence for per-run recall, per-defect counts and population SD. |
 | 9 | Pass | Five paired precision runs per arm; all clean, zero unexpected findings, strict result NOT REGRESSED. The same maintainer-accepted model basis applies; category list sweep-categories-v1. |
 | 10 | Pass | New paired suite recorded one call per recall pass and two per precision pass in both arms; paired difference zero. Per-run elapsed values and paired means appear in current evidence. No per-PR Ronda pass cost exists in the recorded baseline. |
