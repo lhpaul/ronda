@@ -78,6 +78,24 @@ The precision fixture `harmless-session-refactor` was clean in all five runs in 
 
 No cost ceiling applies under AC11; the separate operator spending limits controlled this campaign. The paired model-call difference is zero on every leg. No per-PR Ronda pass cost is available in the historical convergence baseline, so no comparison to it is possible. The sample is small and supports no causal sweep-effect claim.
 
+## Regression-gate status (AC17)
+
+**The seeded benchmark is not a regression gate until the fixture cases
+required by AC12 and AC13 exist.**
+
+The operator may declare the extended fixture ready to serve as the basis of a
+regression gate, once the cases required by Use Case 5 exist: a seeded case for
+each of the four real themes that had no fixture representation, and at least
+one credential-pattern case that is harder than the existing always-found
+sensitive-value case. The declaration is recorded per Use Case 5. **This
+declaration has not been made, and no benchmark result is treated as a gate.**
+
+**What a restored gate rejects — its pass/fail contract — is a deferred
+decision**, so the declaration alone makes no benchmark result pass or fail,
+including the precision result recorded above. Acting on any benchmark result
+is a human decision that is recorded with the evidence.
+
+
 ## Campaign of 7 December 2026 (historical; #121, #124)
 
 This campaign and the section beginning “Campaign of 29 September 2026” below are historical; their numbers and conclusions describe only their respective earlier sets. No result here is asserted to be an effect of the sweep.
@@ -1062,24 +1080,9 @@ and that observation is grounded in this campaign's own legs, not in the
 baseline's numbers: see the never-found set under
 [What the recall evidence shows](#what-the-recall-evidence-shows).
 
-## Regression-gate status (AC17)
+## Constraints of the 29 September 2026 campaign (historical)
 
-**The seeded benchmark is not a regression gate until the fixture cases
-required by AC12 and AC13 exist.**
-
-The operator may declare the extended fixture ready to serve as the basis of a
-regression gate, once the cases required by Use Case 5 exist: a seeded case for
-each of the four real themes that had no fixture representation, and at least
-one credential-pattern case that is harder than the existing always-found
-sensitive-value case. The declaration is recorded per Use Case 5. **This
-declaration has not been made, and no benchmark result is treated as a gate.**
-
-**What a restored gate rejects — its pass/fail contract — is a deferred
-decision**, so the declaration alone makes no benchmark result pass or fail,
-including the precision result recorded above. Acting on any benchmark result
-is a human decision that is recorded with the evidence.
-
-## Constraints this evidence does not resolve
+The following limitations and open criteria describe only that historical campaign; the 9 December campaign and its admissibility are recorded above.
 
 - **Independence.** All evidence here is drawn from Ronda's own repository and
   the seeded fixture its prompts were written against, so every effect claim

@@ -248,7 +248,7 @@ patch hashes and shares the benchmark ID with the extended fixture.
 On the model
 identity: read each request's own reported value from the record, never the
 configured alias and never a single value carried over from another request —
-the alias is mutable, and the precision fixtures run concurrently, so a
+the alias is mutable, and unbudgeted precision fixtures can run concurrently, so a
 shared-client "last response" value can belong to a different fixture. A block
 that restates the alias, omits the field, or shows differing reported values
 across the run set is the case this check exists to catch: record it as
