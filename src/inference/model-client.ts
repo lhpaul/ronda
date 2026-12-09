@@ -25,6 +25,7 @@ export interface ModelCompletion {
   content: string;
   reportedModel?: string;
   finishReason?: string;
+  promptTokens?: number;
   completionTokens?: number;
 }
 

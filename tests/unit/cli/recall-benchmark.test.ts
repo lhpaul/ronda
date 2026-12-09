@@ -2123,7 +2123,7 @@ test("paired campaign alternates arms and records output caps and finish reasons
     modelName: "snapshot",
     async complete(request) {
       seen.push(request.systemPrompt.includes("## Category-forced sweep"));
-      return { content: JSON.stringify({ findings: [] }), reportedModel: "snapshot", finishReason: "stop", completionTokens: 10 };
+      return { content: JSON.stringify({ findings: [] }), reportedModel: "snapshot", finishReason: "stop", promptTokens: 10, completionTokens: 10 };
     },
   }) });
   const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
@@ -2158,7 +2158,7 @@ test("paired suite runs all three fixture legs in one invocation and retains the
   const prefix = outputPath("suite-records");
   writeFileSync(ledger, JSON.stringify({ calls: [] }));
   const deps = campaignDeps({ createModel: () => ({ modelName: "snapshot", async complete() {
-    return { content: JSON.stringify({ findings: [] }), reportedModel: "snapshot", finishReason: "stop", completionTokens: 10 };
+    return { content: JSON.stringify({ findings: [] }), reportedModel: "snapshot", finishReason: "stop", promptTokens: 10, completionTokens: 10 };
   } }) });
   assert.equal(await main(["--paired-suite", "--runs", "1", "--expected-model", "snapshot", "--budget-ledger", ledger, "--output-file", prefix, "--version-attestation", "source"], deps), 0);
   for (const leg of ["extended", "original-thirteen", "precision"]) {
@@ -2214,7 +2214,7 @@ test("paired campaign records a failure when the provider reports another model"
   const output = outputPath("paired-identity-output");
   writeFileSync(ledger, JSON.stringify({ calls: [] }));
   const deps = campaignDeps({ createModel: () => ({ modelName: "snapshot", async complete() {
-    return { content: JSON.stringify({ findings: [] }), reportedModel: "other", completionTokens: 5, finishReason: "stop" };
+    return { content: JSON.stringify({ findings: [] }), reportedModel: "other", promptTokens: 10, completionTokens: 5, finishReason: "stop" };
   } }) });
   const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
   assert.equal(code, 1);

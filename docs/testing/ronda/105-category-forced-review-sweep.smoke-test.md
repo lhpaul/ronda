@@ -4,6 +4,8 @@
 
 > **2026-12-09 campaign:** [Paired evidence](sweep-effect-evidence.md#paired-campaign-of-9-december-2026-121) meets AC8/AC9 on the maintainer-accepted inference described there; this runbook is **SIGNED OFF** on that stated basis. The provider has not explicitly guaranteed immutability.
 
+> **Historical spend:** USD 0.161628 is a non-conservative estimate because actual input usage was not captured. It does not establish compliance with the spending limits; LH will verify actual spend using Alibaba usage. This does not change the paired-comparison sign-off.
+
 **Feature**: Category-forced review sweep, scoped on real-PR evidence
 **Spec**: [`../../specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md`](../../specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md)
 **Implementation plan**: [`../../specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md`](../../specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md)
@@ -204,8 +206,17 @@ Use one `--paired-suite` invocation for all three fixture legs. It alternates of
 run position, writes both arms and any partial failure to one JSON file, and
 stops on a failure. Use the same attestation and budget ledger for all three
 legs. The ledger must already exist as a JSON object with an empty `calls`
-array in a private file under `/tmp`. Each request reserves its worst-case
-cost before dispatch; missing usage or a failed request keeps the reservation.
+array in a private file under `/tmp`. Each request reserves UTF-8 input bytes
+plus 1,024 chat-framing tokens and the output-token cap before dispatch. This
+input bound assumes byte-based tokenization and at most 1,024 framing tokens;
+the endpoint must satisfy those assumptions. The ledger reconciles provider
+input and output usage, and stops if input usage exceeds the bound. Missing usage
+or a failed request keeps the reservation.
+The allowance is an operational assumption, not a provider guarantee. Alibaba
+documents [chat-template overhead](https://www.alibabacloud.com/help/en/model-studio/text-generation)
+and [input/output usage fields](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions),
+but does not establish a 1,024-token maximum for this hosted snapshot. A bound
+violation is detectable only after a billed call and cannot undo an overrun.
 The output cap is 16,000 answer tokens with thinking explicitly disabled;
 both settings are recorded in both configurations. `--expected-model` selects the
 campaign model and requires every provider-reported identity to match it.

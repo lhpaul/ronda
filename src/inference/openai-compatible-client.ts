@@ -33,7 +33,7 @@ interface ChatCompletionResponse {
    */
   model?: string;
   choices?: Array<{ message?: { content?: string; reasoning_content?: string }; finish_reason?: string }>;
-  usage?: { completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
 }
 
 /**
@@ -125,6 +125,8 @@ export function createOpenAiCompatibleClient(
           ? { finishReason: payload.choices[0].finish_reason } : {}),
         ...(config.maxOutputTokens !== undefined && Number.isSafeInteger(payload.usage?.completion_tokens)
           ? { completionTokens: payload.usage?.completion_tokens } : {}),
+        ...(config.maxOutputTokens !== undefined && Number.isSafeInteger(payload.usage?.prompt_tokens)
+          ? { promptTokens: payload.usage?.prompt_tokens } : {}),
       };
     },
   };

@@ -20,12 +20,15 @@ test("budget reserves before calling and records truncation and conservative usa
     const reserved = JSON.parse(readFileSync(path, "utf8")).calls[0];
     assert.equal(reserved.status, "reserved");
     assert.ok(reserved.cost > 0.064);
-    return { content: "result", reportedModel: "snapshot", completionTokens: 30, finishReason: "length" };
+    return { content: "result", reportedModel: "snapshot", promptTokens: 10, completionTokens: 30, finishReason: "length" };
   } };
   await budgetModel(model, path, "snapshot").complete(request, signal);
   const entry = JSON.parse(readFileSync(path, "utf8")).calls[0];
   assert.equal(entry.status, "complete");
   assert.equal(entry.finishReason, "length");
+  assert.equal(entry.promptTokens, 10);
+  assert.equal(entry.completionTokens, 30);
+  assert.equal(entry.cost, (10 * 0.4 + 30 * 4) / 1_000_000);
   assert.ok(entry.cost < 0.001);
 });
 
@@ -55,7 +58,7 @@ test("a mismatched or absent model identity records its cost and rejects", async
   for (const reportedModel of ["different", undefined]) {
     const path = ledger();
     const model: ModelClient = { modelName: "snapshot", async complete() {
-      return { content: "result", reportedModel, completionTokens: 20, finishReason: "stop" };
+      return { content: "result", reportedModel, promptTokens: 10, completionTokens: 20, finishReason: "stop" };
     } };
     await assert.rejects(() => budgetModel(model, path, "snapshot").complete(request, signal), /different or missing model/);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "complete");
@@ -63,14 +66,25 @@ test("a mismatched or absent model identity records its cost and rejects", async
 });
 
 test("post-response per-call and total budget overruns are recorded and stop", async () => {
-  for (const [prior, chars] of [[0, 90_000], [0.434, 50_000]]) {
+  for (const [prior, promptTokens] of [[0, 100_000], [0.434, 6_000]]) {
     const path = ledger({ calls: prior ? [{ cost: prior, status: "complete" }] : [] });
     const model: ModelClient = { modelName: "snapshot", async complete() {
-      return { content: "x".repeat(chars), reportedModel: "snapshot", completionTokens: 100, finishReason: "stop" };
+      return { content: "result", reportedModel: "snapshot", promptTokens, completionTokens: 16_000, finishReason: "stop" };
     } };
     await assert.rejects(() => budgetModel(model, path, "snapshot").complete(request, signal), /budget exceeded/);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).calls.at(-1).status, "complete");
   }
+});
+
+test("UTF-8 input is reserved and missing usage retains the reservation", async () => {
+  const path = ledger();
+  const model: ModelClient = { modelName: "snapshot", async complete() {
+    const entry = JSON.parse(readFileSync(path, "utf8")).calls[0];
+    assert.equal(entry.inputTokenBound, Buffer.byteLength("界😀") + 1024);
+    return { content: "ok", reportedModel: "snapshot", completionTokens: 10, finishReason: "stop" };
+  } };
+  await assert.rejects(() => budgetModel(model, path, "snapshot").complete({ systemPrompt: "界", userPrompt: "😀" }, signal), /Missing or invalid/);
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "reserved");
 });
 
 test("concurrent requests are serialized before reading and writing the ledger", async () => {
@@ -82,7 +96,7 @@ test("concurrent requests are serialized before reading and writing the ledger",
     maxActive = Math.max(maxActive, active);
     await new Promise((resolve) => setTimeout(resolve, 10));
     active--;
-    return { content: "ok", reportedModel: "snapshot", completionTokens: 10, finishReason: "stop" };
+    return { content: "ok", reportedModel: "snapshot", promptTokens: 10, completionTokens: 10, finishReason: "stop" };
   } };
   const guarded = budgetModel(model, path, "snapshot");
   await Promise.all([guarded.complete(request, signal), guarded.complete(request, signal), guarded.complete(request, signal)]);

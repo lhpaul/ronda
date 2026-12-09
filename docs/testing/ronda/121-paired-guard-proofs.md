@@ -18,17 +18,21 @@ The observed run exited zero and printed:
 
 | Isolated violation | Guard location | Planted | Corrected |
 | --- | --- | --- | --- |
-| ledger calls type | src/cli/campaign-budget.ts:26 | rejected | accepted |
-| ledger negative cost | src/cli/campaign-budget.ts:26 | rejected | accepted |
-| per-call reservation | src/cli/campaign-budget.ts:32 | rejected | accepted |
-| total reservation | src/cli/campaign-budget.ts:32 | rejected | accepted |
-| missing token usage | src/cli/campaign-budget.ts:37 | rejected | accepted |
-| negative token usage | src/cli/campaign-budget.ts:37 | rejected | accepted |
-| excess token usage | src/cli/campaign-budget.ts:38 | rejected | accepted |
-| missing finish reason | src/cli/campaign-budget.ts:38 | rejected | accepted |
-| post-call cost | src/cli/campaign-budget.ts:47 | rejected | accepted |
-| post-total cost | src/cli/campaign-budget.ts:47 | rejected | accepted |
-| model identity | src/cli/campaign-budget.ts:50 | rejected | accepted |
+| ledger calls type | src/cli/campaign-budget.ts:28 | rejected | accepted |
+| ledger non-finite cost | src/cli/campaign-budget.ts:28 | rejected | accepted |
+| ledger negative cost | src/cli/campaign-budget.ts:28 | rejected | accepted |
+| per-call reservation | src/cli/campaign-budget.ts:35 | rejected | accepted |
+| total reservation | src/cli/campaign-budget.ts:35 | rejected | accepted |
+| missing input usage | src/cli/campaign-budget.ts:40 | rejected | accepted |
+| negative input usage | src/cli/campaign-budget.ts:40 | rejected | accepted |
+| missing token usage | src/cli/campaign-budget.ts:41 | rejected | accepted |
+| negative token usage | src/cli/campaign-budget.ts:41 | rejected | accepted |
+| excess token usage | src/cli/campaign-budget.ts:42 | rejected | accepted |
+| missing finish reason | src/cli/campaign-budget.ts:42 | rejected | accepted |
+| post-call cost | src/cli/campaign-budget.ts:52 | rejected | accepted |
+| post-total cost | src/cli/campaign-budget.ts:52 | rejected | accepted |
+| input bound exceeded | src/cli/campaign-budget.ts:55 | rejected | accepted |
+| model identity | src/cli/campaign-budget.ts:56 | rejected | accepted |
 | reasoning content | src/inference/openai-compatible-client.ts:116 | rejected | accepted |
 | reasoning tokens | src/inference/openai-compatible-client.ts:116 | rejected | accepted |
 | missing ledger | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
