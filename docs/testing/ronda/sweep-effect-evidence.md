@@ -1,6 +1,5 @@
 # Category-Forced Sweep Effect Evidence
 
-
 ## Paired campaign of 9 December 2026 (#121)
 
 The 30 records below were produced by a single `--paired-suite --runs 5` invocation at runner commit `0eb7b11`. The runner alternated off/on for each position, across the extended, original-thirteen and precision legs. No result is claimed as an effect of the sweep.
@@ -81,7 +80,7 @@ No cost ceiling applies under AC11; the separate operator spending limits contro
 
 ## Campaign of 7 December 2026 (historical; #121, #124)
 
-This campaign and the section beginning “Campaign of 29 September 2026” below are historical; its numbers and conclusions describe only that earlier set. No result here is asserted to be an effect of the sweep.
+This campaign and the section beginning “Campaign of 29 September 2026” below are historical; their numbers and conclusions describe only their respective earlier sets. No result here is asserted to be an effect of the sweep.
 
 The 30 run records in the six files below were produced at `a9e5c0a`, using the current extended and original-thirteen fixtures, five runs per arm, 40 model requests total. Each run was a separate `--runs 1` invocation, executed sequentially so the operator could enforce per-request stop and budget checks; the operator assembled the six arrays afterward. The first run was separated from the second by about 21 minutes while the operator sought a spending-control decision. This assembly is not the runbook’s supported single-invocation `--runs 5` campaign: it cannot establish run-position pairing. The arrays and position-wise calculations are descriptive only, and a compliant re-run requires separate authorization for model calls. All 40 requests reported `qwen-plus-2025-12-01`; there were no failure records. The matching rules and finding bodies are those shipped by #124/#188.
 

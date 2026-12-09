@@ -1,6 +1,6 @@
 # Smoke Test Runbook: Category-Forced Review Sweep
 
-> **Historical 2026-12-07 campaign update:** The new records and results are in [sweep-effect-evidence.md](sweep-effect-evidence.md#campaign-of-7-december-2026-121-124). All 40 requests reported the requested dated model, but no provider attestation of an immutable hosted artifact was found. The 30 runs were individually invoked and assembled, which does not satisfy this runbook’s run-position pairing procedure. AC8 and AC9 remained unchecked at that time. The figures below describe the 29 September campaign.
+> **Historical 2026-12-07 campaign update:** The new records and results are in [sweep-effect-evidence.md](sweep-effect-evidence.md#campaign-of-7-december-2026-historical-121-124). All 40 requests reported the requested dated model, but no provider attestation of an immutable hosted artifact was found. The 30 runs were individually invoked and assembled, which does not satisfy this runbook’s run-position pairing procedure. AC8 and AC9 remained unchecked at that time. The figures below describe the 29 September campaign.
 
 > **2026-12-09 campaign:** [Paired evidence](sweep-effect-evidence.md#paired-campaign-of-9-december-2026-121) meets AC8/AC9 on the maintainer-accepted inference described there; this runbook is **SIGNED OFF** on that stated basis. The provider has not explicitly guaranteed immutability.
 
@@ -219,8 +219,7 @@ npx tsx src/cli/recall-benchmark.ts --paired-suite --runs 5 \
 ```
 
 The output prefix creates extended, original-thirteen and precision files;
-each contains both arms. The separate
-historical separate-arm invocations do not establish pairing.
+each contains both arms. The historical separate-arm invocations do not establish pairing.
 
 ### Step 8: Recall and variance campaign
 
@@ -433,7 +432,7 @@ The following seed data must be present:
 - The benchmark never applies the durability mode: `durabilityMode` and
   `durabilityModeDefault` are recorded configuration values, and every record
   carries `durabilityModeApplied: false`.
-- This campaign replaces an earlier set (run at `0542d9e`) whose fixture pinned
+- The 29 September campaign replaced an earlier set (run at `0542d9e`) whose fixture pinned
   the `external-output-parsing-lossy` patch before it was rewritten; in that set
   the seed's defect was not in its patch and the seed was found in 0 of the 20
   runs that contain it. The set before it was superseded likewise for
@@ -446,13 +445,22 @@ The following seed data must be present:
 
 ## Sign-off
 
+The current sign-off uses the 9 December 2026 paired suite at runner commit
+`0eb7b11`, recorded in [extended](sweep-2026-12-09-paired-extended.json),
+[original-thirteen](sweep-2026-12-09-paired-original-thirteen.json), and
+[precision](sweep-2026-12-09-paired-precision.json) files. Steps 8–10 in the
+results table below refer to that suite. The remaining deterministic steps
+retain their earlier tested-commit evidence described below.
+
+### Historical 29 September test provenance
+
 Executed 2026-09-29 against the feature, not against the evidence pull request
 that carries this runbook. Tested commit: `5d4b413e41cb95be6c9effab18ecd21b108a2be3`
 on `feature/105-category-forced-review-sweep` (#118). Steps 1-7 and 11-12 are
 deterministic and were re-run at that commit, in a worktree of it; the suite
 counts and the fixture-response figures below are that commit's (the full
-`npm test` run there: 491 pass / 0 fail). Steps 8-10 need a real model
-credential and were recorded as committed evidence: the six `sweep-*.json`
+`npm test` run there: 491 pass / 0 fail). The historical Steps 8-10 needed a real model
+credential and were recorded as historical evidence: the six `sweep-*.json`
 campaign files beside this runbook, 30 runs (5 per file) on the pinned provider
 snapshot `qwen-plus-2025-12-01`, run on 2026-09-29 between 2026-09-29T11:09:27.506Z and
 2026-09-29T11:10:50.133Z. Their driver was `5d4b413`, the tested commit itself, so the
