@@ -2110,3 +2110,59 @@ test("#132: a campaign without --repository-context keeps its earlier record sha
   assert.equal("repositoryContext" in run.records[0], false);
   assert.equal("repositoryContextMode" in record.configuration, false);
 });
+
+test("paired campaign alternates arms and records output caps and finish reasons", async () => {
+  const ledger = outputPath("paired-budget");
+  const output = outputPath("paired-records");
+  writeFileSync(ledger, JSON.stringify({ calls: [] }));
+  const seen: boolean[] = [];
+  const deps = campaignDeps({ createModel: () => ({
+    modelName: "snapshot",
+    async complete(request) {
+      seen.push(request.systemPrompt.includes("## Category-forced sweep"));
+      return { content: JSON.stringify({ findings: [] }), reportedModel: "snapshot", finishReason: "stop", completionTokens: 10 };
+    },
+  }) });
+  const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
+  assert.equal(code, 0);
+  const result = JSON.parse(readFileSync(output, "utf8"));
+  assert.equal(result.off.length, 2);
+  assert.equal(result.on.length, 2);
+  assert.deepEqual(seen, [false, true, false, true]);
+  assert.deepEqual(result.off.map((r: RecallBenchmarkSummary) => r.configuration?.sweepMode), ["off", "off"]);
+  assert.deepEqual(result.on.map((r: RecallBenchmarkSummary) => r.configuration?.sweepMode), ["on", "on"]);
+  assert.equal(result.on[0].configuration.requestParameters.maxOutputTokens, 16000);
+  assert.equal(result.on[0].configuration.requests[0].finishReason, "stop");
+  assert.equal(JSON.parse(readFileSync(ledger, "utf8")).calls.length, 4);
+});
+
+test("paired campaign stops before a request exceeding its remaining reservation", async () => {
+  const ledger = outputPath("limited-budget");
+  const output = outputPath("limited-records");
+  writeFileSync(ledger, JSON.stringify({ calls: [{ cost: 0.49, status: "complete" }] }));
+  let calls = 0;
+  const deps = campaignDeps({ createModel: () => ({ modelName: "snapshot", async complete() { calls++; return { content: "{}" }; } }) });
+  const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
+  assert.equal(code, 1);
+  assert.equal(calls, 0);
+  const result = JSON.parse(readFileSync(output, "utf8"));
+  assert.equal(result.off.length, 1);
+  assert.equal(result.on.length, 0);
+});
+
+test("paired suite runs all three fixture legs in one invocation and retains the common ledger", async () => {
+  const ledger = outputPath("suite-budget");
+  const prefix = outputPath("suite-records");
+  writeFileSync(ledger, JSON.stringify({ calls: [] }));
+  const deps = campaignDeps({ createModel: () => ({ modelName: "snapshot", async complete() {
+    return { content: JSON.stringify({ findings: [] }), reportedModel: "snapshot", finishReason: "stop", completionTokens: 10 };
+  } }) });
+  assert.equal(await main(["--paired-suite", "--runs", "1", "--expected-model", "snapshot", "--budget-ledger", ledger, "--output-file", prefix, "--version-attestation", "source"], deps), 0);
+  for (const leg of ["extended", "original-thirteen", "precision"]) {
+    const records = JSON.parse(readFileSync(`${prefix}-${leg}.json`, "utf8"));
+    assert.equal(records.off.length, 1);
+    assert.equal(records.on.length, 1);
+    assert.equal(records.off[0].configuration.requestParameters.enableThinking, false);
+  }
+  assert.equal(JSON.parse(readFileSync(ledger, "utf8")).calls.length, 8);
+});

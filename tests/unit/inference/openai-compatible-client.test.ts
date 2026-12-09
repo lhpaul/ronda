@@ -228,3 +228,27 @@ test("a connection failure (server unreachable) maps to model_unavailable", asyn
     },
   );
 });
+
+test("campaign disables thinking and exposes accounting metadata", async () => {
+  let sent: Record<string, unknown> = {};
+  const client = createOpenAiCompatibleClient({
+    apiKey: "fixture", baseUrl: "https://fixture.invalid", modelName: "snapshot", maxOutputTokens: 16000,
+    fetchImpl: async (_url, init) => {
+      sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ model: "snapshot", choices: [{ message: { content: "ok" }, finish_reason: "length" }], usage: { completion_tokens: 30 } }), { status: 200 });
+    },
+  });
+  const result = await client.complete({ systemPrompt: "system", userPrompt: "user" }, new AbortController().signal);
+  assert.equal(sent.max_tokens, 16000);
+  assert.equal(sent.enable_thinking, false);
+  assert.equal(result.finishReason, "length");
+  assert.equal(result.completionTokens, 30);
+});
+
+test("campaign rejects unexpected thinking and retains no false success", async () => {
+  const client = createOpenAiCompatibleClient({
+    apiKey: "fixture", baseUrl: "https://fixture.invalid", modelName: "snapshot", maxOutputTokens: 16000,
+    fetchImpl: async () => new Response(JSON.stringify({ model: "snapshot", choices: [{ message: { content: "ok", reasoning_content: "unexpected" }, finish_reason: "stop" }], usage: { completion_tokens: 30 } }), { status: 200 }),
+  });
+  await assert.rejects(() => client.complete({ systemPrompt: "system", userPrompt: "user" }, new AbortController().signal), /Unexpected reasoning/);
+});

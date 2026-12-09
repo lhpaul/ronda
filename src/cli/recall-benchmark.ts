@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { budgetModel } from "./campaign-budget.js";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import {
@@ -213,6 +214,7 @@ export interface BenchmarkRequestIdentity {
    * cannot see that: it hashes the recall template alone.
    */
   promptFingerprint?: string;
+  finishReason?: string;
 }
 
 /** The configuration facts a run records before its inference — everything but the per-request identities. */
@@ -237,7 +239,7 @@ export interface BenchmarkConfigurationBase {
    */
   durabilityModeApplied: false;
   /** The effective non-prompt request parameters the client sends. */
-  requestParameters: { temperature: number };
+  requestParameters: { temperature: number; maxOutputTokens?: number; enableThinking?: boolean };
   /** SHA-256 over the composed prompt template with the sweep section excluded. */
   promptFingerprint: string;
   /**
@@ -395,6 +397,7 @@ export interface RecallBenchmarkRun {
   reportedModel?: string;
   /** SHA-256 over this request's own composed prompt, sweep section excluded. */
   promptFingerprint?: string;
+  finishReason?: string;
 }
 
 export interface CliOptions {
@@ -409,6 +412,10 @@ export interface CliOptions {
   previousSummaryPath?: string;
   /** The configuration under test; absent means `off`. The benchmark's only sweep switch. */
   sweepMode?: SweepModeSetting;
+  paired?: boolean;
+  pairedSuite?: boolean;
+  budgetLedgerPath?: string;
+  expectedModel?: string;
   /** Repeat the run this many times, emitting one record per run. Default 1. */
   runs?: number;
   /** Write the JSON summary here instead of stdout. */
@@ -599,6 +606,7 @@ async function runRecallPass(input: RunRecallBenchmarkInput): Promise<RecallBenc
     findings: parsed.findings,
     promptFingerprint: fingerprintPrompt(prompt),
     ...(completion.reportedModel !== undefined ? { reportedModel: completion.reportedModel } : {}),
+    ...(completion.finishReason !== undefined ? { finishReason: completion.finishReason } : {}),
   };
 }
 
@@ -619,6 +627,7 @@ interface PrecisionFixtureRun {
   findings: Finding[];
   reportedModel?: string;
   promptFingerprint?: string;
+  finishReason?: string;
 }
 
 async function runPrecisionPass(input: RunPrecisionFixtureInput): Promise<PrecisionFixtureRun> {
@@ -643,6 +652,7 @@ async function runPrecisionPass(input: RunPrecisionFixtureInput): Promise<Precis
     findings: parsed.findings,
     promptFingerprint: fingerprintPrompt(prompt),
     ...(completion.reportedModel !== undefined ? { reportedModel: completion.reportedModel } : {}),
+    ...(completion.finishReason !== undefined ? { finishReason: completion.finishReason } : {}),
   };
 }
 
@@ -878,6 +888,17 @@ function parseArgs(argv: string[]): CliOptions {
     } else if (arg === "--sweep-mode" && next) {
       options.sweepMode = parseSweepModeArg(next);
       index += 1;
+    } else if (arg === "--paired") {
+      options.paired = true;
+    } else if (arg === "--paired-suite") {
+      options.paired = true;
+      options.pairedSuite = true;
+    } else if (arg === "--budget-ledger" && next) {
+      options.budgetLedgerPath = next;
+      index += 1;
+    } else if (arg === "--expected-model" && next) {
+      options.expectedModel = next;
+      index += 1;
     } else if (arg === "--runs" && next) {
       options.runs = parsePositiveInt(next, "--runs");
       index += 1;
@@ -1041,6 +1062,7 @@ function buildConfigurationBase(input: {
   maxPatchChars: number;
   promptFingerprint: string;
   repositoryContextMode?: RepositoryContextModeSetting;
+  paired?: boolean;
 }): BenchmarkConfigurationBase {
   return {
     sweepMode: input.sweepMode,
@@ -1050,7 +1072,7 @@ function buildConfigurationBase(input: {
     durabilityMode: input.config.durabilityMode,
     durabilityModeDefault: input.config.durabilityModeDefault,
     durabilityModeApplied: false,
-    requestParameters: { temperature: CHAT_COMPLETION_TEMPERATURE },
+    requestParameters: { temperature: CHAT_COMPLETION_TEMPERATURE, ...(input.paired ? { maxOutputTokens: 16_000, enableThinking: false } : {}) },
     promptFingerprint: input.promptFingerprint,
     ...(input.repositoryContextMode !== undefined
       ? { repositoryContextMode: input.repositoryContextMode }
@@ -1322,9 +1344,9 @@ async function runOneCampaignRun(
   const sweepCategories = list !== undefined ? list.categories : undefined;
 
   const runBody = async (): Promise<BenchmarkRunRecord> => {
-    const model = counter.wrap(
-      await deps.createModel({ options: context.options, config: context.config, runIndex }),
-    );
+    const rawModel = await deps.createModel({ options: context.options, config: context.config, runIndex });
+    const model = counter.wrap(context.options.paired && context.options.budgetLedgerPath
+      ? budgetModel(rawModel, context.options.budgetLedgerPath, context.options.expectedModel) : rawModel);
 
     // A run whose deadline already fired has had its failure record returned. A
     // client that ignored the abort can still resume here, so each stage checks
@@ -1411,6 +1433,7 @@ async function runOneCampaignRun(
       ...buildConfigurationBase({
         config: context.config,
         sweepMode: context.sweepMode,
+        paired: context.options.paired,
         modelName: pass.summary.model,
         versionAttestation: context.options.versionAttestation,
         maxPatchChars: context.maxPatchChars,
@@ -1426,6 +1449,7 @@ async function runOneCampaignRun(
             ? { promptFingerprint: pass.promptFingerprint }
             : {}),
           ...(pass.reportedModel !== undefined ? { reportedModel: pass.reportedModel } : {}),
+          ...(pass.finishReason !== undefined ? { finishReason: pass.finishReason } : {}),
         },
         ...precisionResults.map((result, index) => ({
           kind: "precision" as const,
@@ -1434,6 +1458,7 @@ async function runOneCampaignRun(
             ? { promptFingerprint: result.promptFingerprint }
             : {}),
           ...(result.reportedModel !== undefined ? { reportedModel: result.reportedModel } : {}),
+          ...(result.finishReason !== undefined ? { finishReason: result.finishReason } : {}),
         })),
       ],
     };
@@ -1507,6 +1532,7 @@ async function runOneCampaignRun(
       configuration: buildConfigurationBase({
         config: context.config,
         sweepMode: context.sweepMode,
+        paired: context.options.paired,
         modelName: context.config.model.modelName,
         versionAttestation: context.options.versionAttestation,
         maxPatchChars: context.maxPatchChars,
@@ -1570,6 +1596,7 @@ export const DEFAULT_BENCHMARK_DEPS: BenchmarkCampaignDeps = {
           apiKey: config.model.apiKey,
           baseUrl: config.model.baseUrl,
           modelName: config.model.modelName,
+          ...(options.paired ? { maxOutputTokens: 16_000 } : {}),
         }),
   loadSweepList,
 };
@@ -1584,12 +1611,18 @@ export async function runBenchmarkCampaign(
   options: CliOptions,
   deps: BenchmarkCampaignDeps = DEFAULT_BENCHMARK_DEPS,
 ): Promise<number> {
+  if (options.paired && (!options.budgetLedgerPath || !options.outputFilePath || !options.versionAttestation || options.sweepMode)) {
+    throw new Error("--paired requires --budget-ledger, --output-file and --version-attestation, and excludes --sweep-mode");
+  }
   const manifestText = readFileSync(options.manifestPath, "utf8");
   const patchesText = readFileSync(options.patchesPath, "utf8");
   const manifest = JSON.parse(manifestText) as RecallBenchmarkManifest;
   assertUniqueSeedIds(manifest);
   const changedFiles = JSON.parse(patchesText) as ChangedFile[];
-  const config = deps.loadConfig();
+  const loadedConfig = deps.loadConfig();
+  const config = options.expectedModel
+    ? { ...loadedConfig, model: { ...loadedConfig.model, modelName: options.expectedModel } }
+    : loadedConfig;
   const sweepMode = options.sweepMode ?? "off";
   const maxPatchChars = options.maxPatchChars ?? config.maxPatchChars;
   const repositoryContext =
@@ -1626,7 +1659,7 @@ export async function runBenchmarkCampaign(
   };
 
   let list: SweepCategoryList | undefined;
-  if (sweepMode === "on") {
+  if (sweepMode === "on" || options.paired) {
     const loaded = deps.loadSweepList();
     if (!loaded.ok) {
       throw new Error(`Sweep list could not be loaded (${loaded.reason}): ${loaded.detail}`);
@@ -1639,6 +1672,18 @@ export async function runBenchmarkCampaign(
   }
 
   const runs = options.runs ?? 1;
+  if (options.paired) {
+    const arms: { off: BenchmarkRunRecord[]; on: BenchmarkRunRecord[] } = { off: [], on: [] };
+    for (let runIndex = 0; runIndex < runs; runIndex += 1) {
+      for (const arm of ["off", "on"] as const) {
+        const record = await runOneCampaignRun({ ...context, sweepMode: arm }, deps, arm === "on" ? list : undefined, runIndex);
+        arms[arm].push(record);
+        writeFileAtomic(options.outputFilePath as string, `${JSON.stringify(arms, null, 2)}\n`);
+        if (isFailureRecord(record)) return 1;
+      }
+    }
+    return 0;
+  }
   const records: BenchmarkRunRecord[] = [];
   for (let runIndex = 0; runIndex < runs; runIndex += 1) {
     const record = await runOneCampaignRun(context, deps, list, runIndex);
@@ -1688,8 +1733,25 @@ function recallGate(summary: RecallBenchmarkSummary): number {
  * The runner owns per-run timeouts and failure records, so nothing here needs
  * to build an `AbortController`.
  */
-export async function main(argv = process.argv.slice(2)): Promise<number> {
-  return runBenchmarkCampaign(parseArgs(argv));
+export async function main(argv = process.argv.slice(2), deps: BenchmarkCampaignDeps = DEFAULT_BENCHMARK_DEPS): Promise<number> {
+  const options = parseArgs(argv);
+  if (!options.pairedSuite) return runBenchmarkCampaign(options, deps);
+  if (!options.outputFilePath || !options.expectedModel || options.quality || options.manifestPath !== DEFAULT_MANIFEST_PATH ||
+      options.patchesPath !== DEFAULT_PATCHES_PATH) {
+    throw new Error("--paired-suite requires an expected model, an output prefix and the default fixture; it owns the three fixture legs");
+  }
+  const prefix = options.outputFilePath;
+  const legs = [
+    { name: "extended", manifestPath: DEFAULT_MANIFEST_PATH, patchesPath: DEFAULT_PATCHES_PATH, quality: false },
+    { name: "original-thirteen", manifestPath: "tests/fixtures/recall-benchmark/original-thirteen/manifest.json", patchesPath: "tests/fixtures/recall-benchmark/original-thirteen/patches.json", quality: false },
+    { name: "precision", manifestPath: DEFAULT_MANIFEST_PATH, patchesPath: DEFAULT_PATCHES_PATH, quality: true },
+  ];
+  for (const leg of legs) {
+    const result = await runBenchmarkCampaign({ ...options, manifestPath: leg.manifestPath, patchesPath: leg.patchesPath,
+      quality: leg.quality, outputFilePath: `${prefix}-${leg.name}.json` }, deps);
+    if (result !== 0) return result;
+  }
+  return 0;
 }
 
 function parsedResponseFindings(responsePath: string, changedFiles: ChangedFile[]): Finding[] {

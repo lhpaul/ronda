@@ -196,6 +196,30 @@ asserts both cases; this step exercises the pre-publication one directly.
 invisible), the clean precision fixture stays clean, and no real credential
 value appears in any fixture or output.
 
+### Paired campaign procedure (#121)
+
+Use one `--paired-suite` invocation for all three fixture legs. It alternates off and on at each
+run position, writes both arms and any partial failure to one JSON file, and
+stops on a failure. Use the same attestation and budget ledger for all three
+legs. The ledger must already exist as a JSON object with an empty `calls`
+array in a private file under `/tmp`. Each request reserves its worst-case
+cost before dispatch; missing usage or a failed request keeps the reservation.
+The output cap is 16,000 answer tokens with thinking explicitly disabled;
+both settings are recorded in both configurations. Inspect every request's reported model and finish
+reason, including truncation, before determining admissibility. Never resume an
+uncertain or partial campaign as if it were complete.
+
+```bash
+npx tsx src/cli/recall-benchmark.ts --paired-suite --runs 5 \
+  --expected-model qwen-plus-2025-12-01 --version-attestation "<recorded basis>" \
+  --budget-ledger /tmp/ronda-121-paired-budget.json \
+  --output-file docs/testing/ronda/sweep-paired
+```
+
+The output prefix creates extended, original-thirteen and precision files;
+each contains both arms. The separate
+commands below are historical examples and do not establish pairing.
+
 ### Step 8: Recall and variance campaign
 
 **Maps to**: Acceptance Criterion 8

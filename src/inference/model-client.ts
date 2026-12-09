@@ -24,6 +24,8 @@ export interface ModelRequest {
 export interface ModelCompletion {
   content: string;
   reportedModel?: string;
+  finishReason?: string;
+  completionTokens?: number;
 }
 
 export interface ModelClient {
