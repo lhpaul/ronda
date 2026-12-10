@@ -211,12 +211,19 @@ plus 1,024 chat-framing tokens and the output-token cap before dispatch. This
 input bound assumes byte-based tokenization and at most 1,024 framing tokens;
 the endpoint must satisfy those assumptions. The ledger reconciles provider
 input and output usage, and stops if input usage exceeds the bound. Missing usage
-or a failed request keeps the reservation.
+or a failed request keeps the reservation, which is not necessarily the actual
+charge. Never run two campaign invocations concurrently with the same ledger;
+serialization applies within one invocation only.
 The allowance is an operational assumption, not a provider guarantee. Alibaba
 documents [chat-template overhead](https://www.alibabacloud.com/help/en/model-studio/text-generation)
 and [input/output usage fields](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions),
 but does not establish a 1,024-token maximum for this hosted snapshot. A bound
 violation is detectable only after a billed call and cannot undo an overrun.
+The output reservation additionally assumes thinking is disabled and that the
+requested output cap bounds all billable output, including any reasoning. If
+the provider violates these assumptions or reports output usage above the cap,
+the retained reservation can understate the charge; stop and verify provider
+usage before any further campaign.
 The output cap is 16,000 answer tokens with thinking explicitly disabled;
 both settings are recorded in both configurations. `--expected-model` selects the
 campaign model and requires every provider-reported identity to match it.
@@ -471,6 +478,7 @@ local suite passed 894/894, including the fixture and evidence credential scans.
 The offline Step 7 fixture-response run found 17 of 18 seeds, missed
 `invalid-range-parsing`, had zero false positives, and kept the precision
 fixture clean with zero false positives. No provider was called.
+The subsequent changes through `ab3315b` affect only this runbook.
 
 ### Historical 29 September test provenance
 
