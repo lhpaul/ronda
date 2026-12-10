@@ -1,7 +1,7 @@
 # Paired campaign guard proofs (#121)
 
 These isolating planted-violation checks were run on 2026-12-10 at commit
-`d366b5cdda5d50f00f6e0ccbdf47a5c715bc30e7` using the proof script and
+`0ce8609a5b2eb108c73edd75649134a4e1f04bd3` using the proof script and
 paired-mode implementation in this PR. Reproduce them from
 the repository root with:
 
