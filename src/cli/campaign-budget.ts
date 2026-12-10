@@ -8,7 +8,7 @@ const INPUT_USD_PER_MILLION = 0.4;
 const OUTPUT_USD_PER_MILLION = 4;
 const MAX_CALL_USD = 0.10;
 const MAX_CAMPAIGN_USD = 0.50;
-// Qwen's byte-based tokenizer cannot emit more content tokens than UTF-8 bytes.
+// Assume content tokens do not exceed UTF-8 bytes; the provider does not guarantee this bound.
 // Reserve an additional 1,024 tokens for chat framing and special tokens.
 const INPUT_FRAMING_ALLOWANCE_TOKENS = 1_024;
 
@@ -76,6 +76,16 @@ export function budgetModel(model: ModelClient, path: string, expectedModel: str
             !Number.isSafeInteger(completion.completionTokens) || (completion.completionTokens ?? -1) < 0 ||
             (completion.completionTokens ?? 0) > CAMPAIGN_MAX_OUTPUT_TOKENS ||
             typeof completion.finishReason !== "string" || completion.finishReason.trim() === "") {
+          if (Number.isSafeInteger(completion.promptTokens) && (completion.promptTokens ?? -1) >= 0) {
+            entry.promptTokens = completion.promptTokens;
+            entry.cost += Math.max(0, (completion.promptTokens ?? 0) - inputTokenBound) * INPUT_USD_PER_MILLION / 1_000_000;
+          }
+          if (Number.isSafeInteger(completion.completionTokens) && (completion.completionTokens ?? -1) >= 0) {
+            entry.completionTokens = completion.completionTokens;
+            entry.cost += Math.max(0, (completion.completionTokens ?? 0) - CAMPAIGN_MAX_OUTPUT_TOKENS) * OUTPUT_USD_PER_MILLION / 1_000_000;
+          }
+          entry.status = "failed";
+          writeFileSync(path, JSON.stringify(ledger, null, 2) + "\n", { mode: 0o600 });
           throw new Error("Missing or invalid completion usage or finish reason; reservation retained");
         }
         entry.cost = ((completion.promptTokens ?? 0) * INPUT_USD_PER_MILLION + (completion.completionTokens ?? 0) * OUTPUT_USD_PER_MILLION) / 1_000_000;

@@ -216,7 +216,7 @@ actual charge. When valid input and output usage are both available on an
 over-cap or reasoning failure, the ledger records them and the greater of their
 cost and the reservation. Failed or uncertain entries prevent reuse of the
 ledger. Never run two campaign invocations concurrently with the same ledger;
-serialization applies within one invocation only.
+serialization applies within one invocation only. The guard checks that the finish reason is present, not that it is `stop`; the operator must inspect it before accepting results. Invalid responses retain the reservation and record any usable token counts, including reported input above the assumed bound.
 The allowance is an operational assumption, not a provider guarantee. Alibaba
 documents [chat-template overhead](https://www.alibabacloud.com/help/en/model-studio/text-generation)
 and [input/output usage fields](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions),
@@ -478,7 +478,7 @@ The following seed data must be present:
 ## Sign-off
 
 The current sign-off uses the 9 December 2026 paired suite at runner commit
-`0eb7b11`, recorded in [extended](sweep-2026-12-09-paired-extended.json),
+`0eb7b11`, using the earlier character-based ledger without input-usage reconciliation, recorded in [extended](sweep-2026-12-09-paired-extended.json),
 [original-thirteen](sweep-2026-12-09-paired-original-thirteen.json), and
 [precision](sweep-2026-12-09-paired-precision.json) files. Steps 8–10 in the
 results table below refer to that suite. The deterministic checks were rerun
@@ -487,7 +487,7 @@ local suite passed 896/896, including the fixture and evidence credential scans.
 The offline Step 7 fixture-response run found 17 of 18 seeds, missed
 `invalid-range-parsing`, had zero false positives, and kept the precision
 fixture clean with zero false positives. No provider was called.
-The subsequent changes affect documentation only.
+The subsequent changes affect documentation only; the cited commit is the final code commit, avoiding a self-referential documentation commit.
 
 ### Historical 29 September test provenance
 

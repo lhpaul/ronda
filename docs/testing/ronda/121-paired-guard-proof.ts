@@ -55,7 +55,7 @@ console.log('| Isolated violation | Guard location | Planted | Corrected |\n| --
 const budgetLines: Record<string, number> = {
  'ledger calls type':33, 'ledger non-finite cost':33, 'ledger negative cost':33, 'uncertain ledger':36, 'failed ledger':36, 'per-call reservation':43, 'total reservation':43,
  'missing input usage':75, 'negative input usage':75, 'missing token usage':76, 'negative token usage':76, 'excess token usage':66, 'missing finish reason':78, 'empty finish reason':78, 'whitespace finish reason':78,
- 'input bound exceeded':86, 'model identity':87,
+ 'input bound exceeded':96, 'model identity':97,
 };
 for(const [name,data,response,request,fixData,fixResponse,fixRequest] of cases) await paired(name,`src/cli/campaign-budget.ts:${budgetLines[name]}`,()=>call(data,response,request),()=>call(fixData,fixResponse,fixRequest));
 for (const [name,badCall,badTotal,goodCall,goodTotal] of [

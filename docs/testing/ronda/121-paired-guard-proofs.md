@@ -36,8 +36,8 @@ The observed run exited zero and printed:
 | whitespace finish reason | src/cli/campaign-budget.ts:78 | rejected | accepted |
 | post-call cost | src/cli/campaign-budget.ts:17 | rejected | accepted |
 | post-total cost | src/cli/campaign-budget.ts:17 | rejected | accepted |
-| input bound exceeded | src/cli/campaign-budget.ts:86 | rejected | accepted |
-| model identity | src/cli/campaign-budget.ts:87 | rejected | accepted |
+| input bound exceeded | src/cli/campaign-budget.ts:96 | rejected | accepted |
+| model identity | src/cli/campaign-budget.ts:97 | rejected | accepted |
 | reasoning content | src/inference/openai-compatible-client.ts:116 | rejected | accepted |
 | reasoning tokens | src/inference/openai-compatible-client.ts:116 | rejected | accepted |
 | missing ledger | src/cli/recall-benchmark.ts:1617 | rejected | accepted |

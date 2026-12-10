@@ -48,7 +48,7 @@ test("failed or unaccounted responses retain the reservation", async () => {
     } };
     await assert.rejects(() => budgetModel(model, path, "snapshot").complete(request, signal));
     const entry = JSON.parse(readFileSync(path, "utf8")).calls[0];
-    assert.equal(entry.status, "reserved");
+    assert.equal(entry.status, response ? "failed" : "reserved");
     assert.ok(entry.cost > 0.064);
   }
 });
@@ -60,8 +60,20 @@ test("missing, null, empty, and whitespace finish reasons retain the reservation
       return { content: "ok", reportedModel: "snapshot", promptTokens: 10, completionTokens: 10, finishReason: finishReason as string };
     } };
     await assert.rejects(() => budgetModel(model, path, "snapshot").complete(request, signal), /Missing or invalid/);
-    assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "reserved");
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "failed");
   }
+});
+
+test("invalid responses retain the reservation plus reported input above the bound", async () => {
+  const path = ledger();
+  const model: ModelClient = { modelName: "snapshot", async complete() {
+    return { content: "ok", promptTokens: 100_000, completionTokens: 10, finishReason: "" };
+  } };
+  await assert.rejects(() => budgetModel(model, path, "snapshot").complete(request, signal), /Missing or invalid/);
+  const entry = JSON.parse(readFileSync(path, "utf8")).calls[0];
+  assert.equal(entry.status, "failed");
+  assert.equal(entry.promptTokens, 100_000);
+  assert.ok(entry.cost >= (100_000 * 0.4 + 16_000 * 4) / 1_000_000);
 });
 
 test("over-cap and reasoning failures record usage and prevent ledger reuse", async () => {
@@ -126,7 +138,7 @@ test("UTF-8 input is reserved and missing usage retains the reservation", async 
     return { content: "ok", reportedModel: "snapshot", completionTokens: 10, finishReason: "stop" };
   } };
   await assert.rejects(() => budgetModel(model, path, "snapshot").complete({ systemPrompt: "界", userPrompt: "😀" }, signal), /Missing or invalid/);
-  assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "reserved");
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "failed");
 });
 
 test("concurrent requests are serialized before reading and writing the ledger", async () => {
