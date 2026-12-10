@@ -46,6 +46,17 @@ test("failed or unaccounted responses retain the reservation", async () => {
   }
 });
 
+test("missing, null, empty, and whitespace finish reasons retain the reservation", async () => {
+  for (const finishReason of [undefined, null, "", " \t"]) {
+    const path = ledger();
+    const model: ModelClient = { modelName: "snapshot", async complete() {
+      return { content: "ok", reportedModel: "snapshot", promptTokens: 10, completionTokens: 10, finishReason: finishReason as string };
+    } };
+    await assert.rejects(() => budgetModel(model, path, "snapshot").complete(request, signal), /Missing or invalid/);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "reserved");
+  }
+});
+
 test("per-request and cumulative caps prevent calls", async () => {
   let calls = 0;
   const model: ModelClient = { modelName: "snapshot", async complete() { calls++; return { content: "" }; } };

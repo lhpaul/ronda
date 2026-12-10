@@ -246,6 +246,16 @@ test("campaign disables thinking and exposes accounting metadata", async () => {
   assert.equal(result.promptTokens, 12);
 });
 
+test("campaign omits invalid finish reasons", async () => {
+  for (const finishReason of [undefined, null, "", "  "]) {
+    const client = createOpenAiCompatibleClient({
+      apiKey: "fixture", baseUrl: "https://fixture.invalid", modelName: "snapshot", maxOutputTokens: 16000,
+      fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: finishReason }] }), { status: 200 }),
+    });
+    assert.equal((await client.complete({ systemPrompt: "s", userPrompt: "u" }, new AbortController().signal)).finishReason, undefined);
+  }
+});
+
 test("campaign rejects unexpected thinking and retains no false success", async () => {
   const client = createOpenAiCompatibleClient({
     apiKey: "fixture", baseUrl: "https://fixture.invalid", modelName: "snapshot", maxOutputTokens: 16000,

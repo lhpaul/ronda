@@ -16,7 +16,7 @@ function ledger(data: unknown={calls:[]}) {const p=join(root,`${index++}.json`);
 async function paired(name:string,where:string, bad:()=>Promise<unknown>, fixed:()=>Promise<unknown>) {
  const reason = name.startsWith('ledger ') ? 'Invalid campaign budget ledger'
   : ['per-call reservation','total reservation'].includes(name) ? 'Campaign budget limit prevents request'
-  : ['missing token usage','negative token usage','excess token usage','missing input usage','negative input usage','missing finish reason'].includes(name) ? 'Missing or invalid completion usage or finish reason'
+  : ['missing token usage','negative token usage','excess token usage','missing input usage','negative input usage','missing finish reason','empty finish reason','whitespace finish reason'].includes(name) ? 'Missing or invalid completion usage or finish reason'
   : ['post-call cost','post-total cost'].includes(name) ? 'Campaign budget exceeded'
   : name === 'input bound exceeded' ? 'Campaign input token bound exceeded'
   : name === 'model identity' ? 'Provider reported a different or missing model identity'
@@ -43,6 +43,8 @@ const cases: Array<[string, unknown, ModelCompletion, typeof req, unknown, Model
  ['negative token usage',{calls:[]},{...good,promptTokens: 10, completionTokens:-1},req,{calls:[]},good,req],
  ['excess token usage',{calls:[]},{...good,promptTokens: 10, completionTokens:16001},req,{calls:[]},good,req],
  ['missing finish reason',{calls:[]},{...good,finishReason:undefined},req,{calls:[]},good,req],
+ ['empty finish reason',{calls:[]},{...good,finishReason:''},req,{calls:[]},good,req],
+ ['whitespace finish reason',{calls:[]},{...good,finishReason:'  '},req,{calls:[]},good,req],
  ['post-call cost',{calls:[]},{...good,promptTokens:100000,completionTokens:16000},req,{calls:[]},good,req],
  ['post-total cost',{calls:[{cost:0.434}]},{...good,promptTokens:6000,completionTokens:16000},req,{calls:[{cost:0.434}]},good,req],
  ['input bound exceeded',{calls:[]},{...good,promptTokens:1035},req,{calls:[]},good,req],
@@ -51,8 +53,8 @@ const cases: Array<[string, unknown, ModelCompletion, typeof req, unknown, Model
 console.log('| Isolated violation | Guard location | Planted | Corrected |\n| --- | --- | --- | --- |');
 const budgetLines: Record<string, number> = {
  'ledger calls type':28, 'ledger non-finite cost':28, 'ledger negative cost':28, 'per-call reservation':35, 'total reservation':35,
- 'missing input usage':40, 'negative input usage':40, 'missing token usage':41, 'negative token usage':41, 'excess token usage':42, 'missing finish reason':42,
- 'post-call cost':52, 'post-total cost':52, 'input bound exceeded':55, 'model identity':56,
+ 'missing input usage':40, 'negative input usage':40, 'missing token usage':41, 'negative token usage':41, 'excess token usage':42, 'missing finish reason':43, 'empty finish reason':43, 'whitespace finish reason':43,
+ 'post-call cost':53, 'post-total cost':53, 'input bound exceeded':56, 'model identity':57,
 };
 for(const [name,data,response,request,fixData,fixResponse,fixRequest] of cases) await paired(name,`src/cli/campaign-budget.ts:${budgetLines[name]}`,()=>call(data,response,request),()=>call(fixData,fixResponse,fixRequest));
 for(const [name,msg,usage] of [['reasoning content',{content:'ok',reasoning_content:'unexpected'},{completion_tokens:10}],['reasoning tokens',{content:'ok'},{completion_tokens:10,completion_tokens_details:{reasoning_tokens:1}}]] as const){

@@ -28,11 +28,13 @@ The observed run exited zero and printed:
 | missing token usage | src/cli/campaign-budget.ts:41 | rejected | accepted |
 | negative token usage | src/cli/campaign-budget.ts:41 | rejected | accepted |
 | excess token usage | src/cli/campaign-budget.ts:42 | rejected | accepted |
-| missing finish reason | src/cli/campaign-budget.ts:42 | rejected | accepted |
-| post-call cost | src/cli/campaign-budget.ts:52 | rejected | accepted |
-| post-total cost | src/cli/campaign-budget.ts:52 | rejected | accepted |
-| input bound exceeded | src/cli/campaign-budget.ts:55 | rejected | accepted |
-| model identity | src/cli/campaign-budget.ts:56 | rejected | accepted |
+| missing finish reason | src/cli/campaign-budget.ts:43 | rejected | accepted |
+| empty finish reason | src/cli/campaign-budget.ts:43 | rejected | accepted |
+| whitespace finish reason | src/cli/campaign-budget.ts:43 | rejected | accepted |
+| post-call cost | src/cli/campaign-budget.ts:53 | rejected | accepted |
+| post-total cost | src/cli/campaign-budget.ts:53 | rejected | accepted |
+| input bound exceeded | src/cli/campaign-budget.ts:56 | rejected | accepted |
+| model identity | src/cli/campaign-budget.ts:57 | rejected | accepted |
 | reasoning content | src/inference/openai-compatible-client.ts:116 | rejected | accepted |
 | reasoning tokens | src/inference/openai-compatible-client.ts:116 | rejected | accepted |
 | missing ledger | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
@@ -56,3 +58,12 @@ The unit tests additionally verify rejected pre-dispatch calls do not reach the
 model, the ledger retains reservations on timeout and failed responses, and
 concurrent calls serialize. The evidence proves the code paths on fixtures; it
 does not attest an invoice or establish a causal sweep effect.
+
+The dogfood finding `03cce7c925f7` does not describe the current bound:
+`campaign-budget.ts:31` calculates it with `Buffer.byteLength` for both inputs,
+and the post-call check compares usage to that same bound. The separate
+`inputChars` ledger field is descriptive and does not control the bound. The
+finding `eb894ee3ddae` overlooks the preceding `Number.isSafeInteger` check,
+which rejects NaN, booleans, missing values, and non-integers before the sign
+or upper-bound checks. The finish-reason findings were addressed by rejecting
+missing, null, empty, and whitespace-only reasons before completing the ledger.

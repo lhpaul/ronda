@@ -39,7 +39,8 @@ export function budgetModel(model: ModelClient, path: string, expectedModel: str
         const completion = await model.complete(request, signal);
         if (!Number.isSafeInteger(completion.promptTokens) || (completion.promptTokens ?? -1) < 0 ||
             !Number.isSafeInteger(completion.completionTokens) || (completion.completionTokens ?? -1) < 0 ||
-            (completion.completionTokens ?? 0) > CAMPAIGN_MAX_OUTPUT_TOKENS || completion.finishReason === undefined) {
+            (completion.completionTokens ?? 0) > CAMPAIGN_MAX_OUTPUT_TOKENS ||
+            typeof completion.finishReason !== "string" || completion.finishReason.trim() === "") {
           throw new Error("Missing or invalid completion usage or finish reason; reservation retained");
         }
         entry.cost = ((completion.promptTokens ?? 0) * INPUT_USD_PER_MILLION + (completion.completionTokens ?? 0) * OUTPUT_USD_PER_MILLION) / 1_000_000;

@@ -121,7 +121,8 @@ export function createOpenAiCompatibleClient(
       return {
         content,
         ...(reportedModel === undefined ? {} : { reportedModel }),
-        ...(config.maxOutputTokens !== undefined && typeof payload.choices?.[0]?.finish_reason === "string"
+        ...(config.maxOutputTokens !== undefined && typeof payload.choices?.[0]?.finish_reason === "string" &&
+            payload.choices[0].finish_reason.trim() !== ""
           ? { finishReason: payload.choices[0].finish_reason } : {}),
         ...(config.maxOutputTokens !== undefined && Number.isSafeInteger(payload.usage?.completion_tokens)
           ? { completionTokens: payload.usage?.completion_tokens } : {}),
