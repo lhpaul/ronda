@@ -211,8 +211,11 @@ plus 1,024 chat-framing tokens and the output-token cap before dispatch. This
 input bound assumes byte-based tokenization and at most 1,024 framing tokens;
 the endpoint must satisfy those assumptions. The ledger reconciles provider
 input and output usage, and stops if input usage exceeds the bound. Missing usage
-or a failed request keeps the reservation, which is not necessarily the actual
-charge. Never run two campaign invocations concurrently with the same ledger;
+or a failed request keeps at least the reservation, which is not necessarily the
+actual charge. When valid input and output usage are both available on an
+over-cap or reasoning failure, the ledger records them and the greater of their
+cost and the reservation. Failed or uncertain entries prevent reuse of the
+ledger. Never run two campaign invocations concurrently with the same ledger;
 serialization applies within one invocation only.
 The allowance is an operational assumption, not a provider guarantee. Alibaba
 documents [chat-template overhead](https://www.alibabacloud.com/help/en/model-studio/text-generation)
@@ -222,7 +225,7 @@ violation is detectable only after a billed call and cannot undo an overrun.
 The output reservation additionally assumes thinking is disabled and that the
 requested output cap bounds all billable output, including any reasoning. If
 the provider violates these assumptions or reports output usage above the cap,
-the retained reservation can understate the charge; stop and verify provider
+the recorded amount can understate the charge; stop and verify provider
 usage before any further campaign.
 The output cap is 16,000 answer tokens with thinking explicitly disabled;
 both settings are recorded in both configurations. `--expected-model` selects the
@@ -473,8 +476,8 @@ The current sign-off uses the 9 December 2026 paired suite at runner commit
 [original-thirteen](sweep-2026-12-09-paired-original-thirteen.json), and
 [precision](sweep-2026-12-09-paired-precision.json) files. Steps 8–10 in the
 results table below refer to that suite. The deterministic checks were rerun
-on 10 December at `9e8a7e10dfda78db2d4cbd238b4bba80711783f2`: the full
-local suite passed 894/894, including the fixture and evidence credential scans.
+on 10 December at `d366b5cdda5d50f00f6e0ccbdf47a5c715bc30e7`: the full
+local suite passed 895/895, including the fixture and evidence credential scans.
 The offline Step 7 fixture-response run found 17 of 18 seeds, missed
 `invalid-range-parsing`, had zero false positives, and kept the precision
 fixture clean with zero false positives. No provider was called.
@@ -521,7 +524,7 @@ are recorded at the start of this sign-off section.
 | 4 | Pass | Malformed list degrades to a non-sweep review without failing the pass; `tests/unit/review/sweep-categories.test.ts` 25 pass / 0 fail, plus the degradation arms of `run-review-pass`. |
 | 5 | Pass | Passes ending before the review request emit no sweep metadata; `run-review-pass` 44 / 0. |
 | 6 | Pass | Terminal failure after the review request records `not_determined` on the logs only; `run-review-pass` 44 / 0. |
-| 7 | Pass | Offline fixture-response run at `9e8a7e10dfda78db2d4cbd238b4bba80711783f2`: 18 seeds, 17 found, `invalid-range-parsing` missed, zero false positives; `harmless-session-refactor` clean with zero false positives. The full suite at the same commit passed 894/894 including fixture and evidence credential-pattern scans. |
+| 7 | Pass | Offline fixture-response run at `d366b5cdda5d50f00f6e0ccbdf47a5c715bc30e7`: 18 seeds, 17 found, `invalid-range-parsing` missed, zero false positives; `harmless-session-refactor` clean with zero false positives. The full suite at the same commit passed 895/895 including fixture and evidence credential-pattern scans. |
 | 8 | Pass | The 2026-12-09 paired suite recorded five runs per arm per leg, 40 matching reported identities and no truncations. Configuration and fixture blocks match except for sweepMode; immutable status rests on the disclosed inference accepted by LH. See the current evidence for per-run recall, per-defect counts and population SD. |
 | 9 | Pass | Five paired precision runs per arm; all clean, zero unexpected findings, strict result NOT REGRESSED. The same maintainer-accepted model basis applies; category list sweep-categories-v1. |
 | 10 | Pass | New paired suite recorded one call per recall pass and two per precision pass in both arms; paired difference zero. Per-run elapsed values and paired means appear in current evidence. No per-PR Ronda pass cost exists in the recorded baseline. |
