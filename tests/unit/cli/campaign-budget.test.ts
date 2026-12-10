@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { budgetModel } from "../../../src/cli/campaign-budget.js";
-import type { ModelClient } from "../../../src/inference/model-client.js";
+import { ModelClientError, type ModelClient } from "../../../src/inference/model-client.js";
 
 function ledger(initial: unknown = { calls: [] }): string {
   const path = join(mkdtempSync(join(tmpdir(), "ronda-budget-test-")), "ledger.json");
@@ -57,6 +57,30 @@ test("missing, null, empty, and whitespace finish reasons retain the reservation
   }
 });
 
+test("over-cap and reasoning failures record usage and prevent ledger reuse", async () => {
+  for (const reasoning of [false, true]) {
+    const path = ledger();
+    let calls = 0;
+    const model: ModelClient = { modelName: "snapshot", async complete() {
+      calls++;
+      if (reasoning) throw new ModelClientError("model_unavailable", "Unexpected reasoning", {
+        usage: { promptTokens: 50, completionTokens: 20_000, reasoningTokens: 19_000 },
+      });
+      return { content: "ok", reportedModel: "snapshot", promptTokens: 50, completionTokens: 20_000, finishReason: "stop" };
+    } };
+    const guarded = budgetModel(model, path, "snapshot");
+    await assert.rejects(() => guarded.complete(request, signal));
+    const entry = JSON.parse(readFileSync(path, "utf8")).calls[0];
+    assert.equal(entry.status, "failed");
+    assert.equal(entry.completionTokens, 20_000);
+    assert.equal(entry.promptTokens, 50);
+    assert.ok(entry.cost >= (50 * 0.4 + 20_000 * 4) / 1_000_000);
+    if (reasoning) assert.equal(entry.reasoningTokens, 19_000);
+    await assert.rejects(() => guarded.complete(request, signal), /uncertain or failed call/);
+    assert.equal(calls, 1);
+  }
+});
+
 test("per-request and cumulative caps prevent calls", async () => {
   let calls = 0;
   const model: ModelClient = { modelName: "snapshot", async complete() { calls++; return { content: "" }; } };
@@ -72,7 +96,7 @@ test("a mismatched or absent model identity records its cost and rejects", async
       return { content: "result", reportedModel, promptTokens: 10, completionTokens: 20, finishReason: "stop" };
     } };
     await assert.rejects(() => budgetModel(model, path, "snapshot").complete(request, signal), /different or missing model/);
-    assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "complete");
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).calls[0].status, "failed");
   }
 });
 
@@ -83,7 +107,7 @@ test("post-response per-call and total budget overruns are recorded and stop", a
       return { content: "result", reportedModel: "snapshot", promptTokens, completionTokens: 16_000, finishReason: "stop" };
     } };
     await assert.rejects(() => budgetModel(model, path, "snapshot").complete(request, signal), /budget exceeded/);
-    assert.equal(JSON.parse(readFileSync(path, "utf8")).calls.at(-1).status, "complete");
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).calls.at(-1).status, "failed");
   }
 });
 

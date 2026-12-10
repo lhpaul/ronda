@@ -116,7 +116,13 @@ export function createOpenAiCompatibleClient(
       if (config.maxOutputTokens !== undefined &&
           ((payload.choices?.[0]?.message?.reasoning_content?.length ?? 0) > 0 ||
            (payload.usage?.completion_tokens_details?.reasoning_tokens ?? 0) > 0)) {
-        throw new ModelClientError("model_unavailable", "Unexpected reasoning in non-thinking campaign");
+        throw new ModelClientError("model_unavailable", "Unexpected reasoning in non-thinking campaign", {
+          usage: {
+            promptTokens: payload.usage?.prompt_tokens,
+            completionTokens: payload.usage?.completion_tokens,
+            reasoningTokens: payload.usage?.completion_tokens_details?.reasoning_tokens,
+          },
+        });
       }
       return {
         content,

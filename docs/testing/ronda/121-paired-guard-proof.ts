@@ -15,6 +15,7 @@ const sig=new AbortController().signal;
 function ledger(data: unknown={calls:[]}) {const p=join(root,`${index++}.json`);writeFileSync(p,JSON.stringify(data));return p;}
 async function paired(name:string,where:string, bad:()=>Promise<unknown>, fixed:()=>Promise<unknown>) {
  const reason = name.startsWith('ledger ') ? 'Invalid campaign budget ledger'
+  : ['uncertain ledger','failed ledger'].includes(name) ? 'Campaign ledger contains an uncertain or failed call'
   : ['per-call reservation','total reservation'].includes(name) ? 'Campaign budget limit prevents request'
   : ['missing token usage','negative token usage','excess token usage','missing input usage','negative input usage','missing finish reason','empty finish reason','whitespace finish reason'].includes(name) ? 'Missing or invalid completion usage or finish reason'
   : ['post-call cost','post-total cost'].includes(name) ? 'Campaign budget exceeded'
@@ -35,6 +36,8 @@ const cases: Array<[string, unknown, ModelCompletion, typeof req, unknown, Model
  ['ledger calls type',{calls:{}},good,req,{calls:[]},good,req],
  ['ledger non-finite cost',{calls:[{cost:null}]},good,req,{calls:[{cost:0}]},good,req],
  ['ledger negative cost',{calls:[{cost:-1}]},good,req,{calls:[{cost:0}]},good,req],
+ ['uncertain ledger',{calls:[{cost:0.064,status:'reserved'}]},good,req,{calls:[{cost:0.064,status:'complete'}]},good,req],
+ ['failed ledger',{calls:[{cost:0.064,status:'failed'}]},good,req,{calls:[{cost:0.064,status:'complete'}]},good,req],
  ['per-call reservation',{calls:[]},good,{systemPrompt:'x'.repeat(300000),userPrompt:''},{calls:[]},good,req],
  ['total reservation',{calls:[{cost:0.45}]},good,req,{calls:[{cost:0.40}]},good,req],
  ['missing input usage',{calls:[]},{...good,promptTokens:undefined},req,{calls:[]},good,req],
@@ -52,9 +55,9 @@ const cases: Array<[string, unknown, ModelCompletion, typeof req, unknown, Model
 ];
 console.log('| Isolated violation | Guard location | Planted | Corrected |\n| --- | --- | --- | --- |');
 const budgetLines: Record<string, number> = {
- 'ledger calls type':28, 'ledger non-finite cost':28, 'ledger negative cost':28, 'per-call reservation':35, 'total reservation':35,
- 'missing input usage':40, 'negative input usage':40, 'missing token usage':41, 'negative token usage':41, 'excess token usage':42, 'missing finish reason':43, 'empty finish reason':43, 'whitespace finish reason':43,
- 'post-call cost':53, 'post-total cost':53, 'input bound exceeded':56, 'model identity':57,
+ 'ledger calls type':28, 'ledger non-finite cost':28, 'ledger negative cost':28, 'uncertain ledger':31, 'failed ledger':31, 'per-call reservation':38, 'total reservation':38,
+ 'missing input usage':70, 'negative input usage':70, 'missing token usage':71, 'negative token usage':71, 'excess token usage':61, 'missing finish reason':73, 'empty finish reason':73, 'whitespace finish reason':73,
+ 'post-call cost':80, 'post-total cost':80, 'input bound exceeded':81, 'model identity':82,
 };
 for(const [name,data,response,request,fixData,fixResponse,fixRequest] of cases) await paired(name,`src/cli/campaign-budget.ts:${budgetLines[name]}`,()=>call(data,response,request),()=>call(fixData,fixResponse,fixRequest));
 for(const [name,msg,usage] of [['reasoning content',{content:'ok',reasoning_content:'unexpected'},{completion_tokens:10}],['reasoning tokens',{content:'ok'},{completion_tokens:10,completion_tokens_details:{reasoning_tokens:1}}]] as const){
