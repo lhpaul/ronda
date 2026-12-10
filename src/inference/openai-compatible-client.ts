@@ -11,6 +11,8 @@ export interface OpenAiCompatibleClientConfig {
   modelName: string;
   /** Injectable for tests; defaults to the global `fetch`. */
   fetchImpl?: typeof fetch;
+  /** Optional campaign-only output cap. */
+  maxOutputTokens?: number;
 }
 
 /**
@@ -30,7 +32,8 @@ interface ChatCompletionResponse {
    * interface dropped it, which was the gap.
    */
   model?: string;
-  choices?: Array<{ message?: { content?: string } }>;
+  choices?: Array<{ message?: { content?: string; reasoning_content?: string }; finish_reason?: string }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
 }
 
 /**
@@ -57,6 +60,7 @@ export function createOpenAiCompatibleClient(
           body: JSON.stringify({
             model: config.modelName,
             temperature: CHAT_COMPLETION_TEMPERATURE,
+            ...(config.maxOutputTokens !== undefined ? { max_tokens: config.maxOutputTokens, enable_thinking: false } : {}),
             messages: [
               { role: "system", content: request.systemPrompt },
               { role: "user", content: request.userPrompt },
@@ -109,7 +113,28 @@ export function createOpenAiCompatibleClient(
           ? payload.model
           : undefined;
 
-      return reportedModel === undefined ? { content } : { content, reportedModel };
+      if (config.maxOutputTokens !== undefined &&
+          ((payload.choices?.[0]?.message?.reasoning_content?.length ?? 0) > 0 ||
+           (payload.usage?.completion_tokens_details?.reasoning_tokens ?? 0) > 0)) {
+        throw new ModelClientError("model_unavailable", "Unexpected reasoning in non-thinking campaign", {
+          usage: {
+            promptTokens: payload.usage?.prompt_tokens,
+            completionTokens: payload.usage?.completion_tokens,
+            reasoningTokens: payload.usage?.completion_tokens_details?.reasoning_tokens,
+          },
+        });
+      }
+      return {
+        content,
+        ...(reportedModel === undefined ? {} : { reportedModel }),
+        ...(config.maxOutputTokens !== undefined && typeof payload.choices?.[0]?.finish_reason === "string" &&
+            payload.choices[0].finish_reason.trim() !== ""
+          ? { finishReason: payload.choices[0].finish_reason } : {}),
+        ...(config.maxOutputTokens !== undefined && Number.isSafeInteger(payload.usage?.completion_tokens)
+          ? { completionTokens: payload.usage?.completion_tokens } : {}),
+        ...(config.maxOutputTokens !== undefined && Number.isSafeInteger(payload.usage?.prompt_tokens)
+          ? { promptTokens: payload.usage?.prompt_tokens } : {}),
+      };
     },
   };
 }

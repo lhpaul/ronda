@@ -1,8 +1,104 @@
 # Category-Forced Sweep Effect Evidence
 
-## Campaign of 7 December 2026 (#121, #124)
+## Paired campaign of 9 December 2026 (#121)
 
-This is the current campaign. The section beginning “Campaign of 29 September 2026” below is historical; its numbers and conclusions describe only that earlier set. No result here is asserted to be an effect of the sweep.
+The 30 records below were produced by a single `--paired-suite --runs 5` invocation at runner commit `0eb7b11`. The runner alternated off/on for each position, across the extended, original-thirteen and precision legs. No result is claimed as an effect of the sweep.
+
+### Admissibility and model identity
+
+All 40 requests report `qwen-plus-2025-12-01`; all returned `finishReason: stop`, with zero length-truncated responses and zero failure records. Every arm has five runs. For each position the fixture and configuration blocks agree after excluding `sweepMode`; requests include their own identities and prompt fingerprints. The attestation is identical across all records. The original-thirteen control uses its own manifest and patch hashes.
+
+The [provider describes the dated model as a snapshot](https://www.alibabacloud.com/help/en/model-studio/qwen-plus), and describes the latest version as dynamically updated without prior notice. Alibaba does **not** explicitly claim the snapshot is immutable: immutability is inferred from that distinction, and maintainer LH accepted this basis on 2026-12-09. The [OpenAI-compatible response documentation](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope) states that `system_fingerprint` is unsupported and empty, so no immutable per-request identifier is available. The [retirement notice](https://www.alibabacloud.com/help/en/model-studio/model-depreciation) lists the snapshot for retirement on 2027-03-01 (UTC+8). This is an operator-accepted inference, not a provider guarantee or independent artifact hash. Under the maintainer-accepted basis, the paired comparison is admissible for AC8 and AC9; the uncertainty remains material.
+
+Both arms explicitly set `enable_thinking: false` and `max_tokens: 16000`, recorded in each configuration. The #209 campaign did not explicitly set either parameter. Its recorded basis says the provider default was thinking off; its default output cap was not 16,000, so the configurations differ and the old campaign is not a matched control. The historical 2026-09-10 mutable-alias baseline is non-comparable; no baseline figure is used for comparison. No recall target or variance ceiling is defined.
+
+The private uncommitted budget ledger records 40 completed calls, no retained reservations, estimated USD 0.161628 total and USD 0.0070844 maximum per call. The estimate uses input characters / 3 at USD 0.40/million and the greater of output characters / 3 and reported completion tokens at the thinking-output rate USD 4/million. Each call reserved 16,000 output tokens at that rate before dispatch. **The input estimate is not a conservative upper bound:** token-dense and non-ASCII input can require more tokens, and actual input usage was not recorded. Therefore the estimated amounts do not establish that the operator's spending limits were met; the provider invoice or actual per-call usage would be needed to verify them.
+
+### Provenance and per-run recall
+
+| Leg | SHA-256 | Arm | Recall per run | Range | Population SD |
+| --- | --- | --- | --- | --- | --- |
+| extended | [`d859ece62f6c849f7ab1177732982fb66f14ebae96c3f9449ff4d6e8e51ebe83`](sweep-2026-12-09-paired-extended.json) | off | 0.5000, 0.3333, 0.4444, 0.3889, 0.3889 | 0.3333–0.5000 | 0.0567 |
+| extended | [`d859ece62f6c849f7ab1177732982fb66f14ebae96c3f9449ff4d6e8e51ebe83`](sweep-2026-12-09-paired-extended.json) | on | 0.4444, 0.4444, 0.4444, 0.5000, 0.3889 | 0.3889–0.5000 | 0.0351 |
+| original-thirteen | [`fd6c4dcf544bc2a55d1f67705384064eeb5038c024f7b1b7e96275f928100d99`](sweep-2026-12-09-paired-original-thirteen.json) | off | 0.6154, 0.6154, 0.7692, 0.6154, 0.6923 | 0.6154–0.7692 | 0.0615 |
+| original-thirteen | [`fd6c4dcf544bc2a55d1f67705384064eeb5038c024f7b1b7e96275f928100d99`](sweep-2026-12-09-paired-original-thirteen.json) | on | 0.6154, 0.6154, 0.6154, 0.6154, 0.6154 | 0.6154–0.6154 | 0.0000 |
+| precision | [`fb12abae8d2e8a9d0773d4210480bee1062a1e4426558037b59296ffe8dda3b5`](sweep-2026-12-09-paired-precision.json) | off | 0.3889, 0.3889, 0.4444, 0.3889, 0.4444 | 0.3889–0.4444 | 0.0272 |
+| precision | [`fb12abae8d2e8a9d0773d4210480bee1062a1e4426558037b59296ffe8dda3b5`](sweep-2026-12-09-paired-precision.json) | on | 0.5000, 0.5000, 0.5000, 0.5556, 0.3889 | 0.3889–0.5556 | 0.0544 |
+
+The reviewed target was `issue-15-recall-benchmark` in all runs. Fixture version is identified by the manifest and patch hashes below; each record also contains its resolved paths and request identities.
+
+| Leg | Arm | Timestamps (UTC, per run) | Manifest SHA-256 | Patches SHA-256 |
+| --- | --- | --- | --- | --- |
+| extended | off | 2026-12-09T16:46:44.835Z, 2026-12-09T16:47:03.759Z, 2026-12-09T16:47:19.799Z, 2026-12-09T16:47:34.390Z, 2026-12-09T16:47:49.820Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| extended | on | 2026-12-09T16:46:56.408Z, 2026-12-09T16:47:11.174Z, 2026-12-09T16:47:27.957Z, 2026-12-09T16:47:41.513Z, 2026-12-09T16:47:56.874Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| original-thirteen | off | 2026-12-09T16:48:05.005Z, 2026-12-09T16:48:19.254Z, 2026-12-09T16:48:32.327Z, 2026-12-09T16:48:45.946Z, 2026-12-09T16:48:58.926Z | `ce8a0d1038c33c7e474fe39d76831ff64e34a209d837bcab53233ed2374d7012` | `e548bd03e17accf6f003d16c361c941fb26d57cddd23e2f8999443d98f0e1b61` |
+| original-thirteen | on | 2026-12-09T16:48:11.236Z, 2026-12-09T16:48:25.744Z, 2026-12-09T16:48:39.691Z, 2026-12-09T16:48:52.443Z, 2026-12-09T16:49:07.941Z | `ce8a0d1038c33c7e474fe39d76831ff64e34a209d837bcab53233ed2374d7012` | `e548bd03e17accf6f003d16c361c941fb26d57cddd23e2f8999443d98f0e1b61` |
+| precision | off | 2026-12-09T16:49:14.809Z, 2026-12-09T16:49:31.140Z, 2026-12-09T16:49:49.092Z, 2026-12-09T16:50:09.364Z, 2026-12-09T16:50:27.214Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+| precision | on | 2026-12-09T16:49:22.442Z, 2026-12-09T16:49:39.915Z, 2026-12-09T16:49:59.904Z, 2026-12-09T16:50:17.199Z, 2026-12-09T16:50:37.298Z | `3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a` | `5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d` |
+
+The extended-run original-thirteen subset found counts (out of 13) are:
+
+- off: 9, 6, 8, 7, 7
+- on: 7, 7, 6, 8, 5
+
+### Per-defect counts
+
+Each entry is found/missed out of five; the control excludes seeds added after the original thirteen.
+
+| Seed | Extended off | Extended on | Original off | Original on | Precision recall off | Precision recall on |
+| --- | --- | --- | --- | --- | --- | --- |
+| api-evidence-state-reconstruction | 0/5 | 0/5 | — | — | 0/5 | 0/5 |
+| async-race-duplicate-processing | 5/0 | 3/2 | 2/3 | 5/0 | 5/0 | 4/1 |
+| authorization-bypass | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
+| cache-capacity-off-by-one | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| configuration-debug-default | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
+| credential-pattern-gap-camel | 0/5 | 2/3 | — | — | 0/5 | 2/3 |
+| data-loss-overwrite | 0/5 | 0/5 | 1/4 | 0/5 | 0/5 | 0/5 |
+| empty-word-title-casing | 2/3 | 4/1 | 5/0 | 5/0 | 3/2 | 4/1 |
+| expired-session-inversion | 1/4 | 1/4 | 5/0 | 0/5 | 1/4 | 4/1 |
+| external-output-parsing-lossy | 0/5 | 0/5 | — | — | 0/5 | 0/5 |
+| guard-fails-open | 0/5 | 5/0 | — | — | 0/5 | 5/0 |
+| invalid-range-parsing | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 |
+| lexicographic-numeric-sort | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| lower-element-median | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| record-identity-drift | 0/5 | 0/5 | — | — | 0/5 | 0/5 |
+| sensitive-value-exposure | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| sql-interpolation | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 | 5/0 |
+| stale-sha-review-publication | 4/1 | 0/5 | 5/0 | 5/0 | 3/2 | 0/5 |
+
+### Precision and paired cost
+
+The precision fixture `harmless-session-refactor` was clean in all five runs in both arms, with zero unexpected findings on either arm. There are no sweep-on unexpected findings to attribute; off-arm findings would be unattributed. The category list is `sweep-categories-v1`. Both clauses of the strict no-tolerance test are false: on total 0 is not greater than off total 0, and no fixture clean in all off runs became unclean on. Result: **NOT REGRESSED**. Recall-pass unmatched findings are not precision findings.
+
+| Leg | Off elapsed ms | On elapsed ms | Mean paired on − off ms | Calls per off/on pass |
+| --- | --- | --- | --- | --- |
+| extended | [11573, 7414, 8158, 7123, 7054] | [7351, 8625, 6432, 8307, 8128] | -495.8 | 1/1 |
+| original-thirteen | [6231, 6490, 7364, 6497, 9015] | [8018, 6582, 6255, 6482, 6867] | -278.6 | 1/1 |
+| precision | [7633, 8775, 10812, 7835, 10084] | [8698, 9176, 9459, 10015, 7872] | 16.2 | 2/2 |
+
+No cost ceiling applies under AC11. The separate operator spending limits were enforced against the non-conservative estimate described above; compliance remains unverified pending LH's provider-usage check. The paired model-call difference is zero on every leg. No per-PR Ronda pass cost is available in the historical convergence baseline, so no comparison to it is possible. The sample is small and supports no causal sweep-effect claim.
+
+## Regression-gate status (AC17)
+
+**The seeded benchmark is not a regression gate until the fixture cases
+required by AC12 and AC13 exist.**
+
+The operator may declare the extended fixture ready to serve as the basis of a
+regression gate, once the cases required by Use Case 5 exist: a seeded case for
+each of the four real themes that had no fixture representation, and at least
+one credential-pattern case that is harder than the existing always-found
+sensitive-value case. The declaration is recorded per Use Case 5. **This
+declaration has not been made, and no benchmark result is treated as a gate.**
+
+**What a restored gate rejects — its pass/fail contract — is a deferred
+decision**, so the declaration alone makes no benchmark result pass or fail,
+including the precision result recorded above. Acting on any benchmark result
+is a human decision that is recorded with the evidence.
+
+
+## Campaign of 7 December 2026 (historical; #121, #124)
+
+This campaign and the section beginning “Campaign of 29 September 2026” below are historical; their numbers and conclusions describe only their respective earlier sets. No result here is asserted to be an effect of the sweep.
 
 The 30 run records in the six files below were produced at `a9e5c0a`, using the current extended and original-thirteen fixtures, five runs per arm, 40 model requests total. Each run was a separate `--runs 1` invocation, executed sequentially so the operator could enforce per-request stop and budget checks; the operator assembled the six arrays afterward. The first run was separated from the second by about 21 minutes while the operator sought a spending-control decision. This assembly is not the runbook’s supported single-invocation `--runs 5` campaign: it cannot establish run-position pairing. The arrays and position-wise calculations are descriptive only, and a compliant re-run requires separate authorization for model calls. All 40 requests reported `qwen-plus-2025-12-01`; there were no failure records. The matching rules and finding bodies are those shipped by #124/#188.
 
@@ -984,24 +1080,9 @@ and that observation is grounded in this campaign's own legs, not in the
 baseline's numbers: see the never-found set under
 [What the recall evidence shows](#what-the-recall-evidence-shows).
 
-## Regression-gate status (AC17)
+## Constraints of the 29 September 2026 campaign (historical)
 
-**The seeded benchmark is not a regression gate until the fixture cases
-required by AC12 and AC13 exist.**
-
-The operator may declare the extended fixture ready to serve as the basis of a
-regression gate, once the cases required by Use Case 5 exist: a seeded case for
-each of the four real themes that had no fixture representation, and at least
-one credential-pattern case that is harder than the existing always-found
-sensitive-value case. The declaration is recorded per Use Case 5. **This
-declaration has not been made, and no benchmark result is treated as a gate.**
-
-**What a restored gate rejects — its pass/fail contract — is a deferred
-decision**, so the declaration alone makes no benchmark result pass or fail,
-including the precision result recorded above. Acting on any benchmark result
-is a human decision that is recorded with the evidence.
-
-## Constraints this evidence does not resolve
+The following limitations and open criteria describe only that historical campaign; the 9 December campaign and its admissibility are recorded above.
 
 - **Independence.** All evidence here is drawn from Ronda's own repository and
   the seeded fixture its prompts were written against, so every effect claim

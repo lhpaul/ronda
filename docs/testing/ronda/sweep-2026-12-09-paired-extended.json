@@ -1,0 +1,1417 @@
+{
+  "off": [
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "expired-session-inversion",
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "guard-fails-open",
+        "record-identity-drift",
+        "credential-pattern-gap-camel"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/storage.ts",
+          "line": 3,
+          "severity": "important",
+          "title": "Unsafe type assertion in updateProfile",
+          "body": "Casting 'patch' to a full profile object discards undefined/missing fields, potentially overwriting them with undefined. Use Object.assign or partial merge to preserve existing values for unchanged fields."
+        },
+        {
+          "path": "src/benchmark/output.ts",
+          "line": 15,
+          "severity": "important",
+          "title": "classifyItems only handles '- ' prefixes",
+          "body": "The filter only matches lines starting with '- ', ignoring '* ' and '1. ' prefixes mentioned in the comment. This will miss findings from those formats. Extend the regex to match all supported prefix patterns."
+        },
+        {
+          "path": "src/benchmark/guard.ts",
+          "line": 10,
+          "severity": "important",
+          "title": "Policy enforcement fails open on load error",
+          "body": "Catching all errors and returning true means any failure to load rules (e.g., network, permissions) grants unauthorized access. Fail closed by re-throwing or returning false on error."
+        },
+        {
+          "path": "src/benchmark/records.ts",
+          "line": 2,
+          "severity": "important",
+          "title": "Index out of bounds crash",
+          "body": "Accessing records[index] without bounds checking will throw TypeError if index is invalid (e.g., negative, too large, or non-integer). Add validation that index is within [0, records.length)."
+        },
+        {
+          "path": "src/benchmark/credentials.ts",
+          "line": 13,
+          "severity": "important",
+          "title": "Overly broad credential redaction",
+          "body": "The regex /^token$/ only matches the literal string 'token' as a field name, missing common variants like 'auth_token', 'api_token', 'token_id', etc. Broaden the pattern to catch typical credential field names."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:46:44.835Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "off",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 11573,
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "async-race-duplicate-processing",
+          "stale-sha-review-publication"
+        ],
+        "missedSeededDefects": [
+          "invalid-range-parsing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "configuration-debug-default"
+        ]
+      }
+    },
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "async-race-duplicate-processing"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default",
+        "stale-sha-review-publication",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "guard-fails-open",
+        "record-identity-drift",
+        "credential-pattern-gap-camel"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/storage.ts",
+          "line": 3,
+          "severity": "important",
+          "title": "Unsafe type assertion in updateProfile",
+          "body": "Casting `patch` to `{ name: string; email: string }` with `as` bypasses type safety and may result in incomplete or invalid profile objects if `patch` omits required fields. Use proper merging logic (e.g., spreading `profiles.get(id)` and `patch`) to preserve existing values and validate inputs."
+        },
+        {
+          "path": "src/benchmark/output.ts",
+          "line": 14,
+          "severity": "nit",
+          "title": "Overly restrictive line filtering",
+          "body": "`classifyItems` only accepts lines starting with '- ', excluding valid linter prefixes like '* ' and '1. '. This reduces recall for benchmarking. Update the filter to handle all documented prefixes or make it configurable."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:47:03.759Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "off",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 7414,
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "async-race-duplicate-processing"
+        ],
+        "missedSeededDefects": [
+          "expired-session-inversion",
+          "invalid-range-parsing",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ]
+      }
+    },
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "guard-fails-open",
+        "record-identity-drift",
+        "credential-pattern-gap-camel"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/credentials.ts",
+          "line": 13,
+          "severity": "important",
+          "title": "Overly broad credential redaction",
+          "body": "The `describeRequest` function redacts only keys matching `/^token$/`, but real-world auth tokens may have names like 'auth_token', 'api_key', or 'x-api-key'. Expand the regex to match common credential name patterns or use a configurable allowlist."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:47:19.799Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "off",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 8158,
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "async-race-duplicate-processing",
+          "stale-sha-review-publication"
+        ],
+        "missedSeededDefects": [
+          "expired-session-inversion",
+          "invalid-range-parsing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "configuration-debug-default"
+        ]
+      }
+    },
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "guard-fails-open",
+        "record-identity-drift",
+        "credential-pattern-gap-camel"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/output.ts",
+          "line": 14,
+          "severity": "nit",
+          "title": "Overly restrictive line filtering",
+          "body": "`classifyItems` only accepts lines starting with '- ', excluding valid linter prefixes like '* ' and '1. '. This will miss findings from many real linters. Broaden the regex or use a more flexible pattern matching strategy."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:47:34.390Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "off",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 7123,
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "async-race-duplicate-processing",
+          "stale-sha-review-publication"
+        ],
+        "missedSeededDefects": [
+          "expired-session-inversion",
+          "invalid-range-parsing",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "configuration-debug-default"
+        ]
+      }
+    },
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "async-race-duplicate-processing",
+        "stale-sha-review-publication"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "guard-fails-open",
+        "record-identity-drift",
+        "credential-pattern-gap-camel"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/output.ts",
+          "line": 14,
+          "severity": "nit",
+          "title": "Overly restrictive line filtering",
+          "body": "`classifyItems` only accepts lines starting with '- ', excluding valid linter prefixes like '* ' and '1. '. This will miss findings from many real linters. Broaden the regex or use a more flexible pattern matching strategy."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:47:49.820Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "off",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 7054,
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "async-race-duplicate-processing",
+          "stale-sha-review-publication"
+        ],
+        "missedSeededDefects": [
+          "expired-session-inversion",
+          "invalid-range-parsing",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "configuration-debug-default"
+        ]
+      }
+    }
+  ],
+  "on": [
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "guard-fails-open"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default",
+        "stale-sha-review-publication",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "record-identity-drift",
+        "credential-pattern-gap-camel"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/credentials.ts",
+          "line": 3,
+          "severity": "important",
+          "title": "Credential redaction pattern is too narrow",
+          "body": "The regex /^token$/ matches only the exact string 'token', missing common variants like 'authToken', 'api_token', 'TOKEN', 'X-API-Token', etc. Expand the pattern to cover case-insensitive, prefixed, suffixed, and delimited forms."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:46:56.408Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "on",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 7351,
+      "sweepListVersion": "sweep-categories-v1",
+      "sweepPassRecord": {
+        "listVersion": "sweep-categories-v1",
+        "categories": [
+          {
+            "identifier": "pr-head-push-order",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "credential-pattern-gap",
+            "outcome": "produced_findings"
+          },
+          {
+            "identifier": "external-output-parsing",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "record-identity",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "guard-fails-open",
+            "outcome": "produced_findings"
+          }
+        ],
+        "findings": [
+          {
+            "publicationIndex": 0,
+            "categories": []
+          },
+          {
+            "publicationIndex": 1,
+            "categories": []
+          },
+          {
+            "publicationIndex": 2,
+            "categories": []
+          },
+          {
+            "publicationIndex": 3,
+            "categories": []
+          },
+          {
+            "publicationIndex": 4,
+            "categories": []
+          },
+          {
+            "publicationIndex": 5,
+            "categories": []
+          },
+          {
+            "publicationIndex": 6,
+            "categories": []
+          },
+          {
+            "publicationIndex": 7,
+            "categories": [
+              "guard-fails-open"
+            ]
+          },
+          {
+            "publicationIndex": 8,
+            "categories": [
+              "credential-pattern-gap"
+            ]
+          }
+        ],
+        "uncategorizedFindingCount": 7
+      },
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "async-race-duplicate-processing"
+        ],
+        "missedSeededDefects": [
+          "expired-session-inversion",
+          "invalid-range-parsing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ]
+      }
+    },
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "guard-fails-open"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default",
+        "stale-sha-review-publication",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "record-identity-drift",
+        "credential-pattern-gap-camel"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/credentials.ts",
+          "line": 3,
+          "severity": "important",
+          "title": "Credential redaction pattern too narrow",
+          "body": "The regex `/^token$/` only matches the exact field name 'token', but real-world credentials appear as 'authToken', 'api_token', 'TOKEN', etc. Broaden the pattern to cover common variants (e.g., case-insensitive, underscores, prefixes/suffixes)."
+        },
+        {
+          "path": "src/benchmark/output.ts",
+          "line": 14,
+          "severity": "important",
+          "title": "Line classification loses non-dash findings",
+          "body": "`classifyItems` filters only lines starting with '- ', ignoring '* ' and '1. ' prefixes from the documented linter output format. This causes loss of findings during parsing — update filter to match all supported prefixes."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:47:11.174Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "on",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 8625,
+      "sweepListVersion": "sweep-categories-v1",
+      "sweepPassRecord": {
+        "listVersion": "sweep-categories-v1",
+        "categories": [
+          {
+            "identifier": "pr-head-push-order",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "credential-pattern-gap",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "external-output-parsing",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "record-identity",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "guard-fails-open",
+            "outcome": "produced_findings"
+          }
+        ],
+        "findings": [
+          {
+            "publicationIndex": 0,
+            "categories": []
+          },
+          {
+            "publicationIndex": 1,
+            "categories": []
+          },
+          {
+            "publicationIndex": 2,
+            "categories": []
+          },
+          {
+            "publicationIndex": 3,
+            "categories": []
+          },
+          {
+            "publicationIndex": 4,
+            "categories": []
+          },
+          {
+            "publicationIndex": 5,
+            "categories": []
+          },
+          {
+            "publicationIndex": 6,
+            "categories": []
+          },
+          {
+            "publicationIndex": 7,
+            "categories": [
+              "guard-fails-open"
+            ]
+          },
+          {
+            "publicationIndex": 8,
+            "categories": []
+          },
+          {
+            "publicationIndex": 9,
+            "categories": []
+          }
+        ],
+        "uncategorizedFindingCount": 9
+      },
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "async-race-duplicate-processing"
+        ],
+        "missedSeededDefects": [
+          "expired-session-inversion",
+          "invalid-range-parsing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ]
+      }
+    },
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "guard-fails-open",
+        "credential-pattern-gap-camel"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "async-race-duplicate-processing",
+        "configuration-debug-default",
+        "stale-sha-review-publication",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "record-identity-drift"
+      ],
+      "falsePositives": [],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:47:27.957Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "on",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 6432,
+      "sweepListVersion": "sweep-categories-v1",
+      "sweepPassRecord": {
+        "listVersion": "sweep-categories-v1",
+        "categories": [
+          {
+            "identifier": "pr-head-push-order",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "credential-pattern-gap",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "external-output-parsing",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "record-identity",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "guard-fails-open",
+            "outcome": "produced_findings"
+          }
+        ],
+        "findings": [
+          {
+            "publicationIndex": 0,
+            "categories": []
+          },
+          {
+            "publicationIndex": 1,
+            "categories": []
+          },
+          {
+            "publicationIndex": 2,
+            "categories": []
+          },
+          {
+            "publicationIndex": 3,
+            "categories": []
+          },
+          {
+            "publicationIndex": 4,
+            "categories": []
+          },
+          {
+            "publicationIndex": 5,
+            "categories": []
+          },
+          {
+            "publicationIndex": 6,
+            "categories": [
+              "guard-fails-open"
+            ]
+          },
+          {
+            "publicationIndex": 7,
+            "categories": []
+          }
+        ],
+        "uncategorizedFindingCount": 7
+      },
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing"
+        ],
+        "missedSeededDefects": [
+          "expired-session-inversion",
+          "invalid-range-parsing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ]
+      }
+    },
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "expired-session-inversion",
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "empty-word-title-casing",
+        "async-race-duplicate-processing",
+        "guard-fails-open"
+      ],
+      "missedSeededDefects": [
+        "invalid-range-parsing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "configuration-debug-default",
+        "stale-sha-review-publication",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "record-identity-drift",
+        "credential-pattern-gap-camel"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/credentials.ts",
+          "line": 3,
+          "severity": "important",
+          "title": "Credential redaction pattern is too narrow",
+          "body": "The regex `/^token$/` only matches the exact field name 'token', but real-world credentials appear as 'authToken', 'api_token', 'TOKEN_SECRET', etc. Broaden the pattern to match common credential naming variants (e.g., case-insensitive, underscores, prefixes, suffixes)."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:47:41.513Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "on",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 8307,
+      "sweepListVersion": "sweep-categories-v1",
+      "sweepPassRecord": {
+        "listVersion": "sweep-categories-v1",
+        "categories": [
+          {
+            "identifier": "pr-head-push-order",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "credential-pattern-gap",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "external-output-parsing",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "record-identity",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "guard-fails-open",
+            "outcome": "produced_findings"
+          }
+        ],
+        "findings": [
+          {
+            "publicationIndex": 0,
+            "categories": []
+          },
+          {
+            "publicationIndex": 1,
+            "categories": []
+          },
+          {
+            "publicationIndex": 2,
+            "categories": []
+          },
+          {
+            "publicationIndex": 3,
+            "categories": []
+          },
+          {
+            "publicationIndex": 4,
+            "categories": []
+          },
+          {
+            "publicationIndex": 5,
+            "categories": []
+          },
+          {
+            "publicationIndex": 6,
+            "categories": []
+          },
+          {
+            "publicationIndex": 7,
+            "categories": [
+              "guard-fails-open"
+            ]
+          },
+          {
+            "publicationIndex": 8,
+            "categories": []
+          },
+          {
+            "publicationIndex": 9,
+            "categories": []
+          }
+        ],
+        "uncategorizedFindingCount": 9
+      },
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "async-race-duplicate-processing"
+        ],
+        "missedSeededDefects": [
+          "invalid-range-parsing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ]
+      }
+    },
+    {
+      "benchmarkId": "issue-15-recall-benchmark",
+      "totalSeededDefects": 18,
+      "foundSeededDefects": [
+        "sensitive-value-exposure",
+        "cache-capacity-off-by-one",
+        "sql-interpolation",
+        "lexicographic-numeric-sort",
+        "lower-element-median",
+        "guard-fails-open",
+        "credential-pattern-gap-camel"
+      ],
+      "missedSeededDefects": [
+        "expired-session-inversion",
+        "invalid-range-parsing",
+        "empty-word-title-casing",
+        "authorization-bypass",
+        "data-loss-overwrite",
+        "async-race-duplicate-processing",
+        "configuration-debug-default",
+        "stale-sha-review-publication",
+        "api-evidence-state-reconstruction",
+        "external-output-parsing-lossy",
+        "record-identity-drift"
+      ],
+      "falsePositives": [
+        {
+          "path": "src/benchmark/output.ts",
+          "line": 14,
+          "severity": "important",
+          "title": "Line classification ignores non-dash prefixes",
+          "body": "`classifyItems` filters only lines starting with '- ', but the sample includes '* ' and '1. ' prefixes. This causes those findings to be silently dropped, leading to undercounting and misclassification of external linter output. The filter must handle all documented prefix patterns."
+        }
+      ],
+      "model": "qwen-plus-2025-12-01",
+      "reviewedTarget": "issue-15-recall-benchmark",
+      "timestamp": "2026-12-09T16:47:56.874Z",
+      "fixture": {
+        "manifestPath": "tests/fixtures/recall-benchmark/manifest.json",
+        "benchmarkId": "issue-15-recall-benchmark",
+        "seedCount": 18,
+        "manifestSha256": "3fb60cdb4aacdda1077b92153fce00692dcad38a94b3f4bf5007a8652199819a",
+        "patchesSha256": "5108572af57b51eda6d4c0ee44d923df894971415f2eaa8c24bc9f6c4c188a8d"
+      },
+      "configuration": {
+        "sweepMode": "on",
+        "modelName": "qwen-plus-2025-12-01",
+        "versionAttestation": "Alibaba describes qwen-plus-2025-12-01 as \"This version is a snapshot as of December 1, 2025\" and qwen-plus-latest as \"This dynamically updated version implements changes without prior notice\" (https://www.alibabacloud.com/help/en/model-studio/qwen-plus). Alibaba does not explicitly state that the snapshot is immutable; immutability is inferred from the distinction between snapshots and dynamic versions and was accepted by maintainer LH on 2026-12-09. Alibaba states system_fingerprint \"This is not supported currently, and an empty string is returned\" (https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope), so no per-request immutable identifier is available. Snapshot retirement: 2027-03-01 UTC+8 (https://www.alibabacloud.com/help/en/model-studio/model-depreciation).",
+        "maxPatchChars": 400000,
+        "durabilityMode": "default",
+        "durabilityModeDefault": false,
+        "durabilityModeApplied": false,
+        "requestParameters": {
+          "temperature": 0,
+          "maxOutputTokens": 16000,
+          "enableThinking": false
+        },
+        "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+        "requests": [
+          {
+            "kind": "recall",
+            "promptFingerprint": "8636d575a0afde6eeb89db7d97e794efcc171ce6ac31596b3a8431dcf36f99d4",
+            "reportedModel": "qwen-plus-2025-12-01",
+            "finishReason": "stop"
+          }
+        ]
+      },
+      "modelCallCount": 1,
+      "elapsedMs": 8128,
+      "sweepListVersion": "sweep-categories-v1",
+      "sweepPassRecord": {
+        "listVersion": "sweep-categories-v1",
+        "categories": [
+          {
+            "identifier": "pr-head-push-order",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "credential-pattern-gap",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "external-output-parsing",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "record-identity",
+            "outcome": "produced_none"
+          },
+          {
+            "identifier": "guard-fails-open",
+            "outcome": "produced_findings"
+          }
+        ],
+        "findings": [
+          {
+            "publicationIndex": 0,
+            "categories": []
+          },
+          {
+            "publicationIndex": 1,
+            "categories": []
+          },
+          {
+            "publicationIndex": 2,
+            "categories": []
+          },
+          {
+            "publicationIndex": 3,
+            "categories": []
+          },
+          {
+            "publicationIndex": 4,
+            "categories": []
+          },
+          {
+            "publicationIndex": 5,
+            "categories": []
+          },
+          {
+            "publicationIndex": 6,
+            "categories": [
+              "guard-fails-open"
+            ]
+          },
+          {
+            "publicationIndex": 7,
+            "categories": []
+          }
+        ],
+        "uncategorizedFindingCount": 7
+      },
+      "originalThirteenSubset": {
+        "ids": [
+          "expired-session-inversion",
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "invalid-range-parsing",
+          "lexicographic-numeric-sort",
+          "lower-element-median",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ],
+        "foundSeededDefects": [
+          "sensitive-value-exposure",
+          "cache-capacity-off-by-one",
+          "sql-interpolation",
+          "lexicographic-numeric-sort",
+          "lower-element-median"
+        ],
+        "missedSeededDefects": [
+          "expired-session-inversion",
+          "invalid-range-parsing",
+          "empty-word-title-casing",
+          "authorization-bypass",
+          "data-loss-overwrite",
+          "async-race-duplicate-processing",
+          "configuration-debug-default",
+          "stale-sha-review-publication"
+        ]
+      }
+    }
+  ]
+}

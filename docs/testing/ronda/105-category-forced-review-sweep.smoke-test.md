@@ -1,6 +1,10 @@
 # Smoke Test Runbook: Category-Forced Review Sweep
 
-> **2026-12-07 campaign update:** The new records and results are in [sweep-effect-evidence.md](sweep-effect-evidence.md#campaign-of-7-december-2026-121-124). All 40 requests reported the requested dated model, but no provider attestation of an immutable hosted artifact was found. The 30 runs were individually invoked and assembled, which does not satisfy this runbook’s run-position pairing procedure. AC8 and AC9 remain unchecked and this runbook remains **NOT SIGNED OFF**. The figures below describe the 29 September campaign.
+> **Historical 2026-12-07 campaign update:** The new records and results are in [sweep-effect-evidence.md](sweep-effect-evidence.md#campaign-of-7-december-2026-historical-121-124). All 40 requests reported the requested dated model, but no provider attestation of an immutable hosted artifact was found. The 30 runs were individually invoked and assembled, which does not satisfy this runbook’s run-position pairing procedure. AC8 and AC9 remained unchecked at that time. The figures below describe the 29 September campaign.
+
+> **2026-12-09 campaign:** [Paired evidence](sweep-effect-evidence.md#paired-campaign-of-9-december-2026-121) meets AC8/AC9 on the maintainer-accepted inference described there; this runbook is **SIGNED OFF** on that stated basis. The provider has not explicitly guaranteed immutability.
+
+> **Historical spend:** USD 0.161628 is a non-conservative estimate because actual input usage was not captured. It does not establish compliance with the spending limits; LH will verify actual spend using Alibaba usage. This does not change the paired-comparison sign-off.
 
 **Feature**: Category-forced review sweep, scoped on real-PR evidence
 **Spec**: [`../../specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md`](../../specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md)
@@ -196,96 +200,82 @@ asserts both cases; this step exercises the pre-publication one directly.
 invisible), the clean precision fixture stays clean, and no real credential
 value appears in any fixture or output.
 
+### Paired campaign procedure (#121)
+
+Use one `--paired-suite` invocation for all three fixture legs. It alternates off and on at each
+run position, writes both arms and any partial failure to one JSON file, and
+stops on a failure. Use the same attestation and budget ledger for all three
+legs. The ledger must already exist as a JSON object with an empty `calls`
+array in a private file under `/tmp`. Each request reserves UTF-8 input bytes
+plus 1,024 chat-framing tokens and the output-token cap before dispatch. This
+input bound assumes byte-based tokenization and at most 1,024 framing tokens;
+the endpoint must satisfy those assumptions. The ledger reconciles provider
+input and output usage, and stops if input usage exceeds the bound. Missing usage
+or a failed request keeps at least the reservation, which is not necessarily the
+actual charge. When valid input and output usage are both available on an
+over-cap or reasoning failure, the ledger records them and the greater of their
+cost and the reservation. Failed or uncertain entries prevent reuse of the
+ledger. Never run two campaign invocations concurrently with the same ledger;
+serialization applies within one invocation only. The guard checks that the finish reason is present, not that it is `stop`; the operator must inspect it before accepting results. Invalid responses retain the reservation and record any usable token counts, including reported input above the assumed bound.
+The allowance is an operational assumption, not a provider guarantee. Alibaba
+documents [chat-template overhead](https://www.alibabacloud.com/help/en/model-studio/text-generation)
+and [input/output usage fields](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions),
+but does not establish a 1,024-token maximum for this hosted snapshot. A bound
+violation is detectable only after a billed call and cannot undo an overrun.
+The ledger assumes the international endpoint's first input-price tier for
+`qwen-plus-2025-12-01`: USD 0.40 per million input tokens and USD 4 per million
+output tokens (the thinking-mode rate), as listed in
+[Alibaba's model pricing](https://www.alibabacloud.com/help/en/model-studio/model-pricing).
+The operator must confirm the endpoint, tier and current prices before running
+the campaign; a different region or higher rate invalidates the budget bound.
+The output reservation additionally assumes thinking is disabled and that the
+requested output cap bounds all billable output, including any reasoning. If
+the provider violates these assumptions or reports output usage above the cap,
+the recorded amount can understate the charge; stop and verify provider
+usage before any further campaign.
+The output cap is 16,000 answer tokens with thinking explicitly disabled;
+both settings are recorded in both configurations. `--expected-model` selects the
+campaign model and requires every provider-reported identity to match it.
+Budgeted requests within each run are serialized, including precision fixtures;
+queue time counts against that run’s single pass deadline. A manifest with more
+precision fixtures may therefore time out more often, so compare failure and
+timing patterns across arms before admitting the evidence. Inspect every request's reported model and finish
+reason, including truncation, before determining admissibility. Never resume an
+uncertain or partial campaign as if it were complete.
+
+```bash
+npx tsx src/cli/recall-benchmark.ts --paired-suite --runs 5 \
+  --expected-model qwen-plus-2025-12-01 --version-attestation "<recorded basis>" \
+  --budget-ledger /tmp/ronda-121-paired-budget.json \
+  --output-file docs/testing/ronda/sweep-paired
+```
+
+The output prefix creates extended, original-thirteen and precision files;
+each contains both arms. The historical separate-arm invocations do not establish pairing.
+
 ### Step 8: Recall and variance campaign
 
 **Maps to**: Acceptance Criterion 8
 
-1. Run the benchmark at least 5 times with the sweep off and at least 5 times
-   with the sweep on, against the same target, immutable model version, and
-   configuration apart from the sweep setting, on the extended fixture. Each
-   configuration is one command, writing its own file:
+1. Run the single paired suite above with at least five runs per arm. It runs
+   the extended, original-thirteen control and precision legs in sequence,
+   alternating off/on at each run position. The same attestation applies to
+   all arms and is recorded when each run is written.
+2. Record all results from the three suite files in
+   `docs/testing/ronda/sweep-effect-evidence.md`; do not hand-assemble arms.
 
-   ```bash
-   set -euo pipefail
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode off --runs 5 \
-     --version-attestation "<the recorded basis>" \
-     --output-file docs/testing/ronda/sweep-off-extended.json
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode on --runs 5 \
-     --version-attestation "<the recorded basis>" \
-     --output-file docs/testing/ronda/sweep-on-extended.json
-   ```
-
-   Pass the **same** `--version-attestation` value on both arms, and on every
-   later leg: the attestation is part of the `configuration` block, so an
-   attestation present on one arm and absent on the other makes the pair differ
-   in a second field and its comparison inadmissible. Omitting it leaves the
-   version unattested at write time, which is the inconclusive case — it cannot
-   be repaired afterwards by editing the file.
-
-   The `set -euo pipefail` line is required, not decorative: each block writes
-   committed evidence files, so without it a failing arm would be masked by the
-   second arm succeeding, and the campaign would be recorded as complete while
-   one configuration's evidence is absent or truncated. `-e` is the part that
-   carries the guard for these literal command lines: the runner already exits
-   non-zero when any run of a campaign is recorded as a failure (its
-   record-and-continue policy writes the array, failure records included, before
-   exiting), so `-e` is what makes that non-zero exit **halt the block** — the
-   second arm does not run, the operator sees the stop, and the partial file that
-   is already on disk is read as partial rather than passed over by a succeeding
-   command. `-u` is the operator's safeguard when they substitute a shell
-   variable for the attestation basis — the quoted placeholder above is literal
-   text and is passed through as written, so `-u` bites only on a block the
-   operator has parameterized, where it stops an unset basis rather than writing
-   an unattested file.
-
-2. Repeat the same paired runs against the committed pre-extension snapshot
-   (original-thirteen subset control) — `--manifest` and `--patches` point at
-   `tests/fixtures/recall-benchmark/original-thirteen/`, created in
-   implementation step 10 by copying `manifest.json` and `patches.json` before
-   the five new seeds were added — each configuration writing its own file:
-
-   ```bash
-   set -euo pipefail
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode off --runs 5 \
-     --version-attestation "<the recorded basis>" \
-     --manifest tests/fixtures/recall-benchmark/original-thirteen/manifest.json \
-     --patches tests/fixtures/recall-benchmark/original-thirteen/patches.json \
-     --output-file docs/testing/ronda/sweep-off-original-thirteen.json
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode on --runs 5 \
-     --version-attestation "<the recorded basis>" \
-     --manifest tests/fixtures/recall-benchmark/original-thirteen/manifest.json \
-     --patches tests/fixtures/recall-benchmark/original-thirteen/patches.json \
-     --output-file docs/testing/ronda/sweep-on-original-thirteen.json
-   ```
-3. Record everything in `docs/testing/ronda/sweep-effect-evidence.md`, assembled
-   from those output files — no run is hand-transcribed.
-
-Each run record carries `fixture` (resolved manifest path, `benchmarkId`, seed
-count, manifest and patch content hashes) and `configuration` (effective
-`sweepMode`, each inference request's own provider-reported model identity
-alongside the configured model name, the version-attestation basis, config
-values, prompt fingerprint) blocks. A `--runs 5` file holds an **array** of five
-such records, one per run; a single-run invocation holds one summary object
-instead, so an existing consumer of the single-run summary still reads it
-unchanged.
-If a run fails mid-campaign, its array position holds a **failure record**
-instead of a run record: it carries the same `runIndex` and `fixture` /
-`configuration` blocks but a `failure` block (`reason`, redacted message,
-whether it was the pass deadline that aborted it) in place of every recall,
-per-category, and cost field, and the campaign keeps running so the array still
-holds one entry per attempted run. The command exits non-zero when any run
-failed, so check the exit code before reading a file as a clean campaign — a
-file whose entries all carry recall fields is a complete campaign; a file with
-any `failure` entry is partial evidence and is recorded as such, never dropped.
-Confirm before writing the evidence doc: the sweep-off and sweep-on files for a
-given leg have **equal** `fixture` blocks and `configuration` blocks differing
-only in `sweepMode` — that is what proves the arms differ only by the sweep
-setting. The original-thirteen files share the extended fixture's `benchmarkId`
-(the snapshot is a byte-identical copy) but must differ by path and content
-hash; if they do not, the control ran against the wrong inputs. On the model
+Each suite file is an object with `off` and `on` arrays, one record per
+attempted run. A failure record carries the fixture and configuration and the
+redacted failure detail. The suite writes the partial file and stops at the
+first failure; an unsettled request also stops it. Treat a partial file as
+partial evidence and never silently discard attempted runs. Compare the two
+arrays by position: each pair must have equal fixture and configuration blocks
+apart from `sweepMode`. The original-thirteen leg uses its own manifest and
+patch hashes and shares the benchmark ID with the extended fixture.
+On the model
 identity: read each request's own reported value from the record, never the
 configured alias and never a single value carried over from another request —
-the alias is mutable, and the precision fixtures run concurrently, so a
+the alias is mutable, and unbudgeted precision fixtures can run concurrently, so a
 shared-client "last response" value can belong to a different fixture. A block
 that restates the alias, omits the field, or shows differing reported values
 across the run set is the case this check exists to catch: record it as
@@ -328,29 +318,11 @@ carry it.
 
 **Maps to**: Acceptance Criteria 9, 10
 
-1. Run the precision fixtures the same number of times as the recall runs,
-   sweep off and sweep on, under the same effective review configuration and
-   the same real model — the same commands as Step 8 plus `--quality`, each
-   writing its own file:
-
-   ```bash
-   set -euo pipefail
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode off --runs 5 --quality \
-     --version-attestation "<the recorded basis>" \
-     --output-file docs/testing/ronda/sweep-off-precision.json
-   npx tsx src/cli/recall-benchmark.ts --sweep-mode on --runs 5 --quality \
-     --version-attestation "<the recorded basis>" \
-     --output-file docs/testing/ronda/sweep-on-precision.json
-   ```
-
-   Do **not** pass `--precision-response-file`: that option is a fixture-only
-   shortcut that feeds a canned response straight to the classifier and never
-   calls the model, so a run using it measures nothing about precision under
-   the recorded model and configuration. The precision campaign must run
-   inference, which is what `--quality` alone does with the model credential
-   already required by the Prerequisites.
-
-2. Read the unexpected-finding counts and per-fixture clean status.
+1. The paired suite above runs the precision fixtures with the same sample
+   count and effective review configuration as the recall legs. It does not
+   use `--precision-response-file`, which would bypass model inference.
+2. Read unexpected-finding counts and per-fixture clean status from its
+   precision file.
 
 **Expected result**: Sweep-on unexpected findings are attributed to their
 category (or categories, or uncategorized) from the per-category record;
@@ -431,18 +403,8 @@ Each checkbox maps to an acceptance criterion from the spec.
       passes say neither.
 - [x] AC4/AC5/AC6/AC7: recorded list fields, counting unit, complete candidate
       accounting, single current version, revision history.
-- [ ] AC8: committed recall/variance evidence with per-run figures, spread,
-      standard deviation, non-comparable baseline label, sample count ≥ 5.
-      **Not met.** The figures are committed on the dated provider snapshot
-      `qwen-plus-2025-12-01`, but AC8 requires both arms to share an immutable
-      model version, and the operator's recorded basis says the snapshot's
-      frozen status rests on the provider's naming and is not independently
-      verified. Open until the endpoint's pin is attested.
-- [ ] AC9: paired precision evidence with category attribution for sweep-on
-      and the strict regression result. **Not met**, for the same reason as
-      AC8. The strict result is computed as NOT REGRESSED and reported as inconclusive (0 unexpected findings
-      on both arms, `harmless-session-refactor` clean in 5 of 5 runs each), but
-      it is not a same-configuration comparison.
+- [x] AC8: paired recall and variance evidence recorded on the maintainer-accepted snapshot basis; five runs per arm, per-run and per-defect results, subset and fresh control in the evidence.
+- [x] AC9: paired precision evidence and category attribution recorded; both arms clean, strict result NOT REGRESSED.
 - [x] AC10: no manufactured finding per category; clean pass stays clean.
 - [x] AC11: model calls and elapsed time per pass for both configurations,
       compared against the recorded per-PR figures.
@@ -482,7 +444,7 @@ The following seed data must be present:
 | Sweep never runs with `RONDA_SWEEP_MODE` set | The effective value resolved to a recognized off value, or the value was unrecognized (recorded in the logs) | Check the logs' unrecognized-enablement record; use a recognized on/off value. Note an empty or whitespace-only value at a higher-precedence source is **not** a cause: AC18 defers it to the next non-empty source, so the sweep still runs when that source resolves to `on` |
 | `sweep-did-not-run` in logs with a valid-looking list | The list fails AC19 validation (duplicate identifier, blank field, zero count) | Read the logged reason and fix the list file |
 | Per-category record on logs but not the check run | The pass's check-run write produced no review-outcome check run (failure or superseded path) | Expected AC1 behavior — not a bug |
-| Campaign runs fail mid-way | Model outage or rate limiting | Keep the emitted file: the failed run left a **failure record** at its array position (with its `failure.reason` and redacted message) and the other runs are intact, so the campaign is partial, not lost. Record the partial results with timestamps and the failure reason in the evidence doc; never silently drop attempted runs from the evidence. If the comparison needs a complete set, **re-run the whole campaign leg** with the same command — the driver exposes `--runs` and `--output-file` only, with no run-index, resume, append, or merge operation, so there is no supported way to re-run individual positions and hand-combining outputs would break run-position pairing. Write the new file to a distinct path and keep the partial one alongside it A run recorded with `failure.unsettledAfterDeadline: true` stops the campaign: its request was still in flight after the grace period, so no later run starts, the file holds records only up to that run, and the exit code is non-zero. Re-run the whole leg once the endpoint is healthy. |
+| Campaign runs fail mid-way | Model outage or rate limiting | Keep the emitted file: the failed run left a **failure record** at its array position (with its `failure.reason` and redacted message) and the other runs are intact, so the campaign is partial, not lost. Record the partial results with timestamps and the failure reason in the evidence doc; never silently drop attempted runs from the evidence. The paired suite stops at the first failure and retains the partial file; do not hand-combine runs or retry without the required operator authorization. An unsettled request also stops the suite. |
 
 ---
 
@@ -490,29 +452,19 @@ The following seed data must be present:
 
 - Steps 8–10 need a real model credential and are operator-run; their results
   are committed evidence, not CI.
-- The model identity is a provider-published dated snapshot
-  (`qwen-plus-2025-12-01`), reported identically on every request. Its frozen
-  status is not independently verified: the recorded attestation says it rests
-  on the provider's dated-snapshot naming, and no provider-signed attestation
-  or artifact hash exists. No same-configuration claim is made, and AC8 and AC9
-  stay open on that point.
-- The campaign is 5 runs per arm. It observed seed-level movements in both
-  directions (notably `guard-fails-open`, 0 of 10 sweep-off 18-seed runs against
-  10 of 10 sweep-on, and `sensitive-value-exposure`, 15 of 15 sweep-off runs
-  against 2 of 15 sweep-on), not attributed effects, and no consistent overall
-  variance or elapsed-time difference; the sweep-on mean recall is lower on all
-  three legs, which the pairing's inadmissibility and run-to-run variation leave
-  unattributed. It cannot rule small effects in or out, and recall figures count
-  only findings the lexical matcher credits (all 13 `sensitive-value-exposure`
-  sweep-on misses, and most `credential-pattern-gap-camel` and
-  `external-output-parsing-lossy` misses, coincide with same-file unmatched
-  findings).
-- The six campaign legs appear to have run concurrently (first records within
-  6 ms), so the elapsed-time figures were likely taken under shared load.
+- The provider describes a dated snapshot but does not explicitly guarantee
+  immutability or provide an artifact hash. LH accepted the inference from the
+  snapshot/dynamic distinction on 2026-12-09; AC8 and AC9 use that disclosed
+  basis, with no independent per-request immutable identifier.
+- Five runs per arm cannot resolve small effects. Recall counts only findings
+  credited by the lexical matcher; differences are not attributed to the sweep.
+- The 29 September and 7 December campaigns are historical and retain their own
+  pairing and attestation limitations. Their timing and seed-level results do
+  not describe the 9 December paired suite.
 - The benchmark never applies the durability mode: `durabilityMode` and
   `durabilityModeDefault` are recorded configuration values, and every record
   carries `durabilityModeApplied: false`.
-- This campaign replaces an earlier set (run at `0542d9e`) whose fixture pinned
+- The 29 September campaign replaced an earlier set (run at `0542d9e`) whose fixture pinned
   the `external-output-parsing-lossy` patch before it was rewritten; in that set
   the seed's defect was not in its patch and the seed was found in 0 of the 20
   runs that contain it. The set before it was superseded likewise for
@@ -525,13 +477,27 @@ The following seed data must be present:
 
 ## Sign-off
 
+The current sign-off uses the 9 December 2026 paired suite at runner commit
+`0eb7b11`, using the earlier character-based ledger without input-usage reconciliation, recorded in [extended](sweep-2026-12-09-paired-extended.json),
+[original-thirteen](sweep-2026-12-09-paired-original-thirteen.json), and
+[precision](sweep-2026-12-09-paired-precision.json) files. Steps 8–10 in the
+results table below refer to that suite. The deterministic checks were rerun
+on 10 December at `3a045e1d49ed7e1066c8b025b7430af059393e02`: the full
+local suite passed 897/897, including the fixture and evidence credential scans.
+The offline Step 7 fixture-response run found 17 of 18 seeds, missed
+`invalid-range-parsing`, had zero false positives, and kept the precision
+fixture clean with zero false positives. No provider was called.
+The subsequent changes affect documentation only; the cited commit is the final code commit, avoiding a self-referential documentation commit.
+
+### Historical 29 September test provenance
+
 Executed 2026-09-29 against the feature, not against the evidence pull request
 that carries this runbook. Tested commit: `5d4b413e41cb95be6c9effab18ecd21b108a2be3`
 on `feature/105-category-forced-review-sweep` (#118). Steps 1-7 and 11-12 are
 deterministic and were re-run at that commit, in a worktree of it; the suite
 counts and the fixture-response figures below are that commit's (the full
-`npm test` run there: 491 pass / 0 fail). Steps 8-10 need a real model
-credential and were recorded as committed evidence: the six `sweep-*.json`
+`npm test` run there: 491 pass / 0 fail). The historical Steps 8-10 needed a real model
+credential and were recorded as historical evidence: the six `sweep-*.json`
 campaign files beside this runbook, 30 runs (5 per file) on the pinned provider
 snapshot `qwen-plus-2025-12-01`, run on 2026-09-29 between 2026-09-29T11:09:27.506Z and
 2026-09-29T11:10:50.133Z. Their driver was `5d4b413`, the tested commit itself, so the
@@ -552,10 +518,9 @@ hashes match #118's fixtures, not the ones on `develop`.
 
 The evidence pull request (the follow-up that re-records the campaign against
 the reworked `external-output-parsing-lossy` seed) ships documents and data
-only, so its own head has nothing for these steps to execute. This sign-off
-attests the tested commit above; it is not current-head evidence for the
-evidence pull request, and a change to the feature after that commit needs the
-deterministic steps re-run and this line updated.
+only, so its own head has nothing for these steps to execute. That historical sign-off attested the tested commit above, not the later
+evidence pull request. The current deterministic rerun and its tested commit
+are recorded at the start of this sign-off section.
 
 | Step | Result (Pass/Fail/Skip) | Notes |
 | --- | --- | --- |
@@ -565,27 +530,11 @@ deterministic steps re-run and this line updated.
 | 4 | Pass | Malformed list degrades to a non-sweep review without failing the pass; `tests/unit/review/sweep-categories.test.ts` 25 pass / 0 fail, plus the degradation arms of `run-review-pass`. |
 | 5 | Pass | Passes ending before the review request emit no sweep metadata; `run-review-pass` 44 / 0. |
 | 6 | Pass | Terminal failure after the review request records `not_determined` on the logs only; `run-review-pass` 44 / 0. |
-| 7 | Pass | Extended fixture is 18 seeds; the fixture-response run (`--response-file tests/fixtures/recall-benchmark/model-responses/passing.json --quality --precision-response-file tests/fixtures/recall-benchmark/model-responses/precision-clean.json`) at `5d4b413` reports `totalSeededDefects: 18`, found 17, missed 1 (`invalid-range-parsing`), false positives 0 - every seed found or missed, none invisible, and the five new seeds are all classified (the rewritten `external-output-parsing-lossy` patch and the updated fixture response leave these figures as they were at `0542d9e`). Clean precision fixture `harmless-session-refactor` stays clean (`clean: true`, 0 false positives). Credential scan: the repository's executable scan (`scanForCredentials`, run by the recall-benchmark tests `committed benchmark fixtures carry no real credential values` and `committed sweep evidence artifacts carry no real credential values`) passes at `5d4b413`, run in a worktree of that commit with this branch's `docs/testing/ronda/` files in place of its own, over the fixture tree and the nine committed sweep evidence artifacts, which include the six campaign records and both evidence documents: no hit outside the non-functional canary allowlist; `tests/unit/cli/recall-benchmark.test.ts` 60 pass / 0 fail. |
-| 8 | Incomplete | Both arms 5 / 5 runs on every leg, zero failure records. Recall off-extended 0.389-0.500 / pop-SD 0.0444, on-extended 0.389-0.611 / pop-SD 0.0889; original-thirteen control off 0.462-0.769 / pop-SD 0.1020, on 0.385-0.692 / pop-SD 0.1020. Paired arms differ only by `sweepMode`; `fixture` blocks equal across arms; every record carries `durabilityModeApplied: false` (the configured durability mode is not applied by the benchmark). All 40 requests report `qwen-plus-2025-12-01`, one identical attestation on all 30 records ("frozen-artifact status rests on the provider's dated-snapshot naming and is not independently verified"). The pairing is not admissible as a same-configuration comparison: frozen status is not independently verified, so AC8 is not met. Result: inconclusive, and no effect is claimed (mean recall difference sweep on minus sweep off −0.011111 extended, −0.076923 control, −0.044444 on the precision legs' recall pass, so lower on all three as observed, with per-run ranges overlapping or touching and 5 runs unable to resolve small effects); the largest seed-level movements observed are `guard-fails-open` 0 of 10 sweep-off against 10 of 10 sweep-on and `sensitive-value-exposure` 15 of 15 against 2 of 15 (all 13 sweep-on misses carry a same-file unmatched finding), then the harder credential seed `credential-pattern-gap-camel` 1 of 10 against 8 of 10 and the rewritten `external-output-parsing-lossy` seed 0 of 10 against 3 of 10, all of which model drift between the arms could explain. |
-| 9 | Incomplete | Both precision arms 5 / 5 runs, zero failure records. Every run: `harmless-session-refactor` clean, `falsePositiveCount` 0; sweep-on runs record `sweepListVersion: sweep-categories-v1`. Strict no-tolerance test: clause 1 (total unexpected findings) sweep-on 0 against sweep-off 0, not `>`, does not fire; clause 2 (fixture clean in every sweep-off run but not in every sweep-on run) 5 of 5 against 5 of 5, does not fire. Result computed as NOT REGRESSED and reported as inconclusive: the arms carry no same-configuration claim (same basis as Step 8), so AC9 is not met. The recall pass's own false positives (sweep-off 13, sweep-on 8 on the precision legs) are a different field and do not enter the test. |
-| 10 | Pass | Model calls per pass 1 (recall legs) and 2 (precision legs), identical on both configurations (paired difference 0). Elapsed mean per pass, sweep off / sweep on: extended 20.2 s / 15.9 s, original-thirteen 12.2 s / 13.1 s, precision 16.7 s / 14.5 s (paired means −4240.6, +961.2, −2168.6 ms, mixed in sign across the legs and within each leg; the extended and control means are smaller than the spread of their own paired differences and the precision-leg mean is not: no consistent elapsed difference, inconclusive; the six legs appear to have run concurrently, first records within 6 ms, so figures are likely under shared load). The recorded cost baseline holds no Ronda pass cost, so there is no baseline figure to compare against. No cost ceiling stated. |
+| 7 | Pass | Offline fixture-response run at `3a045e1d49ed7e1066c8b025b7430af059393e02`: 18 seeds, 17 found, `invalid-range-parsing` missed, zero false positives; `harmless-session-refactor` clean with zero false positives. The full suite at the same commit passed 897/897 including fixture and evidence credential-pattern scans. |
+| 8 | Pass | The 2026-12-09 paired suite recorded five runs per arm per leg, 40 matching reported identities and no truncations. Configuration and fixture blocks match except for sweepMode; immutable status rests on the disclosed inference accepted by LH. See the current evidence for per-run recall, per-defect counts and population SD. |
+| 9 | Pass | Five paired precision runs per arm; all clean, zero unexpected findings, strict result NOT REGRESSED. The same maintainer-accepted model basis applies; category list sweep-categories-v1. |
+| 10 | Pass | New paired suite recorded one call per recall pass and two per precision pass in both arms; paired difference zero. Per-run elapsed values and paired means appear in current evidence. No per-PR Ronda pass cost exists in the recorded baseline. |
 | 11 | Pass | `sweep-categories.json` carries all seven fields per category, the counting-unit statement (finding instances, not distinct defects), 7 excluded candidates with rationale, 7 below-boundary sub-themes, one current version `sweep-categories-v1` activated 2026-09-27 with one initial revision-history entry. |
 | 12 | Pass | Tier `fixture_only`, counted pull requests `0`, list version `sweep-categories-v1`; independence caveat, own-repository label, adjudication and terminal-miss code values, and all transition rules present. `tests/unit/testing/evidence-records.test.ts` 16 pass / 0 fail. AC15's real-PR tier is deferred by construction. |
 
-**Result: NOT SIGNED OFF.** Steps 1-7 and 10-12 pass; none failed or was
-skipped. Steps 8 and 9 ran to completion and their records are committed, but
-they are recorded as incomplete: AC8 and AC9 require the two arms to share an
-immutable model version. Every request in the campaign reports the same dated
-provider snapshot `qwen-plus-2025-12-01` and the arms differ only in
-`sweepMode`, but the operator's recorded basis says the snapshot's frozen status
-rests on the provider's naming and is not independently verified, and the
-runbook admits the comparison only when the operator has recorded that the
-endpoint pins a frozen artifact. AC8 and AC9 stay open until an operator or
-provider attestation of that pin is recorded. Until then every between-arm
-comparison is inconclusive: the campaign observed no consistent difference in
-overall variance or elapsed time, a lower sweep-on mean recall on all three legs
-that model drift or run-to-run variation could explain, seed-level movements in
-both directions (notably `guard-fails-open` up and `sensitive-value-exposure`
-down) that model drift between the arms could equally explain, and a strict
-precision test that computes as NOT REGRESSED (0 against 0 unexpected
-findings). None of it is a claimed effect or benefit.
+**Result: SIGNED OFF.** Steps 1–12 pass on the recorded evidence. AC8 and AC9 use the 2026-12-09 paired campaign and LH's explicitly accepted inference that the dated snapshot is frozen; Alibaba does not explicitly guarantee immutability, and no artifact hash or per-request fingerprint is available. The campaign has no truncations and does not establish a causal sweep effect. Historical results above retain their original limitations.

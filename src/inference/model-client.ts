@@ -24,6 +24,9 @@ export interface ModelRequest {
 export interface ModelCompletion {
   content: string;
   reportedModel?: string;
+  finishReason?: string;
+  promptTokens?: number;
+  completionTokens?: number;
 }
 
 export interface ModelClient {
@@ -39,14 +42,16 @@ export type ModelClientFailureReason =
 /** Thrown by a `ModelClient` implementation; `runReviewPass` maps `reason` directly to a `FailureReason`. */
 export class ModelClientError extends Error {
   readonly reason: ModelClientFailureReason;
+  readonly usage?: { promptTokens?: number; completionTokens?: number; reasoningTokens?: number };
 
   constructor(
     reason: ModelClientFailureReason,
     message: string,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; usage?: { promptTokens?: number; completionTokens?: number; reasoningTokens?: number } },
   ) {
     super(message, options);
     this.name = "ModelClientError";
     this.reason = reason;
+    this.usage = options?.usage;
   }
 }
