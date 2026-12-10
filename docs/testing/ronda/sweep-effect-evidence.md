@@ -76,7 +76,7 @@ The precision fixture `harmless-session-refactor` was clean in all five runs in 
 | original-thirteen | [6231, 6490, 7364, 6497, 9015] | [8018, 6582, 6255, 6482, 6867] | -278.6 | 1/1 |
 | precision | [7633, 8775, 10812, 7835, 10084] | [8698, 9176, 9459, 10015, 7872] | 16.2 | 2/2 |
 
-No cost ceiling applies under AC11; the separate operator spending limits controlled this campaign. The paired model-call difference is zero on every leg. No per-PR Ronda pass cost is available in the historical convergence baseline, so no comparison to it is possible. The sample is small and supports no causal sweep-effect claim.
+No cost ceiling applies under AC11. The separate operator spending limits were enforced against the non-conservative estimate described above; compliance remains unverified pending LH's provider-usage check. The paired model-call difference is zero on every leg. No per-PR Ronda pass cost is available in the historical convergence baseline, so no comparison to it is possible. The sample is small and supports no causal sweep-effect claim.
 
 ## Regression-gate status (AC17)
 
