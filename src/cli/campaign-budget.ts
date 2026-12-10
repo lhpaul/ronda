@@ -12,6 +12,11 @@ const MAX_CAMPAIGN_USD = 0.50;
 // Reserve an additional 1,024 tokens for chat framing and special tokens.
 const INPUT_FRAMING_ALLOWANCE_TOKENS = 1_024;
 
+/** Independently enforces the per-call and cumulative post-response limits. */
+export function campaignCostExceeded(callCost: number, totalCost: number): boolean {
+  return callCost > MAX_CALL_USD || totalCost > MAX_CAMPAIGN_USD;
+}
+
 /** Conservative campaign ledger: in-flight and failed requests retain their reservation. */
 export function budgetModel(model: ModelClient, path: string, expectedModel: string): ModelClient {
   let tail = Promise.resolve();
@@ -77,7 +82,7 @@ export function budgetModel(model: ModelClient, path: string, expectedModel: str
         entry.promptTokens = completion.promptTokens;
         entry.outputChars = completion.content.length;
         entry.completionTokens = completion.completionTokens;
-        const budgetExceeded = entry.cost > MAX_CALL_USD || ledger.calls.reduce((sum, call) => sum + call.cost, 0) > MAX_CAMPAIGN_USD;
+        const budgetExceeded = campaignCostExceeded(entry.cost, ledger.calls.reduce((sum, call) => sum + call.cost, 0));
         const inputBoundExceeded = (completion.promptTokens ?? 0) > inputTokenBound;
         const identityMismatch = completion.reportedModel !== expectedModel;
         entry.status = budgetExceeded || inputBoundExceeded || identityMismatch ? "failed" : "complete";

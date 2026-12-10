@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { budgetModel } from "../../../src/cli/campaign-budget.js";
+import { budgetModel, campaignCostExceeded } from "../../../src/cli/campaign-budget.js";
 import { ModelClientError, type ModelClient } from "../../../src/inference/model-client.js";
 
 function ledger(initial: unknown = { calls: [] }): string {
@@ -13,6 +13,13 @@ function ledger(initial: unknown = { calls: [] }): string {
 }
 const request = { systemPrompt: "hello", userPrompt: "world" };
 const signal = new AbortController().signal;
+
+test("post-response call and total caps have independent boundaries", () => {
+  assert.equal(campaignCostExceeded(0.101, 0.101), true);
+  assert.equal(campaignCostExceeded(0.1, 0.101), false);
+  assert.equal(campaignCostExceeded(0.09, 0.501), true);
+  assert.equal(campaignCostExceeded(0.09, 0.5), false);
+});
 
 test("budget reserves before calling and records truncation and conservative usage", async () => {
   const path = ledger();

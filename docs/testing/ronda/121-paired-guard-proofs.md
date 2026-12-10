@@ -19,25 +19,25 @@ The observed run exited zero and printed:
 
 | Isolated violation | Guard location | Planted | Corrected |
 | --- | --- | --- | --- |
-| ledger calls type | src/cli/campaign-budget.ts:28 | rejected | accepted |
-| ledger non-finite cost | src/cli/campaign-budget.ts:28 | rejected | accepted |
-| ledger negative cost | src/cli/campaign-budget.ts:28 | rejected | accepted |
-| uncertain ledger | src/cli/campaign-budget.ts:31 | rejected | accepted |
-| failed ledger | src/cli/campaign-budget.ts:31 | rejected | accepted |
-| per-call reservation | src/cli/campaign-budget.ts:38 | rejected | accepted |
-| total reservation | src/cli/campaign-budget.ts:38 | rejected | accepted |
-| missing input usage | src/cli/campaign-budget.ts:70 | rejected | accepted |
-| negative input usage | src/cli/campaign-budget.ts:70 | rejected | accepted |
-| missing token usage | src/cli/campaign-budget.ts:71 | rejected | accepted |
-| negative token usage | src/cli/campaign-budget.ts:71 | rejected | accepted |
-| excess token usage | src/cli/campaign-budget.ts:61 | rejected | accepted |
-| missing finish reason | src/cli/campaign-budget.ts:73 | rejected | accepted |
-| empty finish reason | src/cli/campaign-budget.ts:73 | rejected | accepted |
-| whitespace finish reason | src/cli/campaign-budget.ts:73 | rejected | accepted |
-| post-call cost | src/cli/campaign-budget.ts:80 | rejected | accepted |
-| post-total cost | src/cli/campaign-budget.ts:80 | rejected | accepted |
-| input bound exceeded | src/cli/campaign-budget.ts:81 | rejected | accepted |
-| model identity | src/cli/campaign-budget.ts:82 | rejected | accepted |
+| ledger calls type | src/cli/campaign-budget.ts:33 | rejected | accepted |
+| ledger non-finite cost | src/cli/campaign-budget.ts:33 | rejected | accepted |
+| ledger negative cost | src/cli/campaign-budget.ts:33 | rejected | accepted |
+| uncertain ledger | src/cli/campaign-budget.ts:36 | rejected | accepted |
+| failed ledger | src/cli/campaign-budget.ts:36 | rejected | accepted |
+| per-call reservation | src/cli/campaign-budget.ts:43 | rejected | accepted |
+| total reservation | src/cli/campaign-budget.ts:43 | rejected | accepted |
+| missing input usage | src/cli/campaign-budget.ts:75 | rejected | accepted |
+| negative input usage | src/cli/campaign-budget.ts:75 | rejected | accepted |
+| missing token usage | src/cli/campaign-budget.ts:76 | rejected | accepted |
+| negative token usage | src/cli/campaign-budget.ts:76 | rejected | accepted |
+| excess token usage | src/cli/campaign-budget.ts:66 | rejected | accepted |
+| missing finish reason | src/cli/campaign-budget.ts:78 | rejected | accepted |
+| empty finish reason | src/cli/campaign-budget.ts:78 | rejected | accepted |
+| whitespace finish reason | src/cli/campaign-budget.ts:78 | rejected | accepted |
+| post-call cost | src/cli/campaign-budget.ts:17 | rejected | accepted |
+| post-total cost | src/cli/campaign-budget.ts:17 | rejected | accepted |
+| input bound exceeded | src/cli/campaign-budget.ts:86 | rejected | accepted |
+| model identity | src/cli/campaign-budget.ts:87 | rejected | accepted |
 | reasoning content | src/inference/openai-compatible-client.ts:116 | rejected | accepted |
 | reasoning tokens | src/inference/openai-compatible-client.ts:116 | rejected | accepted |
 | missing ledger | src/cli/recall-benchmark.ts:1617 | rejected | accepted |
@@ -64,9 +64,22 @@ does not attest an invoice or establish a causal sweep effect.
 The over-cap unit test additionally asserts that the early rejection records
 the usage and marks the ledger failed, distinguishing it from the later usage
 validation with the same error message.
+The two post-response cost plants call the same pure predicate used by the
+ledger. The per-call case changes only the call cost from USD 0.101 to 0.100
+while the total stays at USD 0.101; the total case changes only the total from
+USD 0.501 to 0.500 while the call stays at USD 0.090. Testing this predicate
+directly isolates the two limits: under the preceding reservation, input and
+output bounds, either post-response overrun requires another bound to fail.
+
+For PR-Agent's `Unsafe Cast`, `runOneCampaignRun` is private and both call
+sites are reached through `runBenchmarkCampaign`. That entry point rejects a
+paired run without a nonblank `expectedModel` or ledger, and rejects either
+option on an unpaired run before model creation. Paired-suite legs pass through
+the same validation. The cast itself has no runtime effect; the entry guard
+provides the validation.
 
 The dogfood finding `03cce7c925f7` does not describe the current bound:
-`campaign-budget.ts:34` calculates it with `Buffer.byteLength` for both inputs,
+`campaign-budget.ts:39` calculates it with `Buffer.byteLength` for both inputs,
 and the post-call check compares usage to that same bound. The separate
 `inputChars` ledger field is descriptive and does not control the bound. The
 finding `eb894ee3ddae` overlooks the preceding `Number.isSafeInteger` check,

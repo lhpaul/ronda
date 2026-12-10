@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { budgetModel } from '../../../src/cli/campaign-budget.js';
+import { budgetModel, campaignCostExceeded } from '../../../src/cli/campaign-budget.js';
 import { createOpenAiCompatibleClient } from '../../../src/inference/openai-compatible-client.js';
 import { runBenchmarkCampaign, main } from '../../../src/cli/recall-benchmark.js';
 import { loadSweepList } from '../../../src/review/sweep-categories.js';
@@ -48,18 +48,23 @@ const cases: Array<[string, unknown, ModelCompletion, typeof req, unknown, Model
  ['missing finish reason',{calls:[]},{...good,finishReason:undefined},req,{calls:[]},good,req],
  ['empty finish reason',{calls:[]},{...good,finishReason:''},req,{calls:[]},good,req],
  ['whitespace finish reason',{calls:[]},{...good,finishReason:'  '},req,{calls:[]},good,req],
- ['post-call cost',{calls:[]},{...good,promptTokens:100000,completionTokens:16000},req,{calls:[]},good,req],
- ['post-total cost',{calls:[{cost:0.434}]},{...good,promptTokens:6000,completionTokens:16000},req,{calls:[{cost:0.434}]},good,req],
  ['input bound exceeded',{calls:[]},{...good,promptTokens:1035},req,{calls:[]},good,req],
  ['model identity',{calls:[]},{...good,reportedModel:'other'},req,{calls:[]},good,req],
 ];
 console.log('| Isolated violation | Guard location | Planted | Corrected |\n| --- | --- | --- | --- |');
 const budgetLines: Record<string, number> = {
- 'ledger calls type':28, 'ledger non-finite cost':28, 'ledger negative cost':28, 'uncertain ledger':31, 'failed ledger':31, 'per-call reservation':38, 'total reservation':38,
- 'missing input usage':70, 'negative input usage':70, 'missing token usage':71, 'negative token usage':71, 'excess token usage':61, 'missing finish reason':73, 'empty finish reason':73, 'whitespace finish reason':73,
- 'post-call cost':80, 'post-total cost':80, 'input bound exceeded':81, 'model identity':82,
+ 'ledger calls type':33, 'ledger non-finite cost':33, 'ledger negative cost':33, 'uncertain ledger':36, 'failed ledger':36, 'per-call reservation':43, 'total reservation':43,
+ 'missing input usage':75, 'negative input usage':75, 'missing token usage':76, 'negative token usage':76, 'excess token usage':66, 'missing finish reason':78, 'empty finish reason':78, 'whitespace finish reason':78,
+ 'input bound exceeded':86, 'model identity':87,
 };
 for(const [name,data,response,request,fixData,fixResponse,fixRequest] of cases) await paired(name,`src/cli/campaign-budget.ts:${budgetLines[name]}`,()=>call(data,response,request),()=>call(fixData,fixResponse,fixRequest));
+for (const [name,badCall,badTotal,goodCall,goodTotal] of [
+ ['post-call cost',0.101,0.101,0.1,0.101],
+ ['post-total cost',0.09,0.501,0.09,0.5],
+] as const) {
+ const check = async (callCost:number,totalCost:number) => {if(campaignCostExceeded(callCost,totalCost)) throw new Error('Campaign budget exceeded')};
+ await paired(name,'src/cli/campaign-budget.ts:17',()=>check(badCall,badTotal),()=>check(goodCall,goodTotal));
+}
 for(const [name,msg,usage] of [['reasoning content',{content:'ok',reasoning_content:'unexpected'},{completion_tokens:10}],['reasoning tokens',{content:'ok'},{completion_tokens:10,completion_tokens_details:{reasoning_tokens:1}}]] as const){
  const fake=(message:unknown,u:unknown)=>createOpenAiCompatibleClient({apiKey:'fixture',baseUrl:'https://fixture.invalid',modelName:'snapshot',maxOutputTokens:16000,fetchImpl:async()=>new Response(JSON.stringify({model:'snapshot',choices:[{message,finish_reason:'stop'}],usage:u}),{status:200})});
  await paired(name,'src/inference/openai-compatible-client.ts:116',()=>fake(msg,usage).complete(req,sig),()=>fake({content:'ok'},{completion_tokens:10}).complete(req,sig));
