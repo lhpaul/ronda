@@ -2218,6 +2218,6 @@ test("paired campaign records a failure when the provider reports another model"
   } }) });
   const code = await runBenchmarkCampaign({ manifestPath: fixturePath("manifest.json"), patchesPath: fixturePath("patches.json"), paired: true, expectedModel: "snapshot", budgetLedgerPath: ledger, outputFilePath: output, versionAttestation: "source", runs: 2 }, deps);
   assert.equal(code, 1);
-  assert.equal(JSON.parse(readFileSync(ledger, "utf8")).calls[0].status, "complete");
+  assert.equal(JSON.parse(readFileSync(ledger, "utf8")).calls[0].status, "failed");
   assert.ok(JSON.parse(readFileSync(output, "utf8")).off[0].failure);
 });
