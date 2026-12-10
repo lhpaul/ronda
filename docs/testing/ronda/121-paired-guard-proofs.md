@@ -61,6 +61,9 @@ The unit tests additionally verify rejected pre-dispatch calls do not reach the
 model, the ledger retains reservations on timeout and failed responses, and
 concurrent calls serialize. The evidence proves the code paths on fixtures; it
 does not attest an invoice or establish a causal sweep effect.
+The over-cap unit test additionally asserts that the early rejection records
+the usage and marks the ledger failed, distinguishing it from the later usage
+validation with the same error message.
 
 The dogfood finding `03cce7c925f7` does not describe the current bound:
 `campaign-budget.ts:34` calculates it with `Buffer.byteLength` for both inputs,

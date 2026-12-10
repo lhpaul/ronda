@@ -222,6 +222,12 @@ documents [chat-template overhead](https://www.alibabacloud.com/help/en/model-st
 and [input/output usage fields](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions),
 but does not establish a 1,024-token maximum for this hosted snapshot. A bound
 violation is detectable only after a billed call and cannot undo an overrun.
+The ledger assumes the international endpoint's first input-price tier for
+`qwen-plus-2025-12-01`: USD 0.40 per million input tokens and USD 4 per million
+output tokens (the thinking-mode rate), as listed in
+[Alibaba's model pricing](https://www.alibabacloud.com/help/en/model-studio/model-pricing).
+The operator must confirm the endpoint, tier and current prices before running
+the campaign; a different region or higher rate invalidates the budget bound.
 The output reservation additionally assumes thinking is disabled and that the
 requested output cap bounds all billable output, including any reasoning. If
 the provider violates these assumptions or reports output usage above the cap,
