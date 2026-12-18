@@ -6,7 +6,7 @@ Tracker: [#206](https://github.com/lhpaul/ronda/issues/206).
 
 Ronda's dogfood reviews can leave current, unresolved blocking findings on a pull request while the readiness gate reports it ready for human review. The gate must account for those findings in this repository, preserving its existing treatment of other reviewer bots. This work also records a proposal for the upstream ADF framework; it does not change upstream repositories.
 
-The GitHub Actions bot is displayed as `github-actions[bot]`; its login may appear without the suffix on GitHub surfaces. Dogfood means Ronda reviewing this repository’s own pull requests through GitHub Actions. The thread rule applies to this repository’s pull requests and is additive to any separately configured Ronda reviewer verdict.
+The GitHub Actions bot is displayed as `github-actions[bot]`; its login may appear without the suffix on GitHub surfaces and must identify a bot account. Dogfood means Ronda reviewing this repository’s own pull requests through GitHub Actions. The thread rule applies to this repository’s pull requests and is additive to any separately configured Ronda reviewer verdict.
 
 ## Use Cases
 
@@ -14,7 +14,7 @@ The GitHub Actions bot is displayed as `github-actions[bot]`; its login may appe
 
 **Actor**: Pull request author or workflow operator.
 
-**Preconditions**: A pull request is being evaluated for the `ready-for-human-review` signal and has review threads.
+**Preconditions**: A pull request is being evaluated for the `ready-for-human-review` signal whether it has review threads or not.
 
 **Steps**:
 
@@ -49,7 +49,7 @@ The readiness result makes a blocking dogfood thread visible to the operator and
 - [ ] AC3: A `/ronda refuted` reply or `✅ Addressed` text alone leaves an unresolved, current blocking thread in the gate; resolving it removes that thread from the gate.
 - [ ] AC4: A thread without the marker or without the first-line **Blocking** label in its opening comment does not block under the new rule, including when a later reply contains either; unrelated `github-actions[bot]` threads do not block under the new rule.
 - [ ] AC5: Existing configured reviewer-bot threads retain their prior gating behavior, including their current resolution and outdated handling.
-- [ ] AC6: The readiness result explains when a dogfood blocking thread prevents readiness and does not report the affected threads clear.
+- [ ] AC6: The readiness result identifies each dogfood blocking thread that prevents readiness and does not report the affected threads clear.
 - [ ] AC7: Repository documentation or the item report includes an ADF upstream proposal without opening an upstream PR.
 - [ ] AC8: When the shared thread query fails or evidence is incomplete, including missing opening comments or unread thread pages, the gate reports the failure and does not assert readiness. More than 100 threads are fully evaluated; configured bots retain their existing classification.
 
@@ -76,7 +76,7 @@ The new rule is additive: an existing reviewer-bot blocker or any other existing
 | Current and unresolved, without the marker or first-line **Blocking** label in the opening comment, or unrelated Actions activity | Does not block under the new rule | Continue evaluating all other readiness conditions. |
 | Shared query fails, opening comments are missing, or thread pages remain unread | Readiness cannot be established | Report the failure and re-evaluate when evidence is available. |
 
-A refutation reply or `✅ Addressed` text without resolution leaves the first row unchanged. The readiness signal and its explanation must agree with this decision; existing reviewer-bot rules and all other readiness gates remain independent inputs. No new user-facing status is introduced.
+Incomplete evidence takes precedence over all other rows, including resolved or outdated threads with missing opening comments. A complete result with no threads has no dogfood blocker. If evidence remains unavailable, identify the affected thread when possible and escalate to a human. A refutation reply or `✅ Addressed` text without resolution leaves the first row unchanged. The readiness signal and its explanation must agree with this decision; existing reviewer-bot rules and all other readiness gates remain independent inputs. No new user-facing status is introduced.
 
 ## Brief coverage
 
