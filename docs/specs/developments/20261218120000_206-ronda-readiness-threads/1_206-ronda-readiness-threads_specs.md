@@ -32,9 +32,9 @@ Dogfood means Ronda reviewing this repository’s own pull requests through GitH
 
 ## Business Rules
 
-- A thread authored by `github-actions[bot]` with a finding marked **Blocking** blocks readiness while it is both unresolved and not outdated.
+- A thread blocks under this rule only when its opening comment is authored by `github-actions[bot]` and contains both the `<!-- ronda:finding ... -->` marker and a **Blocking** heading, and the thread is unresolved and not outdated. Later replies do not establish the finding or its severity. Findings without the marker are not covered by a compatibility rule.
 - A dogfood thread that is resolved or outdated does not block under this rule. A dogfood finding of another severity does not block under this rule.
-- A `/ronda refuted` reply does not itself resolve a thread. Once the thread is resolved, it no longer blocks; existing refutation behavior remains unchanged.
+- A `/ronda refuted` reply or text such as `✅ Addressed` does not itself resolve a thread. Once the thread is resolved, it no longer blocks; existing refutation behavior remains unchanged.
 - Threads from the existing configured reviewer bots continue to be evaluated exactly as before. Other `github-actions[bot]` activity must not be treated as a blocking Ronda finding solely because of its author.
 - The change is local to Ronda. Document a proposal for making the equivalent behavior available upstream in ADF; do not change an upstream repository as part of this item.
 
@@ -44,10 +44,10 @@ The readiness result makes a blocking dogfood thread visible to the operator and
 
 ## Acceptance Criteria
 
-- [ ] AC1: A current, unresolved `github-actions[bot]` thread with a finding marked **Blocking** prevents `ready-for-human-review`.
+- [ ] AC1: A current, unresolved thread whose opening comment is authored by `github-actions[bot]` and contains both the Ronda finding marker and a **Blocking** heading prevents `ready-for-human-review`.
 - [ ] AC2: Resolving that thread or making it outdated removes that thread as a blocker, subject to all other readiness conditions.
-- [ ] AC3: A `/ronda refuted` reply alone leaves an unresolved, current blocking thread in the gate; resolving it removes that thread from the gate.
-- [ ] AC4: Current, unresolved dogfood threads marked with a non-blocking severity and unrelated `github-actions[bot]` threads do not block under the new rule.
+- [ ] AC3: A `/ronda refuted` reply or `✅ Addressed` text alone leaves an unresolved, current blocking thread in the gate; resolving it removes that thread from the gate.
+- [ ] AC4: A thread without the marker or without the **Blocking** heading in its opening comment does not block under the new rule, including when a later reply contains either; unrelated `github-actions[bot]` threads do not block under the new rule.
 - [ ] AC5: Existing configured reviewer-bot threads retain their prior gating behavior, including their current resolution and outdated handling.
 - [ ] AC6: The readiness result explains when a dogfood blocking thread prevents readiness and does not report the affected threads clear.
 - [ ] AC7: Repository documentation or the item report includes an ADF upstream proposal without opening an upstream PR.
@@ -70,12 +70,12 @@ The new rule is additive: an existing reviewer-bot blocker or any other existing
 
 | Dogfood evidence | Outcome | Next action |
 | --- | --- | --- |
-| Current, unresolved, marked **Blocking** | Blocks readiness | Address or refute and resolve the thread, then re-evaluate. |
+| Current and unresolved; opening comment has `github-actions[bot]`, the Ronda marker and a **Blocking** heading | Blocks readiness | Address or refute and resolve the thread, then re-evaluate. |
 | Resolved or outdated | Does not block under the new rule | Continue evaluating all other readiness conditions. |
-| Current and unresolved, with a non-blocking severity, or unrelated Actions activity | Does not block under the new rule | Continue evaluating all other readiness conditions. |
+| Current and unresolved, without the marker or **Blocking** heading in the opening comment, or unrelated Actions activity | Does not block under the new rule | Continue evaluating all other readiness conditions. |
 | Required thread evidence unavailable or indeterminate | Readiness cannot be established | Report the failure and re-evaluate when evidence is available. |
 
-A refutation reply without resolution leaves the first row unchanged. The readiness signal and its explanation must agree with this decision; existing reviewer-bot rules and all other readiness gates remain independent inputs. No new user-facing status is introduced.
+A refutation reply or `✅ Addressed` text without resolution leaves the first row unchanged. The readiness signal and its explanation must agree with this decision; existing reviewer-bot rules and all other readiness gates remain independent inputs. No new user-facing status is introduced.
 
 ## Brief coverage
 
