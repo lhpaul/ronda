@@ -6,7 +6,7 @@ Tracker: [#206](https://github.com/lhpaul/ronda/issues/206).
 
 Ronda's dogfood reviews can leave current, unresolved blocking findings on a pull request while the readiness gate reports it ready for human review. The gate must account for those findings in this repository, preserving its existing treatment of other reviewer bots. This work also records a proposal for the upstream ADF framework; it does not change upstream repositories.
 
-Dogfood means Ronda reviewing this repository’s own pull requests through GitHub Actions. The thread rule applies to this repository’s pull requests and is additive to any separately configured Ronda reviewer verdict.
+The GitHub Actions bot is displayed as `github-actions[bot]`; its login may appear without the suffix on GitHub surfaces. Dogfood means Ronda reviewing this repository’s own pull requests through GitHub Actions. The thread rule applies to this repository’s pull requests and is additive to any separately configured Ronda reviewer verdict.
 
 ## Use Cases
 
@@ -32,7 +32,7 @@ Dogfood means Ronda reviewing this repository’s own pull requests through GitH
 
 ## Business Rules
 
-- A thread blocks under this rule only when its opening comment is authored by `github-actions[bot]` and contains both the `<!-- ronda:finding ... -->` marker and a **Blocking** heading, and the thread is unresolved and not outdated. Later replies do not establish the finding or its severity. Findings without the marker are not covered by a compatibility rule.
+- A thread blocks under this rule only when its opening comment is authored by `github-actions[bot]` and contains both a valid `<!-- ronda:finding ... -->` marker and a first-line **Blocking** label in Ronda’s rendered form (`**Blocking** — <title>`), and the thread is unresolved and not outdated. The label in a title, body or later reply does not establish severity. The marker follows the existing Ronda refutation marker definition; malformed or duplicated markers do not qualify. Findings without the marker are not covered by a compatibility rule.
 - A dogfood thread that is resolved or outdated does not block under this rule. A dogfood finding of another severity does not block under this rule.
 - A `/ronda refuted` reply or text such as `✅ Addressed` does not itself resolve a thread. Once the thread is resolved, it no longer blocks; existing refutation behavior remains unchanged.
 - Threads from the existing configured reviewer bots continue to be evaluated exactly as before. Other `github-actions[bot]` activity must not be treated as a blocking Ronda finding solely because of its author.
@@ -44,10 +44,10 @@ The readiness result makes a blocking dogfood thread visible to the operator and
 
 ## Acceptance Criteria
 
-- [ ] AC1: A current, unresolved thread whose opening comment is authored by `github-actions[bot]` and contains both the Ronda finding marker and a **Blocking** heading prevents `ready-for-human-review`.
+- [ ] AC1: A current, unresolved thread whose opening comment is authored by `github-actions[bot]` and contains both a valid Ronda finding marker and the first-line **Blocking** label prevents `ready-for-human-review`.
 - [ ] AC2: Resolving that thread or making it outdated removes that thread as a blocker, subject to all other readiness conditions.
 - [ ] AC3: A `/ronda refuted` reply or `✅ Addressed` text alone leaves an unresolved, current blocking thread in the gate; resolving it removes that thread from the gate.
-- [ ] AC4: A thread without the marker or without the **Blocking** heading in its opening comment does not block under the new rule, including when a later reply contains either; unrelated `github-actions[bot]` threads do not block under the new rule.
+- [ ] AC4: A thread without the marker or without the first-line **Blocking** label in its opening comment does not block under the new rule, including when a later reply contains either; unrelated `github-actions[bot]` threads do not block under the new rule.
 - [ ] AC5: Existing configured reviewer-bot threads retain their prior gating behavior, including their current resolution and outdated handling.
 - [ ] AC6: The readiness result explains when a dogfood blocking thread prevents readiness and does not report the affected threads clear.
 - [ ] AC7: Repository documentation or the item report includes an ADF upstream proposal without opening an upstream PR.
@@ -55,6 +55,7 @@ The readiness result makes a blocking dogfood thread visible to the operator and
 
 ## Out of Scope (MVP)
 
+- Blocking findings without a marker, including when cited code cannot be read, and findings published only in a review summary without a thread do not block under this rule.
 - Changing Ronda's finding generation, prompt, default model, review publication, or refutation behavior.
 - Changing GitHub workflows, the Action, or other repositories.
 - Automatically posting refutations or resolving threads.
@@ -70,9 +71,9 @@ The new rule is additive: an existing reviewer-bot blocker or any other existing
 
 | Dogfood evidence | Outcome | Next action |
 | --- | --- | --- |
-| Current and unresolved; opening comment has `github-actions[bot]`, the Ronda marker and a **Blocking** heading | Blocks readiness | Address or refute and resolve the thread, then re-evaluate. |
+| Current and unresolved; opening comment has `github-actions[bot]`, the Ronda marker and a first-line **Blocking** label | Blocks readiness | Address or refute and resolve the thread, then re-evaluate. |
 | Resolved or outdated | Does not block under the new rule | Continue evaluating all other readiness conditions. |
-| Current and unresolved, without the marker or **Blocking** heading in the opening comment, or unrelated Actions activity | Does not block under the new rule | Continue evaluating all other readiness conditions. |
+| Current and unresolved, without the marker or first-line **Blocking** label in the opening comment, or unrelated Actions activity | Does not block under the new rule | Continue evaluating all other readiness conditions. |
 | Required thread evidence unavailable or indeterminate | Readiness cannot be established | Report the failure and re-evaluate when evidence is available. |
 
 A refutation reply or `✅ Addressed` text without resolution leaves the first row unchanged. The readiness signal and its explanation must agree with this decision; existing reviewer-bot rules and all other readiness gates remain independent inputs. No new user-facing status is introduced.
