@@ -2,7 +2,11 @@
 
 ## Overview
 
+Tracker: [#206](https://github.com/lhpaul/ronda/issues/206).
+
 Ronda's dogfood reviews can leave current, unresolved blocking findings on a pull request while the readiness gate reports it ready for human review. The gate must account for those findings in this repository, preserving its existing treatment of other reviewer bots. This work also records a proposal for the upstream ADF framework; it does not change upstream repositories.
+
+Dogfood means Ronda reviewing this repository’s own pull requests through GitHub Actions. The thread rule applies to this repository’s pull requests and is additive to any separately configured Ronda reviewer verdict.
 
 ## Use Cases
 
@@ -46,8 +50,8 @@ The readiness result makes a blocking dogfood thread visible to the operator and
 - [ ] AC4: Current, unresolved dogfood threads marked with a non-blocking severity and unrelated `github-actions[bot]` threads do not block under the new rule.
 - [ ] AC5: Existing configured reviewer-bot threads retain their prior gating behavior, including their current resolution and outdated handling.
 - [ ] AC6: The readiness result explains when a dogfood blocking thread prevents readiness and does not report the affected threads clear.
-- [ ] AC8: When required thread evidence cannot be established, the gate reports the failure and does not assert readiness.
 - [ ] AC7: Repository documentation or the item report includes an ADF upstream proposal without opening an upstream PR.
+- [ ] AC8: When required thread evidence cannot be established, the gate reports the failure and does not assert readiness.
 
 ## Out of Scope (MVP)
 
@@ -72,3 +76,15 @@ The new rule is additive: an existing reviewer-bot blocker or any other existing
 | Required thread evidence unavailable or indeterminate | Readiness cannot be established | Report the failure and re-evaluate when evidence is available. |
 
 A refutation reply without resolution leaves the first row unchanged. The readiness signal and its explanation must agree with this decision; existing reviewer-bot rules and all other readiness gates remain independent inputs. No new user-facing status is introduced.
+
+## Brief coverage
+
+| Approved objective | Coverage |
+| --- | --- |
+| Block current unresolved dogfood Blocking findings | AC1, AC2, AC6 |
+| Clear false positives after refutation and resolution | AC3 |
+| Preserve existing bot rules and exclude unrelated Actions activity | AC4, AC5 |
+| Local change and upstream proposal | AC7 and Out of Scope |
+| Do not assert readiness without required evidence | AC8 |
+
+The readiness checklist, readiness-label application, independent completion verification, reviewer-loop thread checks and the corresponding workflow protocols are mirror surfaces that must agree with the applicable rule. The implementation plan determines which surfaces require changes without broadening this scope.
