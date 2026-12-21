@@ -9,3 +9,5 @@ Use the committed automated fixtures and fake GitHub responses. Do not publish r
 5. Run the existing configured-bot regression cases and the repository typecheck, lint and test commands. Record the commit SHA and results in the implementation PR.
 
 The automated composed-gate tests also cover the single-item, explicit-list, epic and batch-merge routes, plus risk-classifier `--pr` composition and supplied-input failures; run those tests with the focused smoke case.
+
+The focused smoke also asserts that refuted and `✅ Addressed` unresolved Ronda threads still block, unrelated Actions threads and severity only in a reply do not, and the reviewer loop refuses both aggregate-clean and post-clean paths when a qualifying blocker exists. Each refusal identifies the thread and available location.
