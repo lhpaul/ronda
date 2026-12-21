@@ -1,0 +1,110 @@
+# Ronda dogfood threads in readiness — Implementation Plan
+
+**Spec**: [Approved spec](1_206-ronda-readiness-threads_specs.md)
+**Smoke test runbook**: [Offline readiness smoke](../../../testing/workflow/206-ronda-readiness-threads.smoke-test.md)
+
+## Summary
+
+**Approach**: Add a repository-local, read-only thread-evidence helper used at each readiness boundary. It will fetch and validate the complete thread connection and classify Ronda dogfood findings separately from existing reviewer-bot classification; consumers retain their own existing handling of other feedback. Exercise the composed paths with fake GitHub responses and update the workflow documentation; propose the equivalent configuration upstream without modifying the upstream repository.
+
+**Estimated complexity**: M. The gate has several callers, pagination and failure cases, and must preserve existing bot behavior.
+
+**Dependencies**: The merged #206 spec and the existing #174 marker format. GitHub GraphQL is a runtime dependency. No database, UI, deployment, Action, workflow-file, model or prompt change is planned.
+
+## Verification Log
+
+Evidence is from repository revision `6d00aec490347ad6a5c004d64ec29fce4552fdf4` unless noted.
+
+| Check | Reproducible command | Result and implication |
+| --- | --- | --- |
+| Base | `git rev-parse HEAD` | `6d00aec490347ad6a5c004d64ec29fce4552fdf4`; spec PR #211 is merged. |
+| Marker contract | `rg -n 'MARKER_PATTERN|MARKER_VERSION|HASH_HEX_LENGTH|parseFindingMarker' src/review/refutation-marker.ts` | Existing v1 format uses one match, lowercase hex, and 64-character claim and code fields; use it as the source for valid marker fixtures. The spec additionally excludes malformed or duplicate marker material. |
+| Producer label | `rg -n 'severityLabel|renderFindingMarker' src/core/run-review-pass.ts` | The producer renders the severity at the start of the finding and emits the marker; matching is limited to the first line and valid marker. |
+| Readiness callers | `rg -n 'reviewThreads|unresolved.*thread' scripts/development-workflow/pr-label-readiness-checklist.sh scripts/development-workflow/apply-readiness-labels.sh scripts/development-workflow/item-completion-self-check.sh scripts/development-workflow/pr-review-loop.sh` | Each has thread-reading or thread-consumption logic; inspect its entry points and preserve its existing role. The checklist currently reads one page and defaults an empty count to zero. |
+| Tests | `rg --files scripts/development-workflow/tests | rg 'readiness|self-check|pr-review-loop'` | Existing checklist, label-helper, completion-check and loop harnesses exist; extend the relevant ones and add focused helper tests. |
+| Guidance mirrors | `rg -n 'reviewThreads|unresolved.*thread' docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md docs/workflow/development-workflow/protocols/92-pr-readiness-signal-protocol.md docs/workflow/development-workflow/protocols/93-automated-reviewer-loop-protocol.md` | Readiness and independent verification describe thread gates; update applicable statements without changing unrelated reviewer-loop semantics. |
+| Open PR scope | `gh pr list --repo lhpaul/ronda --state open --json number,title,headRefName,files --limit 100` | At plan start, no open PR returned a changed path under `scripts/development-workflow/`; recheck before implementation if this assumption changes. |
+
+## Cross-Cutting Operational Assumption Check
+
+| Assumption surface | Recorded value | Authoritative source | Verified at | Bounded cross-check scope | Result |
+| --- | --- | --- | --- | --- | --- |
+| Artifact owner and base | Single repository `lhpaul/ronda`, base `develop` | Invocation and `.ai-dev-workflow.yaml` | 2026-12-21, `6d00aec` | Current item #206 and open PRs with workflow-script changes | Verified |
+| Review identity | Ronda dogfood Actions bot; marker and first-line severity are required | Approved #206 spec and producer/marker sources | 2026-12-21, `6d00aec` | Current item #206 and same-surface open PRs | Verified |
+
+The fixed Ronda marker and first-line severity are repository-owned producer contracts, not an inferred distribution of third-party prose. GitHub response shape is validated as structured data; unknown or incomplete evidence fails closed. No external prose is parsed as a fixed output set.
+
+## Layer-by-Layer Changes
+
+### Shared thread evidence
+
+- [ ] Add a narrowly scoped helper under `scripts/development-workflow/` with an explicit shell-callable interface for repository, PR, configured reviewer logins, and a structured result. Do not add a new dependency on model credentials or run product code. Fetch every GraphQL `reviewThreads` page with page information and the opening comment's body, author login, author type, thread identity, resolution and outdated state. Validate GraphQL errors, objects, required booleans, page cursors, opening comments and response types; absent, malformed, incomplete, repeated-cursor or capped evidence returns an error, never zero. Bind evidence to a stable live PR head before and after collection; head drift is an error requiring re-evaluation. A complete empty connection is valid.
+- [ ] Apply the new Ronda rule to the **opening** comment only: GitHub Actions bot account (including GitHub's suffix-free GraphQL login), first-line `**Blocking** — <title>`, exactly one valid Ronda marker, unresolved and not outdated. Reject malformed or duplicated marker material; text in body or replies cannot establish severity. `/ronda refuted` and `✅ Addressed` do not clear this classification. Resolved or outdated threads do not block after complete evidence is established. Report a stable thread identifier and location sufficient for the operator to act.
+- [ ] Keep configured reviewer classification equivalent to the existing caller: unresolved current configured-bot threads remain blockers except for its existing `✅ Addressed` treatment. Do not grant the Ronda exception to unrelated Actions activity. Shared read failures now block readiness for every caller, as explicitly approved. Return separate Ronda and existing-bot counts so overlapping categories cannot be silently double-counted or suppress a blocker.
+
+### Readiness callers and mirrors
+
+- [ ] `pr-label-readiness-checklist.sh`: replace the single-page, empty-to-zero pre-Check-4 path with the helper. Evaluate dogfood even when Step 7 has no configured thread-posting platform; preserve the meaning of the existing skip for other reviewers. Print identified dogfood blockers, block Check 4 for a positive count, and report errors without applying readiness. AC1–AC6, AC8.
+- [ ] `apply-readiness-labels.sh`: invoke the same rule at the direct `ready-for-human-review` entry point before any readiness-label write, independent of configured reviewer platforms. Keep `ready-for-regression` and existing reviewer scans intact. A failure or positive dogfood blocker refuses application; tests must invoke the composed helper rather than only a classifier. AC1–AC6, AC8.
+- [ ] `item-completion-self-check.sh`: when review-thread evidence is required, query dogfood regardless of the no-thread-platform shortcut; report blockers as discrepancies and unreadable or incomplete evidence as `unavailable_required`. Retain configured-bot REST-only checks and do not mark a blocked PR verified. AC1–AC6, AC8.
+- [ ] Inspect `pr-review-loop.sh` strict and late-thread checks and the independent GraphQL checks in Protocol 91. Update any path that asserts this readiness signal so it cannot report clear contrary to the shared result; do not change the loop's unrelated reviewer verdict semantics or convert a false-positive reply into thread resolution. Confirm all discovered call sites by a fresh search before readiness and record any excluded path with rationale.
+- [ ] Update the protocol and operator explanations listed below, including local ownership and the upstream proposal. No cross-cutting checklist category is introduced; existing guidance mirrors the changed readiness decision. AC6–AC7.
+
+## Decision matrix and precedence
+
+| Input | Result | Caller action |
+| --- | --- | --- |
+| Fetch error, malformed page, missing opening comment, unread page or changed head | Indeterminate | Fail closed, identify the failure and escalate when it persists. |
+| Complete evidence and qualifying unresolved, current dogfood thread | Blocking | Refuse readiness and identify the thread. |
+| Complete evidence and resolved/outdated thread, nonqualifying author, absent/invalid marker or non-blocking label | Not blocked by the new rule | Continue evaluating existing gates. |
+| Complete evidence and no threads | No thread blocker | Continue evaluating existing gates. |
+
+Incomplete evidence takes precedence over all thread states. Existing configured-bot blockers and all other readiness gates remain independent and additive. `/ronda refuted` and `✅ Addressed` alone do not change the Ronda row. Mirror surfaces: the checklist, direct label helper, completion verification, any loop readiness assertion, and Protocols 91–93 as applicable. No new status label is introduced.
+
+## Testing Strategy
+
+Use offline shell/integration tests with fake `gh` responses, plus a focused parser test. The case groups below are indicative, not a binding count; equivalent cases may be substituted if each stated behavior is demonstrated. Seed deterministic JSON responses under the relevant test fixtures or generate them in the harness, without copying live PR text or secrets.
+
+### Parser-risk: concrete inputs and unit-test mapping
+
+Add a focused helper test in `scripts/development-workflow/tests/test-ronda-readiness-threads.sh`. Map each class to an assertion: exact valid v1 marker and first-line Blocking; lowercase/incorrect severity and Blocking in body/title/reply; absent marker; wrong version, invalid hex and wrong hash lengths; multiple valid markers, valid plus malformed marker, and malformed marker alone; unrelated bot and human lookalike; null author; CRLF and Unicode title; missing opening comment; resolved, outdated and refuted-but-unresolved threads. Verify exactly the allowed first-line producer form and treat all other marker material as nonqualifying; the deleted-author case is nonqualifying when the opening comment and required evidence are otherwise complete. There are no new suppression directives: refutation replies do not change this gate.
+
+### Composed gates and proof
+
+- Extend `test-pr-label-readiness-checklist.sh`, `test-apply-readiness-labels.sh`, and `test-item-completion-self-check.sh` to assert a planted current Blocking Ronda thread prevents readiness, then pass the same inputs after resolution or outdated state. Use the actual entry points, not copied conditions. Test no configured platform and direct-label application as well as the normal checklist. This is the required planted-violation proof: record the concrete test and source line, failing with the blocker and passing when removed.
+- Test two or more GraphQL pages, an empty first page, cursor repetition, missing cursor, GraphQL errors, invalid JSON, missing comment, head drift and an inaccessible later page. Incomplete evidence must refuse readiness rather than produce zero. Assert existing configured-bot `✅ Addressed`, outdated and unresolved behavior remains unchanged.
+- Exercise each discovered caller with shared evidence and check its externally visible refusal, error and success result; verify that an unrelated Actions thread never blocks under the new rule. Add regression coverage for REST-only configured-bot comments where that path already exists.
+- Run the focused shell tests, `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`, the repository markdown checks and the offline smoke runbook. Do not use real Ronda model calls or mutate review threads to test.
+
+**Concurrent-event-source classification**: Not applicable. This work does not add listeners, concurrent queues or shared mutable runtime state. The helper uses read-only evidence and rejects head drift.
+
+## Seed Data
+
+| Entity | Scenario | Location |
+| --- | --- | --- |
+| Review-thread responses | Qualifying, nonqualifying, resolved, outdated, incomplete and paginated synthetic pages | Focused helper and existing shell-test fixtures |
+
+## Documentation Updates
+
+- `docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md` — checklist, independent verification and evidence-failure behavior.
+- `docs/workflow/development-workflow/protocols/92-pr-readiness-signal-protocol.md` — dogfood gate and operator handling.
+- `docs/workflow/development-workflow/protocols/93-automated-reviewer-loop-protocol.md` — clarify only readiness assertions that rely on thread checks.
+- Record a concrete ADF upstream proposal in repository documentation or the implementation PR; no upstream PR is in scope.
+- `REVIEW.md`, `AGENTS.md`, project architecture and best-practices need no new general policy; recheck during implementation if the implementation changes their stated contracts.
+
+## Risks & Mitigations
+
+| Risk | Mitigation |
+| --- | --- |
+| False readiness on incomplete pages or a changed head | Validate every page and head, fail closed, test failures at each composed entry point. |
+| Unrelated Actions comments or non-blocking findings block | Require bot identity, exact first-line severity and valid marker; test negative cases. |
+| Existing reviewer treatment changes | Preserve caller-specific configured-bot classification; regression-test existing Addressed and outdated behavior. |
+| Divergence from upstream ADF | Keep change local and record an upstream proposal with the same observable contract. |
+
+## Implementation Order
+
+1. Build and test the read-only thread evidence/classification helper and parser cases; record the source revision and test results (AC1–AC5, AC8).
+2. Integrate the helper into the checklist, direct label application and completion verification; inspect and address other actual readiness assertions, recording a residual call-site search (AC1–AC6, AC8).
+3. Run planted-violation proof through the composed readiness path in both directions and all offline regression tests (AC1–AC6, AC8).
+4. Update the applicable workflow documentation and the upstream proposal (AC6–AC7).
+5. Add `changelog.d/206.changed.ronda-readiness-threads.md` with a Keep a Changelog `Changed` entry using the repository's bold-title format, then run the full requested verification and offline smoke runbook.
