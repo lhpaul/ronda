@@ -35,7 +35,7 @@ Run cases with refuted and `✅ Addressed` unresolved findings, absent, malforme
 
 **Maps to**: AC5
 
-Run configured-bot unresolved, addressed, resolved and outdated regression cases. Expected: existing treatment is preserved.
+Run configured-bot unresolved, addressed, resolved and outdated regression cases, including `pr-agent` configured with an unrelated Actions thread. Expected: existing treatment is preserved.
 
 ### Step 4: Complete evidence and all routes
 
