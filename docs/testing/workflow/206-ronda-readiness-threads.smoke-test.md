@@ -5,4 +5,5 @@ Use the committed automated fixtures and fake GitHub responses. Do not publish r
 1. Run the focused thread-helper, readiness-checklist, direct label-helper and completion-self-check tests named in the implementation plan. Confirm a planted unresolved, current Blocking Ronda thread prevents readiness.
 2. Run the matching resolved and outdated cases. Confirm the planted thread no longer blocks and unrelated existing gates still apply.
 3. Run the multi-page and failed/missing-page cases. Confirm all pages are evaluated and incomplete evidence fails closed.
-4. Run the existing configured-bot regression cases and the repository typecheck, lint and test commands. Record the commit SHA and results in the implementation PR.
+4. Run the no-configured-platform reviewer-loop case and the delegated evidence-assembler-to-gate case with fake GitHub responses. Confirm a Ronda blocker or incomplete evidence prevents readiness in both paths.
+5. Run the existing configured-bot regression cases and the repository typecheck, lint and test commands. Record the commit SHA and results in the implementation PR.
