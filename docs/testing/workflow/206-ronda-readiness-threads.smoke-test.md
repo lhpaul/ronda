@@ -7,3 +7,5 @@ Use the committed automated fixtures and fake GitHub responses. Do not publish r
 3. Run the multi-page and failed/missing-page cases. Confirm all pages are evaluated and incomplete evidence fails closed.
 4. Run the no-configured-platform reviewer-loop case and the delegated evidence-assembler-to-gate case with fake GitHub responses. Confirm a Ronda blocker or incomplete evidence prevents readiness in both paths.
 5. Run the existing configured-bot regression cases and the repository typecheck, lint and test commands. Record the commit SHA and results in the implementation PR.
+
+The automated composed-gate tests also cover the single-item, explicit-list, epic and batch-merge routes, plus risk-classifier `--pr` composition and supplied-input failures; run those tests with the focused smoke case.

@@ -13,7 +13,7 @@
 
 ## Verification Log
 
-Evidence is from repository revision `6d00aec490347ad6a5c004d64ec29fce4552fdf4` unless noted.
+Source and operational evidence was checked at base revision `6d00aec490347ad6a5c004d64ec29fce4552fdf4`. The delegated-gate consumer search was refreshed at plan revision `33c8a7e87bae7d5709ec00616ab14ac413e064b4`.
 
 | Check | Reproducible command | Result and implication |
 | --- | --- | --- |
@@ -58,8 +58,8 @@ The readiness label is applied only by the guarded path above, and merge readine
 
 | Search result | Disposition and composed behavior |
 | --- | --- |
-| `run-epic-delegated-gate.sh` | It requires the readiness label and currently defaults a missing `unresolvedBlockingThreads` to zero. Require a nonnegative count and current-head complete-evidence status in its `--input` contract; missing or indeterminate evidence blocks rather than defaults. Add a shell-callable evidence-assembly helper under `scripts/development-workflow/` that runs the shared thread helper, verifies its head against the PR head, and writes the gate input before the delegated-gate call in Protocol 95 and the single-item path. Preserve deterministic offline `--input` evaluation and test the real assembler-to-gate path with fake GitHub responses. |
-| `run-epic-risk-classifier.sh` | It consumes unresolved counts as risk evidence, not a readiness label. Keep `--input` mode offline but require explicit complete current-head thread evidence there as well; this changes the former missing-count default, so update its documented JSON example and existing input fixtures. Have `--pr` mode call the shared helper; a missing, stale or failed result blocks classification rather than defaulting to zero. Test both the `--pr` composition and supplied-input failure cases. |
+| `run-epic-delegated-gate.sh` | It requires the readiness label and currently defaults a missing `unresolvedBlockingThreads` to zero. Require `.pr.unresolvedBlockingThreads` (nonnegative integer), `.pr.threadEvidenceComplete` (boolean `true`), and `.pr.threadEvidenceHeadSha` (40-character current head matching `.pr.headSha`) in its `--input` contract; missing, invalid or stale evidence blocks rather than defaults. Add `scripts/development-workflow/assemble-delegated-thread-evidence.sh --repo owner/name --pr number --input gate-input.json --output gate-input-with-threads.json`: it preserves the input object, runs the shared helper, verifies its head against the PR head, and writes those three `.pr` fields before the delegated-gate call. The count is the size of the union of blocking thread identifiers across both classifications, not their sum; a failure exits 2 without producing usable output. Preserve deterministic offline `--input` evaluation and test the real assembler-to-gate path with fake GitHub responses. |
+| `run-epic-risk-classifier.sh` | It consumes unresolved counts as risk evidence, not a readiness label. Keep `--input` mode offline and require `.reviewer.unresolved_blocking_threads` (nonnegative integer), `.reviewer.thread_evidence_complete` (boolean `true`), and `.reviewer.thread_evidence_head_sha` (40-character head matching top-level `.head_sha`) there as well; this changes the former missing-count default, so update its documented JSON example and existing input fixtures. Have `--pr` mode call the shared helper; a missing, stale or failed result blocks classification rather than defaulting to zero. Test both the `--pr` composition and supplied-input failure cases. |
 | `run-epic-audit-trail.sh` | It renders supplied audit evidence; no independent thread query or readiness decision. Feed it the same validated count from the caller and test the rendered audit. |
 | `codex-github-evidence-lib.sh` and `codex-github-reviewer.sh` | Their thread reads correlate Codex-specific review evidence, not Ronda readiness. Retain their existing bot-specific behavior; test that the new shared gate is separately required before the readiness label. |
 | `pr-review-loop.sh`, `pr-label-readiness-checklist.sh`, `apply-readiness-labels.sh`, `item-completion-self-check.sh` | Integrate as specified above; each caller's configured-bot login list and matching mode stay unchanged. |
@@ -78,7 +78,7 @@ The readiness label is applied only by the guarded path above, and merge readine
 | Complete evidence and resolved/outdated thread, nonqualifying author, absent/invalid marker or non-blocking label | Not blocked by the new rule | Continue evaluating existing gates. |
 | Complete evidence and no threads | No thread blocker | Continue evaluating existing gates. |
 
-Incomplete evidence takes precedence over all thread states. Existing configured-bot blockers and all other readiness gates remain independent and additive. `/ronda refuted` and `✅ Addressed` alone do not change the Ronda row. Mirror surfaces: the checklist, direct label helper, completion verification, loop readiness assertions, delegated merge evidence, and Protocols 90–93 and 95 as applicable. No new status label is introduced.
+Incomplete evidence takes precedence over all thread states. Existing configured-bot blockers and all other readiness gates remain independent and additive. `/ronda refuted` and `✅ Addressed` alone do not change the Ronda row. Mirror surfaces: the checklist, direct label helper, completion verification, loop readiness assertions, delegated merge evidence, and Protocols 90–95 and the `/run-items` and `/run-epic` command and skill mirrors as applicable. No new status label is introduced.
 
 ## Testing Strategy
 
@@ -127,7 +127,7 @@ Add a focused helper test in `scripts/development-workflow/tests/test-ronda-read
 ## Implementation Order
 
 1. Build and test the read-only thread evidence/classification helper and parser cases; record the source revision and test results (AC1–AC5, AC8).
-2. Integrate the helper into the checklist, direct label application and completion verification; inspect and address other actual readiness assertions, recording a residual call-site search (AC1–AC6, AC8).
+2. In one coordinated change integrate the helper into the checklist, direct label application, completion verification and reviewer loop; implement the delegated evidence assembler, gate and risk-classifier contracts, and audit feed. Update every single-item, explicit-list, epic and batch-merge caller, including Protocols 90–95 and the command, skill, orchestrator and guardrail mirrors. Record a residual call-site search (AC1–AC6, AC8).
 3. Run planted-violation proof through the composed readiness path in both directions and all offline regression tests (AC1–AC6, AC8).
 4. Update the applicable workflow documentation and the upstream proposal (AC6–AC7).
 5. Add `changelog.d/206.changed.ronda-readiness-threads.md` with a Keep a Changelog `Changed` entry using the repository's bold-title format, then run the full requested verification and offline smoke runbook.
