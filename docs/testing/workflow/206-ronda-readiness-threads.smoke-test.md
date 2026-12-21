@@ -1,13 +1,75 @@
-# Ronda dogfood readiness threads — offline smoke test
+# Smoke Test Runbook: Ronda readiness threads
 
-Use the committed automated fixtures and fake GitHub responses. Do not publish reviews, refutations, labels or thread resolutions, and do not invoke a live Ronda model.
+**Feature**: Ronda dogfood thread readiness
+**Spec**: [Approved spec](../../specs/developments/20261218120000_206-ronda-readiness-threads/1_206-ronda-readiness-threads_specs.md)
+**Created in**: Plan Ready stage
+**Updated in**: In Development stage
 
-1. Run the focused thread-helper, readiness-checklist, direct label-helper and completion-self-check tests named in the implementation plan. Confirm a planted unresolved, current Blocking Ronda thread prevents readiness.
-2. Run the matching resolved and outdated cases. Confirm the planted thread no longer blocks and unrelated existing gates still apply.
-3. Run the multi-page and failed/missing-page cases. Confirm all pages are evaluated and incomplete evidence fails closed.
-4. Run the no-configured-platform reviewer-loop case and the delegated evidence-assembler-to-gate case with fake GitHub responses. Confirm a Ronda blocker or incomplete evidence prevents readiness in both paths.
-5. Run the existing configured-bot regression cases and the repository typecheck, lint and test commands. Record the commit SHA and results in the implementation PR.
+## Prerequisites
 
-The automated composed-gate tests also cover the single-item, explicit-list, epic and batch-merge routes, plus risk-classifier `--pr` composition and supplied-input failures; run those tests with the focused smoke case.
+- [ ] Dependencies installed and focused shell tests available.
+- [ ] Use only synthetic fake GitHub responses; no model, live review or thread mutation.
 
-The focused smoke also asserts that refuted and `✅ Addressed` unresolved Ronda threads still block, unrelated Actions threads and severity only in a reply do not, and the reviewer loop refuses both aggregate-clean and post-clean paths when a qualifying blocker exists. Each refusal identifies the thread and available location.
+## Test Data
+
+| Item | Value |
+| --- | --- |
+| PR evidence | Synthetic pages with valid Ronda and configured-bot threads |
+| Failures | Missing comments, unread page, malformed response and head drift |
+
+## Smoke Test Steps
+
+### Step 1: Planted blocker and clearing
+
+**Maps to**: AC1, AC2, AC6
+
+Run the focused composed checklist, direct label, completion, loop and delegated-gate tests with a current Blocking Ronda thread; repeat resolved and outdated. Expected: every refusal identifies the thread and location; cleared threads no longer block by this rule.
+
+### Step 2: Refutation and unrelated activity
+
+**Maps to**: AC3, AC4
+
+Run cases with refuted and `✅ Addressed` unresolved findings, absent markers, severity only in replies, and unrelated Actions threads. Expected: the first two still block, while the unrelated cases do not block under the new rule.
+
+### Step 3: Existing reviewers
+
+**Maps to**: AC5
+
+Run configured-bot unresolved, addressed, resolved and outdated regression cases. Expected: existing treatment is preserved.
+
+### Step 4: Complete evidence and all routes
+
+**Maps to**: AC6, AC8
+
+Run pagination past 100 threads and incomplete page, missing comment, invalid JSON and head-drift cases; exercise loop no-platform, pre-clean and post-clean, assembler-to-gate, classifier `--pr` and input-failure cases. Run executable single-item and batch-merge route tests and documentation checks for explicit-list and epic routes. Expected: complete evidence is evaluated, missing evidence fails closed and identifies affected threads when known.
+
+### Step 5: Upstream proposal
+
+**Maps to**: AC7
+
+Read `docs/workflow/development-workflow/integrations/ronda-readiness-upstream-proposal.md` after implementation. Expected: it describes the observable rule and fail-closed behavior as an ADF proposal, with no upstream PR required.
+
+## Assertions Checklist
+
+- [ ] AC1: Qualifying current unresolved thread blocks.
+- [ ] AC2: Resolved and outdated threads clear this rule.
+- [ ] AC3: Refutation or Addressed alone does not clear.
+- [ ] AC4: Unrelated and nonqualifying threads do not block by this rule.
+- [ ] AC5: Existing configured-bot semantics remain intact.
+- [ ] AC6: Refusal identifies every dogfood blocker and available location.
+- [ ] AC7: The local upstream proposal is documented.
+- [ ] AC8: Incomplete evidence fails closed and pagination is complete.
+
+## Seed Data Reference
+
+Fixtures are generated in the focused test harnesses; no real PR content or credentials are needed.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| Missing test command | Implementation incomplete | Complete the named focused harnesses first. |
+
+## Known Limitations
+
+The runbook is offline. A human must separately verify the read-only GraphQL query with appropriate read access as described in the plan.
