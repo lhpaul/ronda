@@ -73,7 +73,7 @@ The new rule is additive: an existing reviewer-bot blocker or any other existing
 | --- | --- | --- |
 | Current and unresolved; opening comment has `github-actions[bot]`, the Ronda marker and a first-line **Blocking** label | Blocks readiness | Address or refute and resolve the thread, then re-evaluate. |
 | Resolved or outdated | Does not block under the new rule | Continue evaluating all other readiness conditions. |
-| Current and unresolved, without the marker or first-line **Blocking** label in the opening comment, or unrelated Actions activity | Does not block under the new rule | Continue evaluating all other readiness conditions. |
+| Current and unresolved, with an opening author other than the Actions bot, without the marker or first-line **Blocking** label in the opening comment, or unrelated Actions activity | Does not block under the new rule | Continue evaluating all other readiness conditions. |
 | Shared query fails, opening comments are missing, or thread pages remain unread | Readiness cannot be established | Report the failure and re-evaluate when evidence is available. |
 
 Incomplete evidence takes precedence over all other rows, including resolved or outdated threads with missing opening comments. A complete result with no threads has no dogfood blocker. If evidence remains unavailable, identify the affected thread when possible and escalate to a human. A refutation reply or `✅ Addressed` text without resolution leaves the first row unchanged. The readiness signal and its explanation must agree with this decision; existing reviewer-bot rules and all other readiness gates remain independent inputs. No new user-facing status is introduced.
