@@ -29,13 +29,13 @@ Run `bash scripts/development-workflow/tests/test-pr-label-readiness-checklist.s
 
 **Maps to**: AC3, AC4
 
-Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` for cases with refuted and `✅ Addressed` unresolved findings, absent, malformed or duplicate markers, non-Blocking severity, marker or severity only in replies, and unrelated Actions threads. Expected: the first two still block, while the unrelated cases do not block under the new rule.
+Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` for cases with refuted and `✅ Addressed` unresolved findings, absent, malformed or duplicate markers, non-Blocking severity, marker or severity only in replies, and unrelated Actions threads. Also run `bash scripts/development-workflow/tests/test-pr-label-readiness-checklist.sh` with a refuted but unresolved fixture. Expected: refuted and Addressed findings still block through the composed gate, while the unrelated cases do not block under the new rule.
 
 ### Step 3: Existing reviewers
 
 **Maps to**: AC5
 
-Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` and `bash scripts/development-workflow/tests/test-item-completion-self-check.sh` for configured-bot unresolved, addressed, resolved and outdated regression cases, including `pr-agent` configured with an unrelated Actions thread. Expected: existing treatment is preserved.
+Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` and `bash scripts/development-workflow/tests/test-item-completion-self-check.sh` , `bash scripts/development-workflow/tests/test-pr-label-readiness-checklist.sh`, `bash scripts/development-workflow/tests/test-apply-readiness-labels.sh` and `bash scripts/development-workflow/tests/test-pr-review-loop.sh` for configured-bot unresolved, addressed, resolved and outdated regression cases, including `pr-agent` configured with an unrelated Actions thread. Expected: existing treatment is preserved.
 
 ### Step 4: Complete evidence and all routes
 
@@ -47,7 +47,7 @@ Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh`, `
 
 **Maps to**: AC7
 
-Read `docs/workflow/development-workflow/integrations/ronda-readiness-upstream-proposal.md` after implementation. Expected: it describes the observable rule and fail-closed behavior as an ADF proposal, with no upstream PR required.
+Read `docs/workflow/development-workflow/integrations/ronda-readiness-upstream-proposal.md` after implementation. Inspect `sync-manifest.yaml` for the local-patch warning and exact `project_specific` entries for the helper, assembler and proposal; run the repository manifest classification test. Expected: the proposal describes the observable rule and fail-closed behavior, the warning covers modified ADF files, and the three exact entries take precedence over sync globs; no upstream PR is required.
 
 ## Assertions Checklist
 
