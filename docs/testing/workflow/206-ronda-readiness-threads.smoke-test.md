@@ -23,25 +23,25 @@
 
 **Maps to**: AC1, AC2, AC6
 
-Run the focused composed checklist, direct label, completion, loop and delegated-gate tests with a current Blocking Ronda thread; repeat resolved and outdated. Expected: every refusal identifies the thread and location; cleared threads no longer block by this rule.
+Run `bash scripts/development-workflow/tests/test-pr-label-readiness-checklist.sh`, `bash scripts/development-workflow/tests/test-apply-readiness-labels.sh`, `bash scripts/development-workflow/tests/test-item-completion-self-check.sh`, `bash scripts/development-workflow/tests/test-pr-review-loop.sh` and `bash scripts/development-workflow/tests/test-assemble-delegated-thread-evidence.sh` with a current Blocking Ronda thread; repeat resolved and outdated. Expected: every refusal identifies the thread and location; cleared threads no longer block by this rule.
 
 ### Step 2: Refutation and unrelated activity
 
 **Maps to**: AC3, AC4
 
-Run cases with refuted and `✅ Addressed` unresolved findings, absent, malformed or duplicate markers, non-Blocking severity, marker or severity only in replies, and unrelated Actions threads. Expected: the first two still block, while the unrelated cases do not block under the new rule.
+Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` for cases with refuted and `✅ Addressed` unresolved findings, absent, malformed or duplicate markers, non-Blocking severity, marker or severity only in replies, and unrelated Actions threads. Expected: the first two still block, while the unrelated cases do not block under the new rule.
 
 ### Step 3: Existing reviewers
 
 **Maps to**: AC5
 
-Run configured-bot unresolved, addressed, resolved and outdated regression cases, including `pr-agent` configured with an unrelated Actions thread. Expected: existing treatment is preserved.
+Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` and `bash scripts/development-workflow/tests/test-item-completion-self-check.sh` for configured-bot unresolved, addressed, resolved and outdated regression cases, including `pr-agent` configured with an unrelated Actions thread. Expected: existing treatment is preserved.
 
 ### Step 4: Complete evidence and all routes
 
 **Maps to**: AC6, AC8
 
-Run pagination past 100 threads and incomplete page, missing comment, invalid JSON and head-drift cases; exercise loop no-platform, pre-clean and post-clean, assembler-to-gate, classifier `--pr` and input-failure cases. Run the executable assembler-to-gate test and documentation checks for single-item, explicit-list, epic and batch-merge routes. Expected: complete evidence is evaluated, missing evidence fails closed and identifies affected threads when known.
+Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh`, `bash scripts/development-workflow/tests/test-pr-review-loop.sh`, `bash scripts/development-workflow/tests/test-run-epic-risk-classifier.sh` and `bash scripts/development-workflow/tests/test-assemble-delegated-thread-evidence.sh` for pagination past 100 threads and incomplete page, missing comment, invalid JSON and head-drift cases; exercise loop no-platform, pre-clean and post-clean, assembler-to-gate, classifier `--pr` and input-failure cases. Run the executable assembler-to-gate test and documentation checks for single-item, explicit-list, epic and batch-merge routes. Expected: complete evidence is evaluated, missing evidence fails closed and identifies affected threads when known.
 
 ### Step 5: Upstream proposal
 
