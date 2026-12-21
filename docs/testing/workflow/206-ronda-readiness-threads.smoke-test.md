@@ -29,7 +29,7 @@ Run the focused composed checklist, direct label, completion, loop and delegated
 
 **Maps to**: AC3, AC4
 
-Run cases with refuted and `✅ Addressed` unresolved findings, absent markers, severity only in replies, and unrelated Actions threads. Expected: the first two still block, while the unrelated cases do not block under the new rule.
+Run cases with refuted and `✅ Addressed` unresolved findings, absent, malformed or duplicate markers, non-Blocking severity, marker or severity only in replies, and unrelated Actions threads. Expected: the first two still block, while the unrelated cases do not block under the new rule.
 
 ### Step 3: Existing reviewers
 
@@ -41,7 +41,7 @@ Run configured-bot unresolved, addressed, resolved and outdated regression cases
 
 **Maps to**: AC6, AC8
 
-Run pagination past 100 threads and incomplete page, missing comment, invalid JSON and head-drift cases; exercise loop no-platform, pre-clean and post-clean, assembler-to-gate, classifier `--pr` and input-failure cases. Run executable single-item and batch-merge route tests and documentation checks for explicit-list and epic routes. Expected: complete evidence is evaluated, missing evidence fails closed and identifies affected threads when known.
+Run pagination past 100 threads and incomplete page, missing comment, invalid JSON and head-drift cases; exercise loop no-platform, pre-clean and post-clean, assembler-to-gate, classifier `--pr` and input-failure cases. Run the executable assembler-to-gate test and documentation checks for single-item, explicit-list, epic and batch-merge routes. Expected: complete evidence is evaluated, missing evidence fails closed and identifies affected threads when known.
 
 ### Step 5: Upstream proposal
 
