@@ -5736,6 +5736,5 @@ completion_configured_thread_bot_logins_json() {
     return 0
   fi
 
-  printf '%s\n' "${bot_logins[@]}" | jq -R . | jq -s 'unique'
+  printf '%s\n' ${bot_logins[@]+"${bot_logins[@]}"} | jq -R . | jq -s 'unique'
 }
-
