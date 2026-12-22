@@ -13541,7 +13541,7 @@ reviewer_loop_missed_finding_records() {
   fi
 
   local idx=0
-  for record in "${platform_result_records[@]}"; do
+  for record in ${platform_result_records[@]+"${platform_result_records[@]}"}; do
     platform_name="$(printf '%s' "$record" | jq -r '.platform // ""')"
     normalized="$(printf '%s' "$record" | jq -r '.result // ""')"
     [ -n "$platform_name" ] || continue
@@ -13560,7 +13560,7 @@ reviewer_loop_missed_finding_records() {
     # so late-thread append wins over an earlier clean pass (#1651).
     reviewed_head=""
     if declare -p platform_reviewed_heads >/dev/null 2>&1; then
-      for entry_name in "${platform_reviewed_heads[@]}"; do
+      for entry_name in ${platform_reviewed_heads[@]+"${platform_reviewed_heads[@]}"}; do
         if [ "${entry_name%%:*}" = "$platform_name" ]; then
           reviewed_head="${entry_name#*:}"
         fi
@@ -13578,7 +13578,7 @@ reviewer_loop_missed_finding_records() {
     blocking_count=0
     paths_text=""
     if declare -p platform_blocking_outputs >/dev/null 2>&1; then
-      for output_blob in "${platform_blocking_outputs[@]}"; do
+      for output_blob in ${platform_blocking_outputs[@]+"${platform_blocking_outputs[@]}"}; do
         if [ "${output_blob%%$'\036'*}" = "$platform_name" ]; then
           output_blob="${output_blob#*$'\036'}"
           blocking_count="$(kv_value_default BLOCKING_COUNT "$output_blob" 0)"
@@ -17703,7 +17703,7 @@ Protocol 91 Step 7b requires this label on all \`${branch_name%%/*}/*\` PRs afte
       && { [ "${#platform_reviewed_heads[@]}" -gt 0 ] || [ -n "${loop_head_sha:-}" ]; }; then
     head_evidence_section="
 
-$(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_heads[@]}")"
+$(reviewer_loop_head_evidence_render "${loop_head_sha:-}" ${platform_reviewed_heads[@]+"${platform_reviewed_heads[@]}"})"
   fi
 
   # #1789 (plan D12): per-platform budget, source, request time, and latency.
@@ -18108,7 +18108,11 @@ if [ -z "$last_platform" ]; then
   while :; do
     no_platform_attempt=$((no_platform_attempt + 1))
     if no_platform_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)"; then
-      if [ "$(printf '%s' "$no_platform_evidence" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+      if [ -z "$loop_head_sha" ]; then
+        aggregate_result=escalate
+        aggregate_reason=review_thread_audit_failed
+        no_platform_thread_count=-1
+      elif [ "$(printf '%s' "$no_platform_evidence" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
         aggregate_result=needs_fixes
         aggregate_reason=head_moved_during_run
       fi
@@ -18215,7 +18219,7 @@ fi
 # unresolved_bot_logins is declared here (outside the if-block) so the
 # post-clean recheck below can safely reference it regardless of code path.
 declare -a unresolved_bot_logins=()
-for _platform in "${platforms[@]}"; do
+for _platform in ${platforms[@]+"${platforms[@]}"}; do
   _login="$(bot_login_for_platform "$_platform")"
   # REST API returns bot logins WITH the "[bot]" suffix; GraphQL API returns
   # them WITHOUT it. Strip it here so check_unresolved_threads, which queries
@@ -18316,7 +18320,11 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
       sleep 5
     done
     if [ "$aggregate_result" != "escalate" ]; then
-      if [ "$(printf '%s' "$ronda_thread_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+      if [ -z "$loop_head_sha" ]; then
+        aggregate_result=escalate
+        aggregate_reason=review_thread_audit_failed
+        unresolved_thread_count=-1
+      elif [ "$(printf '%s' "$ronda_thread_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
         aggregate_result=needs_fixes
         aggregate_reason=head_moved_during_run
         unresolved_thread_count=0
@@ -18348,6 +18356,7 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
     # REASON=unresolved_review_threads and UNRESOLVED_THREAD_COUNT to handle this case.
     total_blocking_count=$((total_blocking_count + unresolved_thread_count))
   elif [ "$aggregate_result" = "needs_fixes" ] \
+      && [ "$aggregate_reason" != "head_moved_during_run" ] \
       && [ "$unresolved_thread_count" -eq 0 ] \
       && [ "$small_findings_only" -eq 1 ]; then
     reviewer_loop_latest_summary_body="$(reviewer_loop_fetch_latest_summary_body "$pr_number")"
@@ -18403,7 +18412,7 @@ settle_window=0
 settle_quiet=0
 settle_poll=0
 settle_require_review=0
-for _sp in "${platforms[@]}"; do
+for _sp in ${platforms[@]+"${platforms[@]}"}; do
   read -r _sw _sq _spoll _srr <<<"$(_settle_config_for_platform "$_sp")"
   [ "${_sw:-0}" -gt "$settle_window" ] && settle_window="$_sw"
   [ "${_sq:-0}" -gt "$settle_quiet" ] && settle_quiet="$_sq"
