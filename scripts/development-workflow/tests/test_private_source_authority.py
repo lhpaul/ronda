@@ -245,6 +245,9 @@ builtins.open, io.open, os.open = builtin, io_open, os_open
     def actual_ci_entry(self, filename):
         path = self.f.root / 'input.json'
         path.write_text(json.dumps({'pr_number': 1993, 'github_repo': 'fixture/mobile',
+                                    'head_sha': 'a' * 40,
+                                    'reviewer': {'unresolved_blocking_threads': 0, 'thread_evidence_complete': True,
+                                                 'thread_evidence_head_sha': 'a' * 40},
                                     'files': [], 'base': 'develop', 'head': 'docs/1993-fixture',
                                     'pr': {'number': 1993, 'headRefName': 'docs/1993-fixture', 'baseRefName': 'develop'}}))
         return self.run_command(['bash', str(self.f.runtime / filename), '--repo-root', str(self.product), '--input', str(path), '--json'])

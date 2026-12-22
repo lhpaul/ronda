@@ -26,9 +26,11 @@ review:
     github: [pr-agent]
 YAML
 export PATH="$test_dir:$PATH" AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/workflow.yaml"
-jq -n '{pr:{headSha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, retained:"value"}' > "$test_dir/input.json"
+jq -n '{policy:{delegateReview:true,mayMerge:true,mayStartBacklog:true,maxRisk:"medium"}, item:{number:42,status:"In Development",group:"eligible"}, pr:{number:42,headRefName:"feature/42-test",baseRefName:"develop",headSha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",isDraft:false,mergeStateStatus:"CLEAN",labels:["ready-for-human-review","ready-for-regression"],inScope:true,auditDispositionPresent:true}, reviewer:{status:"clean",blockingCount:0}, risk:{risk:"medium",mergePermitted:true,blockers:[]}, statusChecks:[], retained:"value"}' > "$test_dir/input.json"
 "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/output.json"
 jq -e '.retained == "value" and .pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 1 and .pr.blockingThreads[0].id == "thread-1"' "$test_dir/output.json" >/dev/null
+"$script_dir/run-epic-delegated-gate.sh" --input "$test_dir/output.json" --json > "$test_dir/gate-result.json"
+jq -e '.mergePermitted == false and any(.reasons[]; contains("thread-1") and contains("src/a.ts"))' "$test_dir/gate-result.json" >/dev/null || { cat "$test_dir/gate-result.json" >&2; exit 1; }
 jq '.pr.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$test_dir/input.json" > "$test_dir/stale.json"
 if "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/stale.json" --output "$test_dir/stale-out.json" >/dev/null 2>&1; then
   echo 'stale head unexpectedly accepted' >&2; exit 1
@@ -38,4 +40,18 @@ if FAKE_FAILURE=1 "$script_dir/assemble-delegated-thread-evidence.sh" --repo own
   echo 'failed query unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$test_dir/failed-out.json"
+root="$(cd "$script_dir/../.." && pwd)"
+for route in \
+  docs/workflow/development-workflow/protocols/90-batch-orchestrate-work-protocol.md \
+  docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md \
+  docs/workflow/development-workflow/protocols/94-batch-merge-protocol.md \
+  docs/workflow/development-workflow/protocols/95-run-epic-protocol.md; do
+  grep -Fq 'assemble-delegated-thread-evidence.sh' "$root/$route"
+done
+for route in \
+  docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md \
+  docs/workflow/development-workflow/protocols/94-batch-merge-protocol.md \
+  docs/workflow/development-workflow/protocols/95-run-epic-protocol.md; do
+  grep -Fq -- '--input "$THREAD_GATE_FILE"' "$root/$route"
+done
 echo 'delegated thread evidence assembly tests passed'
