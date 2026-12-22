@@ -561,6 +561,11 @@ if ! THREAD_EVIDENCE="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$TARGET
   workflow_pr_edit "$PR_NUMBER" --repo "$TARGET_REPO" --remove-label "ready-for-human-review" || true  # workflow-shell-guard: allow SH001 - label may be absent
   exit 4
 fi
+if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" != "$HEAD_SHA" ]; then
+  echo "ERROR: Cannot establish readiness: review-thread evidence describes another PR head." >&2
+  workflow_pr_edit "$PR_NUMBER" --repo "$TARGET_REPO" --remove-label "ready-for-human-review" || true  # workflow-shell-guard: allow SH001 - label may be absent
+  exit 4
+fi
 if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" -gt 0 ]; then
   echo "ERROR: Cannot proceed to Check 4: blocking review threads remain." >&2
   printf '%s\n' "$THREAD_EVIDENCE" | jq -r '.threads[] | "  \(.classification): \(.id) \(.path // "unknown"):\(.line // "?")"' >&2

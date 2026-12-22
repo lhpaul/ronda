@@ -153,7 +153,7 @@ Result: clean"
       # stray "}" after a non-empty MOCK_THREADS_GRAPHQL.
       payload="${MOCK_THREADS_GRAPHQL:-}"
       [ -n "$payload" ] || payload='{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'
-      payload="$(printf '%s' "$payload" | jq -c --arg head "$MOCK_HEAD_SHA" '.data.repository.pullRequest.headRefOid=$head | .data.repository.pullRequest.reviewThreads.pageInfo={hasNextPage:false,endCursor:null} | .data.repository.pullRequest.reviewThreads.nodes |= (to_entries | map(.key as $i | .value | .id=("id-"+($i|tostring)) | .path="file.ts" | .line=1 | .comments.nodes[0].databaseId=($i+1) | .comments.nodes[0].author.__typename="Bot"))')"
+      payload="$(printf '%s' "$payload" | jq -c --arg head "${MOCK_THREAD_HEAD:-$MOCK_HEAD_SHA}" '.data.repository.pullRequest.headRefOid=$head | .data.repository.pullRequest.reviewThreads.pageInfo={hasNextPage:false,endCursor:null} | .data.repository.pullRequest.reviewThreads.nodes |= (to_entries | map(.key as $i | .value | .id=("id-"+($i|tostring)) | .path="file.ts" | .line=1 | .comments.nodes[0].databaseId=($i+1) | .comments.nodes[0].author.__typename="Bot"))')"
       if [ -n "$jq_filter" ]; then
         emit_jq "$payload"
       else
@@ -368,6 +368,9 @@ run_expect_status "ronda_addressed_still_blocks" 4 \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
 run_test "ronda_blocker_identified" "true" \
   "$(grep -Fq 'ronda: id-0 file.ts:1' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
+run_expect_status "thread_evidence_other_head_fails_closed" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_THREAD_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
 
 echo ""
 echo "${PASS_COUNT} passed, ${FAIL_COUNT} failed"
