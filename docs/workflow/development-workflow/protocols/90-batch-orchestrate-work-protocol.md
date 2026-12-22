@@ -1805,7 +1805,10 @@ if [ "$(printf '%s' "$THREAD_LOGINS" | jq 'length')" -eq 0 ]; then
 fi
 THREAD_EVIDENCE="$(./scripts/development-workflow/ronda-readiness-threads.sh --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --configured-logins-json "$THREAD_LOGINS" --match-mode configured_exact)"
 test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" = "$PR_HEAD_SHA"
-test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" = 0
+if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" != 0 ]; then
+  printf '%s\n' "$THREAD_EVIDENCE" | jq '.threads[]' >&2
+  exit 1
+fi
 BASH
 ```
 

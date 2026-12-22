@@ -90,6 +90,9 @@ const header = '**Blocking** — título 🐟';
 const fixtures = [
   ['valid', `${header}\n${marker}`, true, true],
   ['crlf', `${header}\r\n${marker}`, true, true],
+  ['leading space title', `**Blocking** —  title\n${marker}`, true, true],
+  ['leading newline title', `**Blocking** — \ntitle\n${marker}`, true, true],
+  ['empty title', `**Blocking** — \n${marker}`, true, true],
   ['lowercase severity', `**blocking** — title\n${marker}`, true, false],
   ['severity in body', `title\n**Blocking** — title\n${marker}`, true, false],
   ['severity in title', `**Important** — Blocking\n${marker}`, true, false],

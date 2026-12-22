@@ -21,7 +21,7 @@ QUERY = '''query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
 }'''
 MARKER = re.compile(r'<!-- ronda:finding v1 claim=[0-9a-f]{64} code=[0-9a-f]{64} -->')
 PREFIX = re.compile(r'<!--\s*ronda:finding', re.IGNORECASE)
-SEVERITY = re.compile(r'^\*\*Blocking\*\* — \S.*$')
+SEVERITY = re.compile(r'^\*\*Blocking\*\* — .*$')
 SHA = re.compile(r'^[0-9a-f]{40}$')
 
 

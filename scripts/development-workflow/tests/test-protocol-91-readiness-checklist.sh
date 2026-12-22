@@ -433,7 +433,7 @@ with tempfile.TemporaryDirectory() as temporary:
     (root / "bin").mkdir()
     (scripts / "ronda-readiness-threads.sh").write_text("""#!/bin/bash
 [ "${CASE:-}" != helper_fail ] || exit 2
-printf '{"head_sha":"%s","distinct_blocking":0}' "${EVIDENCE_HEAD:-aaa}"
+printf '{"head_sha":"%s","distinct_blocking":%s,"threads":[{"id":"thread-1","path":"x","line":1}]}' "${EVIDENCE_HEAD:-aaa}" "${EVIDENCE_BLOCKING:-0}"
 """)
     (scripts / "pr-ownership-guard.sh").write_text("""#!/bin/bash
 [ "${CASE:-}" != guard_fail ]
@@ -444,28 +444,32 @@ if [ "$1" = pr ] && [ "$2" = view ]; then
   [ "${CASE:-}" != head_fail ] || exit 1
   printf '%s' "${LIVE_HEAD:-aaa}"
 elif [ "$1" = pr ] && [ "$2" = edit ]; then
-  printf removed >> "$REMOVAL_LOG"
+  case " $* " in
+    *" --remove-label "*) printf removed >> "$REMOVAL_LOG" ;;
+    *" --add-label "*) printf added >> "$REMOVAL_LOG" ;;
+    *) exit 9 ;;
+  esac
 else exit 9
 fi
 """)
     gh.chmod(0o755)
-    for case, evidence, expected, removed in [
-        ("clean", "aaa", 0, False), ("helper_fail", "aaa", 4, True),
-        ("stale", "bbb", 4, True), ("head_fail", "aaa", 4, True),
-        ("guard_fail", "bbb", 14, False),
+    for case, evidence, expected, actions, blocking in [
+        ("clean", "aaa", 0, "", "0"), ("helper_fail", "aaa", 4, "removed", "0"),
+        ("stale", "bbb", 4, "removed", "0"), ("head_fail", "aaa", 4, "removed", "0"),
+        ("guard_fail", "bbb", 14, "", "0"), ("blocker", "aaa", 6, "removedadded", "1"),
     ]:
         log = root / "removal.log"
         log.unlink(missing_ok=True)
         env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
                    TARGET_REPO="owner/repo", PR_NUMBER="42", BRANCH="feature/42-test",
-                   CASE=case, EVIDENCE_HEAD=evidence, REMOVAL_LOG=str(log))
+                   CASE=case, EVIDENCE_HEAD=evidence, EVIDENCE_BLOCKING=blocking, REMOVAL_LOG=str(log))
         result = subprocess.run(["bash", "-euo", "pipefail", "-c", code], cwd=root, env=env, capture_output=True, text=True)
         assert result.returncode == expected, (case, result.returncode, result.stderr)
-        assert log.exists() == removed, (case, result.stderr)
-print("verified:5")
+        assert (log.read_text() if log.exists() else "") == actions, (case, result.stderr)
+print("verified:6")
 PYTEST
 )"
-run_test "late_thread_evidence_removes_readiness_guarded" "verified:5" "$_late_thread_report"
+run_test "late_thread_evidence_removes_readiness_guarded" "verified:6" "$_late_thread_report"
 
 echo "${PASS_COUNT} passed, ${FAIL_COUNT} failed"
 

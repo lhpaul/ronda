@@ -2811,7 +2811,7 @@ The required sequence after each fixer push is:
 4. If new unresolved threads are found: treat this as `needs_fixes` — handle them (dispatch a fixer or resolve via reply), then repeat from step 1.
 5. Only when the re-issued query returns no unresolved bot-authored threads: proceed to Step 7b (implementation PRs) then Step 8.
 
-**This check is not optional and cannot be skipped, even when the review loop script reported `clean`.** The script checks review state (blocking inline comments and `CHANGES_REQUESTED` reviews), not the resolved/unresolved state of `reviewThreads`. New threads created by a push may appear after the script's poll window closes. The GraphQL query is the only authoritative source for thread resolution state.
+**This check is not optional and cannot be skipped, even when the review loop script reported `clean`.** The script checks review state and complete `reviewThreads` evidence, but new threads created by a push may appear after its poll window closes. The GraphQL query is the only authoritative source for thread resolution state.
 
 > **Critical — `clean` does not mean threads are resolved**: The reviewer loop script (`pr-review-loop.sh`) classifies some CodeRabbit findings as advisory/non-blocking and exits `clean` without requiring those threads to be marked resolved. An agent that equates `RESULT=clean` with "all threads resolved" will apply `ready-for-human-review` while unresolved threads remain on the PR. Always treat the GraphQL `reviewThreads` query result as the sole authoritative signal for thread resolution state — never the script exit code.
 
@@ -3398,6 +3398,8 @@ fi
 if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" -gt 0 ]; then
   echo "Late-arriving blocking review threads detected:" >&2
   printf '%s\n' "$THREAD_EVIDENCE" | jq '.threads[]'
+  remove_readiness_after_thread_failure
+  gh pr edit "$PR_NUMBER" --repo "$TARGET_REPO" --add-label needs-fixes || exit 14
   exit 6
 fi
 ```
@@ -3530,7 +3532,10 @@ THREAD_EVIDENCE="$(bash scripts/development-workflow/ronda-readiness-threads.sh 
   --repo "$TARGET_REPO" --pr "$PR_NUMBER" \
   --configured-logins-json "$THREAD_LOGINS" --match-mode configured_exact)"
 test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" = "$LIVE_HEAD_SHA"
-test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" = 0
+if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" != 0 ]; then
+  printf '%s\n' "$THREAD_EVIDENCE" | jq '.threads[]' >&2
+  exit 1
+fi
 BASH
 ```
 
