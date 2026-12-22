@@ -1051,6 +1051,11 @@ run_test "unresolved_threads_none" "0" "$actual"
 export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
 run_test "unresolved_threads_one_bot" "1" "$actual"
+_thread_ids_file="$(mktemp)"
+actual="$(check_unresolved_threads --ids-file "$_thread_ids_file" "1" "owner/repo" strict "coderabbitai")"
+run_test "unresolved_threads_ids_keep_integer_stdout" "1" "$actual"
+run_test "unresolved_threads_ids_are_stable" '["RT1"]' "$(jq -c . "$_thread_ids_file")"
+rm -f "$_thread_ids_file"
 
 # test: one resolved bot thread — count should be 0
 export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":true,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'

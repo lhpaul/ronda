@@ -9,7 +9,7 @@ cat > "$test_dir/gh" <<'PY'
 import json, os, sys
 head = 'a' * 40
 marker = '<!-- ronda:finding v1 claim=' + 'a'*64 + ' code=' + 'b'*64 + ' -->'
-body = '**Blocking** — a finding\n\n' + marker + '\n✅ Addressed'
+body = os.environ.get('FAKE_BODY', '**Blocking** — a finding\n\n' + marker + '\n✅ Addressed')
 node = {'id': 'thread-1', 'path': 'src/a.ts', 'line': 1, 'isResolved': False, 'isOutdated': False,
         'comments': {'nodes': [{'databaseId': 1, 'body': body, 'author': {'login': 'github-actions', '__typename': 'Bot'}}]}}
 mode = os.environ.get('FAKE_CASE', 'blocking')
@@ -21,6 +21,13 @@ if mode == 'human_author': node['comments']['nodes'][0]['author']['__typename'] 
 if mode == 'configured':
     node['comments']['nodes'][0]['author']['login'] = 'other-bot[bot]'
     node['comments']['nodes'][0]['body'] = 'A configured reviewer finding'
+if mode == 'refuted': node['comments']['nodes'].append({'body': '/ronda refuted', 'author': {'login': 'maintainer', '__typename': 'User'}})
+if mode == 'marker_in_reply':
+    node['comments']['nodes'][0]['body'] = '**Blocking** — finding'
+    node['comments']['nodes'].append({'body': marker, 'author': {'login': 'github-actions', '__typename': 'Bot'}})
+if mode == 'severity_in_reply':
+    node['comments']['nodes'][0]['body'] = '**Important** — finding\n' + marker
+    node['comments']['nodes'].append({'body': '**Blocking** — finding', 'author': {'login': 'github-actions', '__typename': 'Bot'}})
 if mode == 'invalid_marker': node['comments']['nodes'][0]['body'] = body.replace('a'*64, 'A'*64)
 if mode == 'unrelated': node['comments']['nodes'][0]['body'] = '**Blocking** — unrelated'
 if mode == 'missing': node['comments']['nodes'] = []
@@ -45,10 +52,10 @@ PY
 chmod +x "$test_dir/gh"
 export PATH="$test_dir:$PATH"
 run() { "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '[]' --match-mode configured_exact; }
-for case_name in blocking second_page; do
+for case_name in blocking second_page refuted; do
   FAKE_CASE="$case_name" run | jq -e '.ronda_blocking == 1 and .distinct_blocking == 1 and .threads[0].id == "thread-1"' >/dev/null
 done
-for case_name in resolved outdated deleted_author human_author invalid_marker unrelated duplicate; do
+for case_name in resolved outdated deleted_author human_author invalid_marker unrelated duplicate marker_in_reply severity_in_reply; do
   FAKE_CASE="$case_name" run | jq -e '.ronda_blocking == 0' >/dev/null
 done
 for case_name in missing missing_author repeat_cursor missing_cursor later_failure head_drift invalid_json graphql_error; do
@@ -60,4 +67,38 @@ done
 FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot"]' --match-mode suffix_equivalent | jq -e '.configured_bot == 1' >/dev/null
 FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot"]' --match-mode configured_exact | jq -e '.configured_bot == 0' >/dev/null
 FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot[bot]"]' --match-mode fixed_plain | jq -e '.configured_bot == 1' >/dev/null
+# Compare the actual producer/parser with the readiness filter on deterministic bodies.
+node --import tsx --input-type=module - "$test_dir/fixtures.json" <<'JS'
+import { writeFileSync } from 'node:fs';
+import { renderFindingMarker, parseFindingMarker } from './src/review/refutation-marker.ts';
+const marker = renderFindingMarker({claim: 'a'.repeat(64), code: 'b'.repeat(64)});
+const header = '**Blocking** — título 🐟';
+const fixtures = [
+  ['valid', `${header}\n${marker}`, true, true],
+  ['crlf', `${header}\r\n${marker}`, true, true],
+  ['lowercase severity', `**blocking** — title\n${marker}`, true, false],
+  ['severity in body', `title\n**Blocking** — title\n${marker}`, true, false],
+  ['severity in title', `**Important** — Blocking\n${marker}`, true, false],
+  ['no marker', header, false, false],
+  ['wrong version', `${header}\n${marker.replace('v1', 'v2')}`, false, false],
+  ['invalid hex', `${header}\n${marker.replace('a'.repeat(64), 'g'.repeat(64))}`, false, false],
+  ['short hash', `${header}\n${marker.replace('a'.repeat(64), 'a'.repeat(63))}`, false, false],
+  ['two markers', `${header}\n${marker}\n${marker}`, false, false],
+  ['malformed only', `${header}\n<!-- ronda:finding malformed -->`, false, false],
+  ['valid plus malformed', `${header}\n${marker}\n<!-- ronda:finding malformed -->`, true, false],
+  ['uppercase divergence', `${header}\n${marker}\n${marker.replace('a'.repeat(64), 'A'.repeat(64))}`, true, false],
+];
+for (const [name, body, expected] of fixtures) {
+  if (Boolean(parseFindingMarker(body)) !== expected) throw new Error(`TypeScript parser: ${name}`);
+}
+writeFileSync(process.argv[2], JSON.stringify(fixtures));
+JS
+python3 - "$test_dir/fixtures.json" "$script_dir/ronda-readiness-threads.sh" <<'PYCOMPARE'
+import json, os, subprocess, sys
+for name, body, _, expected in json.load(open(sys.argv[1], encoding='utf-8')):
+    env = dict(os.environ, FAKE_CASE='blocking', FAKE_BODY=body)
+    output = subprocess.check_output([sys.argv[2], '--repo', 'owner/repo', '--pr', '42',
+        '--configured-logins-json', '[]', '--match-mode', 'configured_exact'], env=env, text=True)
+    assert (json.loads(output)['ronda_blocking'] == 1) == expected, name
+PYCOMPARE
 printf 'readiness thread helper tests passed\n'

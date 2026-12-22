@@ -2920,6 +2920,9 @@ run_platform_review() { synthetic-ready-reviewer "$@"; }
                     if state in ('malformed', 'missing'): self.assertNotIn('RESULT=clean\n', result.stdout)
 
     def test_D93_head_evidence_and_terminal_publication_fail_closed(self):
+        thread_helper = self.f.bin / 'ronda-readiness-threads.sh'
+        thread_helper.write_text('#!/bin/sh\nprintf \'{"head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","threads":[],"ronda_blocking":0}\\n\'\n')
+        thread_helper.chmod(0o755)
         source = (self.f.runtime / 'pr-review-loop.sh').read_text()
         skipped_start = source.index('if [ -z "$last_platform" ]; then\n')
         skipped = source[skipped_start:source.index('\n# --- Compare mode:', skipped_start)]
@@ -2946,7 +2949,9 @@ phase_after_clean_enabled=1; phase_after_clean_platform_list=haystack
 phase_after_clean_started=1; phase_after_clean_net_new_blocker=0; phase_after_clean_blocking_platform=
 pre_after_clean_only=0; advisory_checks_section=
 '''
-                        if boundary == 'skipped': body += 'last_platform=\n'
+                        if boundary == 'skipped':
+                            body += 'last_platform=; aggregate_result=skipped; compare_mode=0\n'
+                            body += 'SCRIPT_DIR=' + shlex.quote(str(self.f.bin)) + '\n'
                         result = self.run_command([shell, '-c', body + actual])
                         for stream in (result.stdout, result.stderr): self.assertNotIn(self.secret, stream)
                         if state in ('malformed', 'missing'):
@@ -3066,7 +3071,9 @@ reviewer_loop_process_platform_output() { aggregate_result=clean; aggregate_stat
         terminal = source[source.index('if [ "$unavailable_required_count" -gt 0 ]; then'):]
         definitions = '\n'.join(actual_function(n) for n in ('is_true', 'md_escape', 'add_row'))
         definitions += '\n' + actual_function('local_ai_reviewer_configured').replace('local_ai_reviewer_configured()', 'original_local_ai_reviewer_configured()', 1)
-        original = actual_function('configured_review_platforms').replace('configured_review_platforms()', 'original_configured_review_platforms()', 1)
+        library = (self.f.runtime / 'workflow-lib.sh').read_text()
+        function_start = library.index('completion_configured_review_platforms() {')
+        original = library[function_start:library.index('\n}', function_start) + 2].replace('completion_configured_review_platforms()', 'original_completion_configured_review_platforms()', 1)
         for shell in self.compatible_shells():
             for state in ('configured', 'empty', 'late-malformed', 'late-missing', 'not-claimed'):
                 with self.subTest(shell=shell, state=state):
@@ -3086,10 +3093,10 @@ local_ai_reviewer_configured() {
   printf '%s' "$helper_status" > "$SYNTHETIC_COMPLETION_HELPER"
   return "$helper_status"
 }
-configured_review_platforms() {
+completion_configured_review_platforms() {
   local reader_status=0 count
   printf '%s\0' "$@" >> "$SYNTHETIC_COMPLETION_ARGV"
-  original_configured_review_platforms "$@" || reader_status=$?
+  original_completion_configured_review_platforms "$@" || reader_status=$?
   printf '%s\n' "$reader_status" >> "$SYNTHETIC_COMPLETION_STATUSES"
   count="$(wc -l < "$SYNTHETIC_COMPLETION_STATUSES")"
   if [ "$count" -eq 1 ]; then

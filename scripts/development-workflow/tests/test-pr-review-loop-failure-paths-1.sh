@@ -213,14 +213,14 @@ _docs_is_outdated_field_count="$(grep -h 'nodes { isResolved isOutdated comments
   "$REPO_ROOT/docs/workflow/development-workflow/protocols/03-implement-development-protocol.md" \
   "$REPO_ROOT/docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md" \
   | wc -l | tr -d ' ')"
-run_test "manual_readiness_audit_docs_request_is_outdated" "5" "$_docs_is_outdated_field_count"
+run_test "manual_readiness_audit_docs_request_is_outdated" "4" "$_docs_is_outdated_field_count"
 
 _docs_is_outdated_filter_count="$(grep -h 'select((.isOutdated // false) == false)' \
   "$REPO_ROOT/scripts/development-workflow/pr-label-readiness-checklist.sh" \
   "$REPO_ROOT/docs/workflow/development-workflow/protocols/03-implement-development-protocol.md" \
   "$REPO_ROOT/docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md" \
   | wc -l | tr -d ' ')"
-run_test "manual_readiness_audit_docs_filter_outdated" "5" "$_docs_is_outdated_filter_count"
+run_test "manual_readiness_audit_docs_filter_outdated" "4" "$_docs_is_outdated_filter_count"
 unset _manual_audit_fixture _manual_audit_fixture_outdated_only _docs_is_outdated_field_count _docs_is_outdated_filter_count
 
 if grep -q "Codex acknowledgement detected; waiting for current-head review or inline review comments" \

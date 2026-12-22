@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# covers: scripts/development-workflow/pr-review-loop.sh
+set -euo pipefail
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${TEST_PR_REVIEW_LOOP_ORIGIN:-$0}")" && pwd)"
+# shellcheck source=scripts/development-workflow/tests/lib/pr-review-loop-harness.sh
+source "$SCRIPT_DIR/lib/pr-review-loop-harness.sh" "$@"
+pr_num=$((100000 + $$))
+fixture_root="$MOCK_BIN/ronda-fixture"
+mkdir -p "$fixture_root"
+mkdir -p "$fixture_root/scripts"
+cp -R "$REPO_ROOT/scripts/development-workflow" "$fixture_root/scripts/"
+printf '#!/usr/bin/env bash\nexit 99\n' > "$fixture_root/scripts/development-workflow/local-ai-reviewer.sh"
+config="$fixture_root/.ai-dev-workflow.yaml"
+printf 'review:\n  on_draft:\n    github: []\n  on_ready:\n    github: []\n' > "$config"
+export AI_DEV_WORKFLOW_CONFIG_FILE="$config" MOCK_GH_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export MOCK_GH_OWNERSHIP_BRANCH=fix/1408-demo
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+[ "$status" -eq 0 ] || printf '%s\n' "$output" >&2
+run_test "no_platform_clean_status" 0 "$status"
+run_contains "no_platform_clean_skipped" 'RESULT=skipped' "$output"
+run_contains "no_platform_thread_telemetry" 'RONDA_BLOCKING_THREADS_JSON=[]' "$output"
+marker="<!-- ronda:finding v1 claim=$(printf 'a%.0s' {1..64}) code=$(printf 'b%.0s' {1..64}) -->"
+export MOCK_RONDA_GRAPHQL
+MOCK_RONDA_GRAPHQL="$(jq -nc --arg marker "$marker" '{data:{repository:{pullRequest:{headRefOid:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{id:"thread-1",path:"src/a.ts",line:3,isResolved:false,isOutdated:false,comments:{nodes:[{databaseId:1,author:{login:"github-actions",__typename:"Bot"},body:("**Blocking** — issue\n"+$marker)}]}}]}}}}}')"
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+[ "$status" -eq 1 ] || printf '%s\n' "$output" >&2
+run_test "no_platform_blocker_status" 1 "$status"
+run_contains "no_platform_blocker_reason" 'REASON=unresolved_review_threads' "$output"
+run_contains "no_platform_blocker_id" 'thread-1' "$output"
+run_contains "no_platform_blocker_location" 'src/a.ts' "$output"
+export MOCK_RONDA_LATE_GRAPHQL="$MOCK_RONDA_GRAPHQL" MOCK_RONDA_COUNTER_FILE="$MOCK_BIN/ronda-counter"
+unset MOCK_RONDA_GRAPHQL
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+[ "$status" -eq 1 ] || printf '%s\n' "$output" >&2
+run_test "no_platform_late_status" 1 "$status"
+run_contains "no_platform_late_reason" 'REASON=late_review_threads' "$output"
+run_contains "no_platform_late_count" 'LATE_THREADS_FOUND=1' "$output"
+run_contains "no_platform_late_preclean_count" 'UNRESOLVED_THREAD_COUNT=0' "$output"
+run_contains "no_platform_late_blocking_count" 'BLOCKING_COUNT=1' "$output"
+summary_body="$(jq -r '.body // ""' "$MOCK_GH_SUMMARY_STORE")"
+run_test "no_platform_late_history_count" yes "$(printf '%s\n' "$summary_body" | grep -Eq '"late_threads_found":[[:space:]]*1' && echo yes || echo no)"
+run_test "no_platform_preclean_history_count" yes "$(printf '%s\n' "$summary_body" | grep -Eq '"unresolved_thread_count":[[:space:]]*0' && echo yes || echo no)"
+run_test "no_platform_late_history_blockers" yes "$(printf '%s\n' "$summary_body" | grep -Eq '"blocking_count":[[:space:]]*1' && echo yes || echo no)"
+unset MOCK_RONDA_LATE_GRAPHQL MOCK_RONDA_COUNTER_FILE
+export MOCK_RONDA_GRAPHQL_EXIT=1 THREAD_AUDIT_MAX_RETRIES=1
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+run_test "no_platform_failure_status" 2 "$status"
+run_contains "no_platform_failure_reason" 'REASON=review_thread_audit_failed' "$output"
+run_contains "no_platform_failure_unavailable" 'UNRESOLVED_THREAD_COUNT=-1' "$output"
+unset MOCK_RONDA_GRAPHQL_EXIT THREAD_AUDIT_MAX_RETRIES
+printf 'review:\n  on_draft:\n    github: [haystack]\n  on_ready:\n    github: []\n' > "$config"
+python3 - "$fixture_root/scripts/development-workflow/pr-review-loop.sh" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = 'for index in "${!platforms[@]}"; do'
+assert text.count(needle) == 1
+stub = '''run_platform_review() {
+  if [ "${MOCK_PLATFORM_RESULT:-clean}" = needs_fixes ]; then
+    printf 'RESULT=needs_fixes\\nREASON=blocking_feedback\\nCOMMENT_COUNT=1\\nBLOCKING_COUNT=1\\nSUGGESTION_COUNT=0\\nBLOCKING_1_PATH=CHANGELOG.md\\nBLOCKING_1_LINE=1\\nBLOCKING_1_BODY=cosmetic typo\\n'
+  else
+    printf 'RESULT=clean\\nCOMMENT_COUNT=0\\nBLOCKING_COUNT=0\\nSUGGESTION_COUNT=0\\n'
+  fi
+}
+'''
+path.write_text(text.replace(needle, stub + needle))
+PY
+MOCK_RONDA_LATE_GRAPHQL="$(jq -nc --arg marker "$marker" '{data:{repository:{pullRequest:{headRefOid:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{id:"thread-1",path:"src/a.ts",line:3,isResolved:false,isOutdated:false,comments:{nodes:[{databaseId:1,author:{login:"github-actions",__typename:"Bot"},body:("**Blocking** — issue\n"+$marker)}]}}]}}}}}')"
+export MOCK_RONDA_LATE_GRAPHQL
+export MOCK_RONDA_COUNTER_FILE="$MOCK_BIN/ronda-platform-counter"
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+[ "$status" -eq 1 ] || printf '%s\n' "$output" >&2
+run_test "no_thread_platform_late_status" 1 "$status"
+run_contains "no_thread_platform_late_reason" 'REASON=late_review_threads' "$output"
+run_contains "no_thread_platform_late_count" 'LATE_THREADS_FOUND=1' "$output"
+run_contains "no_thread_platform_late_no_settle" 'POST_CLEAN_RECHECK=0' "$output"
+printf 'review:\n  on_draft:\n    github: [coderabbit]\n  on_ready:\n    github: []\n' > "$config"
+export MOCK_RONDA_COUNTER_FILE="$MOCK_BIN/ronda-settle-counter"
+export MOCK_CONFIGURED_THREAD_GRAPHQL='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}'
+export POST_CLEAN_SETTLE_WINDOW=1 POST_CLEAN_SETTLE_QUIET=1 POST_CLEAN_POLL=1 POST_CLEAN_REQUIRE_REVIEW=0
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+[ "$status" -eq 1 ] || printf '%s\n' "$output" >&2
+run_test "thread_platform_late_status" 1 "$status"
+run_contains "thread_platform_late_reason" 'REASON=late_review_threads' "$output"
+run_contains "thread_platform_late_count" 'LATE_THREADS_FOUND=1' "$output"
+run_contains "thread_platform_late_settle" 'POST_CLEAN_RECHECK=1' "$output"
+printf 'review:\n  on_draft:\n    github: [ronda]\n  on_ready:\n    github: []\n' > "$config"
+export MOCK_RONDA_GRAPHQL="$MOCK_RONDA_LATE_GRAPHQL" RONDA_BOT_LOGIN=github-actions
+unset MOCK_RONDA_LATE_GRAPHQL MOCK_RONDA_COUNTER_FILE
+export MOCK_CONFIGURED_THREAD_GRAPHQL='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"thread-1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"github-actions"},"body":"Blocking finding"}]}}]}}'
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+[ "$status" -eq 1 ] || printf '%s\n' "$output" >&2
+run_test "overlap_status" 1 "$status"
+run_contains "overlap_unresolved_count_once" 'UNRESOLVED_THREAD_COUNT=1' "$output"
+run_contains "overlap_blocking_count_once" 'BLOCKING_COUNT=1' "$output"
+export MOCK_PLATFORM_RESULT=needs_fixes
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+[ "$status" -eq 1 ] || printf '%s\n' "$output" >&2
+run_test "small_finding_with_ronda_status" 1 "$status"
+run_contains "small_finding_ronda_remains_blocking" 'UNRESOLVED_THREAD_COUNT=1' "$output"
+run_contains "small_finding_adds_thread_blocker" 'BLOCKING_COUNT=2' "$output"
+run_contains "small_finding_does_not_stop" 'SMALL_FINDINGS_STOP=0' "$output"
+printf '\nTests: %s passed, %s failed\n' "$PASS_COUNT" "$FAIL_COUNT"
+[ "$FAIL_COUNT" -eq 0 ]

@@ -31,6 +31,26 @@ jq -n '{policy:{delegateReview:true,mayMerge:true,mayStartBacklog:true,maxRisk:"
 jq -e '.retained == "value" and .pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 1 and .pr.blockingThreads[0].id == "thread-1"' "$test_dir/output.json" >/dev/null
 "$script_dir/run-epic-delegated-gate.sh" --input "$test_dir/output.json" --json > "$test_dir/gate-result.json"
 jq -e '.mergePermitted == false and any(.reasons[]; contains("thread-1") and contains("src/a.ts"))' "$test_dir/gate-result.json" >/dev/null || { cat "$test_dir/gate-result.json" >&2; exit 1; }
+
+# Isolated fail/pass pairs: vary only the evidence field under examination.
+jq '.pr.unresolvedBlockingThreads = 0 | .pr.blockingThreads = []' "$test_dir/output.json" > "$test_dir/clear.json"
+for field in incomplete stale invalid_count; do
+  case "$field" in
+    incomplete) jq '.pr.threadEvidenceComplete = false' "$test_dir/clear.json" > "$test_dir/bad.json" ;;
+    stale) jq '.pr.threadEvidenceHeadSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$test_dir/clear.json" > "$test_dir/bad.json" ;;
+    invalid_count) jq '.pr.unresolvedBlockingThreads = -1' "$test_dir/clear.json" > "$test_dir/bad.json" ;;
+  esac
+  "$script_dir/run-epic-delegated-gate.sh" --input "$test_dir/bad.json" --json > "$test_dir/bad-result.json"
+  "$script_dir/run-epic-delegated-gate.sh" --input "$test_dir/clear.json" --json > "$test_dir/clear-result.json"
+  if [ "$field" = stale ]; then
+    jq -e 'any(.reasons[]; contains("thread_evidence_stale"))' "$test_dir/bad-result.json" >/dev/null
+    jq -e 'all(.reasons[]; contains("thread_evidence_stale") | not)' "$test_dir/clear-result.json" >/dev/null
+  else
+    jq -e 'any(.reasons[]; contains("thread_evidence_incomplete"))' "$test_dir/bad-result.json" >/dev/null
+    jq -e 'all(.reasons[]; contains("thread_evidence_incomplete") | not)' "$test_dir/clear-result.json" >/dev/null
+  fi
+done
+
 jq '.pr.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$test_dir/input.json" > "$test_dir/stale.json"
 if "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/stale.json" --output "$test_dir/stale-out.json" >/dev/null 2>&1; then
   echo 'stale head unexpectedly accepted' >&2; exit 1
