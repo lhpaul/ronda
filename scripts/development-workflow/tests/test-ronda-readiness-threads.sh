@@ -16,6 +16,7 @@ mode = os.environ.get('FAKE_CASE', 'blocking')
 if mode == 'resolved': node['isResolved'] = True
 if mode == 'outdated': node['isOutdated'] = True
 if mode == 'deleted_author': node['comments']['nodes'][0]['author'] = None
+if mode == 'missing_author': del node['comments']['nodes'][0]['author']
 if mode == 'human_author': node['comments']['nodes'][0]['author']['__typename'] = 'User'
 if mode == 'invalid_marker': node['comments']['nodes'][0]['body'] = body.replace('a'*64, 'A'*64)
 if mode == 'unrelated': node['comments']['nodes'][0]['body'] = '**Blocking** — unrelated'
@@ -47,7 +48,7 @@ done
 for case_name in resolved outdated deleted_author human_author invalid_marker unrelated duplicate; do
   FAKE_CASE="$case_name" run | jq -e '.ronda_blocking == 0' >/dev/null
 done
-for case_name in missing repeat_cursor missing_cursor later_failure head_drift invalid_json graphql_error; do
+for case_name in missing missing_author repeat_cursor missing_cursor later_failure head_drift invalid_json graphql_error; do
   if FAKE_CASE="$case_name" run >/dev/null 2>&1; then
     printf '%s unexpectedly succeeded\n' "$case_name" >&2
     exit 1

@@ -99,6 +99,8 @@ def main():
                 if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
                     raise ValueError('missing opening comment for thread ' + tid)
                 comment = entries[0]
+                if 'author' not in comment:
+                    raise ValueError('missing author for thread ' + tid)
                 database_id, body, author = comment.get('databaseId'), comment.get('body'), comment.get('author')
                 if type(database_id) is not int or database_id <= 0 or not isinstance(body, str):
                     raise ValueError('invalid opening comment for thread ' + tid)
