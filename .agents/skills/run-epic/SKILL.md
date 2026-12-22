@@ -61,7 +61,8 @@ This is the Codex command-style alias for Claude Code `/run-epic`.
    For merge-operation writes, supply `--operation merge`, the admitted
    `--merge-session`, and the frozen `--merge-step` through Protocol 94 section
    3.6. The bare apply examples serve pre-stage decisions.
-8. Before any delegated merge, run
+8. Before any delegated merge, run `assemble-delegated-thread-evidence.sh`
+   for the current PR head and pass its output to
    `./scripts/development-workflow/run-epic-delegated-gate.sh` with current
    scope, reviewer, CI, risk, and audit evidence; pass `--policy <file>` when
    the resolver policy is captured separately. Merge only when the gate reports

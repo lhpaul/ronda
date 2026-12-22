@@ -265,17 +265,30 @@ python3 scripts/development-workflow/workflow-merge-budget.py begin \
   --input "$MERGE_MANIFEST" --repo-root "$OWNER_ROOT" > "$ADMISSION_FILE"
 jq -e '.outcome == "Admitted"' "$ADMISSION_FILE" >/dev/null
 MERGE_SESSION=$(jq -er '.session' "$ADMISSION_FILE")
+bash scripts/development-workflow/assemble-delegated-thread-evidence.sh \
+  --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --input "$GATE_FILE" --output "$THREAD_GATE_FILE"
+jq -e --slurpfile gate "$THREAD_GATE_FILE" '
+  ($gate[0].pr.unresolvedBlockingThreads) as $count |
+  select(($count | type) == "number" and $count >= 0 and ($count | floor) == $count) |
+  .verification.thread_evidence_required = true |
+  .verification.unresolved_thread_count = $count
+' "$DISPOSITION_FILE" > "$THREAD_DISPOSITION_FILE"
+jq -e '.verification.thread_evidence_required == true and (.verification.unresolved_thread_count | type == "number")' "$THREAD_DISPOSITION_FILE" >/dev/null
 bash scripts/development-workflow/run-epic-audit-trail.sh apply-pr-disposition \
   --operation merge --merge-session "$MERGE_SESSION" --merge-step disposition-pre \
-  --input "$DISPOSITION_FILE" --pr "$PR_NUMBER"
+  --input "$THREAD_DISPOSITION_FILE" --pr "$PR_NUMBER"
 bash scripts/development-workflow/run-epic-delegated-gate.sh \
-  --merge-session "$MERGE_SESSION" --input "$GATE_FILE" --json > "$GATE_RESULT"
+  --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE" --json > "$GATE_RESULT"
 jq -e '.mergePermitted == true' "$GATE_RESULT" >/dev/null
 python3 scripts/development-workflow/workflow-merge-budget.py run-step \
   --session "$MERGE_SESSION" --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" \
   --step merge_api --phase merge_api -- \
   gh pr merge "$PR_NUMBER" --squash --match-head-commit "$REVIEWED_HEAD_SHA"
 ```
+
+Use the same head-bound thread evidence in the final disposition after merge;
+rerun the assembler and all head-bound checks if the PR head changes before
+the merge decision. A failed assembler or failed `jq` validation stops the route.
 
 This preserves the chosen route's existing merge method and arguments; use the
 actual authorized argv rather than switching every consumer to squash. A

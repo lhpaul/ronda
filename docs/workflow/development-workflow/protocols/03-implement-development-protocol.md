@@ -1117,6 +1117,12 @@ Skip this check only when no review platforms are configured and the reviewer lo
 
 Step 1.2 — Confirm all automated-reviewer threads are resolved:
 
+The legacy query below covers configured reviewers only and is not sufficient
+for readiness. Run `ronda-readiness-threads.sh` with the current repository, PR
+and configured logins as specified by Protocol 91; require complete current-head
+evidence and zero Ronda blockers, even with no configured thread-posting
+platforms. A failed or stale query blocks readiness.
+
 <!-- workflow-shell-contract: bash-zsh -->
 
 ```bash
@@ -1798,6 +1804,12 @@ Pass condition: output is `1` or higher. **`pr-review-loop.sh` posts this commen
 Skip this check only when no review platforms are configured and the reviewer loop result was `skipped`.
 
 Step 1.2 — Confirm all automated-reviewer threads are resolved:
+
+The legacy query below covers configured reviewers only and is not sufficient
+for readiness. Run `ronda-readiness-threads.sh` with the current repository, PR
+and configured logins as specified by Protocol 91; require complete current-head
+evidence and zero Ronda blockers, even with no configured thread-posting
+platforms. A failed or stale query blocks readiness.
 
 <!-- workflow-shell-contract: bash-zsh -->
 

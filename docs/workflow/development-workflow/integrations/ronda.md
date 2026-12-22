@@ -141,7 +141,7 @@ Env var overrides:
 
 | Variable            | Default          | Purpose                             |
 | -------------------- | ---------------- | ------------------------------------ |
-| `RONDA_BOT_LOGIN`    | `ronda[bot]`     | Bot login used by the unresolved-thread and readiness checks (not by the verdict); set `github-actions[bot]` for the Actions ingress |
+| `RONDA_BOT_LOGIN`    | `ronda[bot]`     | Configured reviewer login used by existing thread checks (not by the verdict); the readiness helper independently identifies qualifying GitHub Actions Ronda findings |
 | `RONDA_CHECK_NAME`   | `Ronda review`   | Check-run name polled for completion and verdict |
 
 ---

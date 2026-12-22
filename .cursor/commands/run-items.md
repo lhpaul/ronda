@@ -102,7 +102,9 @@ Key responsibilities:
 - After all in-scope PRs reach `ready-for-human-review`, inspect the effective
   guardrails. When the relevant stages allow `may_merge_pr: true`, run
   Guardrails Enforcement Gate 5 for each in-scope PR, including
-  `run-epic-risk-classifier.sh` and `run-epic-delegated-gate.sh`; continue only
+  `run-epic-risk-classifier.sh` and `run-epic-delegated-gate.sh`; first run
+  `assemble-delegated-thread-evidence.sh` for each current PR head and pass its
+  output to the gate (Protocol 94 supplies the audit copy). Continue only
   when every normally merged in-scope PR returns `merge_allowed`. If any PR returns
   `exceptional_bypass_authorized`, split it out of the normal batch-merge list
   and follow the canonical exceptional-bypass policy in

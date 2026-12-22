@@ -3032,8 +3032,14 @@ set -euo pipefail
 ./scripts/development-workflow/run-epic-risk-classifier.sh \
   --pr <pr-number> --max-risk <stages.<stage>.max_merge_risk>
 
-./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input <evidence-file>
+./scripts/development-workflow/assemble-delegated-thread-evidence.sh \
+  --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --input "$GATE_FILE" --output "$THREAD_GATE_FILE"
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE"
 ```
+
+For the pre-merge and final audit dispositions, copy the validated thread count
+and required flag as shown in Protocol 94. A missing, stale or incomplete thread
+snapshot blocks the gate; rerun the assembler at the current head.
 
 **Security-sensitive advisory evidence (BR8, BR9, AC8, AC9)**: the assembled
 evidence file must include `.securityAdvisories[]` (the reconciled tracker
@@ -3393,6 +3399,12 @@ a wait of its own (issue #1574).
 
 2. **Re-query review threads**:
 
+   The configured-reviewer query below is not sufficient alone: also run
+   `ronda-readiness-threads.sh` with the current repository, PR and fixed
+   plain reviewer logins. Require a complete snapshot bound to the current
+   head and zero Ronda blockers, including when no platform posts threads.
+   A failed or stale snapshot blocks readiness and identifies known blockers.
+
    Before running the query, resolve the Codex bot login. Use the value of `CODEX_GITHUB_BOT_LOGIN` if set; otherwise default to `"chatgpt-codex-connector[bot]"` (the default used by `codex-github-reviewer.sh`). Strip the `[bot]` suffix because GraphQL `author.login` values omit it:
 
    <!-- workflow-shell-contract: bash-zsh -->
@@ -3544,6 +3556,11 @@ gh pr view <pr_number> --json baseRefName,isDraft,labels,statusCheckRollup,comme
 ```
 
 For the `reviewThreads` resolution check, `gh pr view --json` does not expose `reviewThreads`; use the GraphQL API directly. **This query is mandatory — do not skip it or rely on self-tracked thread state:**
+
+Also run `ronda-readiness-threads.sh` against the current PR head with the
+configured login list. Its complete, current-head result must report zero
+Ronda blockers; this applies even when the configured-reviewer query is empty.
+Do not report readiness if the helper fails or the head differs.
 
 <!-- workflow-shell-contract: bash-zsh -->
 

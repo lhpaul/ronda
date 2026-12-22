@@ -58,7 +58,10 @@ and report them in the run summary. Enforce the six gates: load+report at run
 start, backlog-start gate, per-stage PR-open gate, delegated review gate,
 delegated merge gate, and completion gate. The single policy path reuses the
 existing run-epic helpers (`run-epic-risk-classifier.sh`,
-`run-epic-delegated-gate.sh`, `run-epic-audit-trail.sh`). See
+`run-epic-delegated-gate.sh`, `run-epic-audit-trail.sh`). Before each delegated
+gate, assemble current-head thread evidence with
+`assemble-delegated-thread-evidence.sh` and pass its output to the gate; use
+Protocol 94 for the audit copy. See
 `docs/workflow/development-workflow/guardrails-enforcement.md` for the complete
 enforcement reference. When no `guardrails` section is found, state "conservative
 defaults in effect" and list each default (mode=`manual`, no delegated merge,

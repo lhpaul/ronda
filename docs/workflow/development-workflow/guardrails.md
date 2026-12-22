@@ -324,6 +324,10 @@ record of what it did and why. Two audit records are required:
 | `pr_disposition_record`   | A stable comment on the PR summarizing the merge decision, the risk classification, and the evidence consulted. | `delegated`, `autonomous` |
 | `work_item_ledger_record` | A comment on the work item (issue or tracker card) recording the stage completed, the PR merged, and the agent session that acted. | `delegated`, `autonomous` |
 
+For delegated PR merges, assemble current-head review-thread evidence before
+the gate and copy its verified count into the pre-merge and final PR
+dispositions as specified by Protocol 94.
+
 These records are how a human can audit what agents did and why, without reading
 agent session logs. In `manual` and `assisted` modes, humans make every merge
 decision directly, so no disposition record is required (though agents may still

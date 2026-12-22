@@ -191,9 +191,17 @@ set -euo pipefail
   --pr <pr-number> --why-safe-file <why-safe-file> \
   --max-risk <stages.<stage>.max_merge_risk>
 
-# 2. Run the delegated gate with the assembled evidence
-./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input <evidence-file>
+# 2. Bind complete thread evidence to the current head, then run the gate.
+./scripts/development-workflow/assemble-delegated-thread-evidence.sh \
+  --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --input "$GATE_FILE" --output "$THREAD_GATE_FILE"
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE"
 ```
+
+Missing or invalid thread evidence produces `thread_evidence_incomplete` and
+requires human attention after reviewer-access checks; a stale head produces
+`thread_evidence_stale_head` and requires fresh evidence. Retain all other
+blocking reasons. Protocol 94 specifies the checked copy into merge audit
+dispositions and reuse of the pre-merge evidence in the final disposition.
 
 **These two helpers use different, independently documented evidence
 schemas** — see `--help` on each script for the exact shape and a worked
