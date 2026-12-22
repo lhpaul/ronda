@@ -83,6 +83,18 @@ jq -e '.pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 0
 printf 'review:\n  on_draft:\n    github: []\n  on_ready:\n    github: []\n' > "$test_dir/empty-workflow.yaml"
 AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/empty-workflow.yaml" "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/empty-platform-out.json"
 jq -e '.pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 1' "$test_dir/empty-platform-out.json" >/dev/null
+# An unresolvable platform must fail instead of treating the login list as empty.
+printf 'review:\n  on_draft:\n    github: [custom-reviewer]\n  on_ready:\n    github: []\n' > "$test_dir/unknown-reviewer.yaml"
+if AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/unknown-reviewer.yaml" "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/unknown-output.json" >/dev/null 2>&1; then
+  echo 'unknown reviewer unexpectedly accepted' >&2; exit 1
+fi
+test ! -e "$test_dir/unknown-output.json"
+# A missing input must invalidate previous output as well.
+cp "$test_dir/output.json" "$test_dir/early-failed-output.json"
+if "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/missing-input.json" --output "$test_dir/early-failed-output.json" >/dev/null 2>&1; then
+  echo 'missing input unexpectedly accepted' >&2; exit 1
+fi
+test ! -e "$test_dir/early-failed-output.json"
 # Different spellings of the same input must not delete the source.
 cp "$test_dir/input.json" "$test_dir/alias-input.json"
 if "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/alias-input.json" --output "$test_dir/./alias-input.json" >/dev/null 2>&1; then

@@ -332,7 +332,7 @@ condition rather than marking the item complete.
 ## 4. Named Stop Conditions
 
 The following stop condition names are recognized by this enforcement. They are
-sourced from the `stop_conditions` list in `guardrails.md` plus the two
+sourced from the `stop_conditions` list in `guardrails.md` plus the
 enforcement-specific conditions added here. Using the exact strings from this
 table is required for consistent stop reporting.
 

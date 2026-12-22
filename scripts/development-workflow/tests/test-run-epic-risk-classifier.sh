@@ -54,7 +54,12 @@ case "$*" in
       *number=44*) _head='4444444444444444444444444444444444444444' ;;
       *) exit 1 ;;
     esac
-    jq -nc --arg head "$_head" '{data:{repository:{pullRequest:{headRefOid:$head,reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[]}}}}}'
+    if [ "${MOCK_GH_MODE:-}" = thread-blocking ]; then
+      _marker="<!-- ronda:finding v1 claim=$(printf 'a%.0s' {1..64}) code=$(printf 'b%.0s' {1..64}) -->"
+      jq -nc --arg head "$_head" --arg marker "$_marker" '{data:{repository:{pullRequest:{headRefOid:$head,reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{id:"thread-1",path:"src/a.ts",line:3,isResolved:false,isOutdated:false,comments:{nodes:[{databaseId:1,author:{login:"github-actions",__typename:"Bot"},body:("**Blocking** — issue\n"+$marker)}]}}]}}}}}'
+    else
+      jq -nc --arg head "$_head" '{data:{repository:{pullRequest:{headRefOid:$head,reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[]}}}}}'
+    fi
     ;;
   auth\ status)
     if [ "${MOCK_GH_MODE:-ok}" = "auth-fail" ]; then
@@ -811,6 +816,11 @@ run_test "max_risk_gate_reason" "yes" "$(printf '%s\n' "$threshold_output" | jq 
 live_output="$("$CLASSIFIER" --pr 42 --max-risk low --json)"
 run_test "live_pr_path_read_only_classifies" "low" "$(printf '%s\n' "$live_output" | jq -r '.risk')"
 run_test "live_pr_path_merge_permitted" "true" "$(printf '%s\n' "$live_output" | jq -r '.merge_permitted')"
+blocking_live_output="$(MOCK_GH_MODE=thread-blocking "$CLASSIFIER" --pr 42 --max-risk low --json)"
+run_test "live_pr_ronda_blocker_denies_merge" "false" "$(printf '%s\n' "$blocking_live_output" | jq -r '.merge_permitted')"
+run_test "live_pr_ronda_blocker_risk" "blocked" "$(printf '%s\n' "$blocking_live_output" | jq -r '.risk')"
+printf 'review:\n  on_draft:\n    github: [custom-reviewer]\n  on_ready:\n    github: []\n' > "$TMP_ROOT/unknown-reviewer.yaml"
+run_fails_contains "live_pr_unknown_reviewer_rejected" "no configured reviewer logins" env AI_DEV_WORKFLOW_CONFIG_FILE="$TMP_ROOT/unknown-reviewer.yaml" "$CLASSIFIER" --pr 42 --json
 run_test "live_pr_path_head_sha_from_headrefoid" "4242424242424242424242424242424242424242" "$(printf '%s\n' "$live_output" | jq -r '.head_sha')"
 run_test "json_read_only_guarantee" "yes" "$(printf '%s\n' "$live_output" | jq -e '.read_only_guarantee | test("No tracker status")' >/dev/null && echo yes || echo no)"
 run_fails_contains "live_pr_thread_query_failure_errors" "thread evidence unavailable" env MOCK_GH_MODE=thread-fail "$CLASSIFIER" --pr 42 --json

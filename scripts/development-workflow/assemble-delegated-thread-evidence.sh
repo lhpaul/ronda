@@ -16,10 +16,11 @@ while [ "$#" -gt 0 ]; do
   esac
   shift 2
 done
-[ -n "$repo" ] && [ -n "$pr" ] && [ -f "$input" ] && [ -n "$output" ] && [ "$input" != "$output" ] || { echo 'invalid arguments' >&2; exit 2; }
+[ -n "$repo" ] && [ -n "$pr" ] && [ -n "$input" ] && [ -n "$output" ] && [ "$input" != "$output" ] || { echo 'invalid arguments' >&2; exit 2; }
 [ ! "$input" -ef "$output" ] || { echo 'input and output refer to the same file' >&2; exit 2; }
 # Invalidate prior output before collecting fresh evidence; failure must not leave stale proof.
-rm -f -- "$output"
+rm -f -- "$output" || exit 2
+[ -f "$input" ] || { echo 'input file unavailable' >&2; exit 2; }
 logins="$(completion_configured_thread_bot_logins_json)" || { echo 'reviewer configuration unavailable' >&2; exit 2; }
 if [ "$(printf '%s' "$logins" | jq -r 'length')" -eq 0 ] && ! completion_configured_platforms_all_no_thread --allow-empty; then
   echo 'no configured reviewer logins' >&2
@@ -28,7 +29,7 @@ fi
 evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$repo" --pr "$pr" --configured-logins-json "$logins" --match-mode configured_exact)" || exit 2
 head="$(jq -er '.pr.headSha // .pr.head_sha // .pr.headRefOid' "$input")" || exit 2
 [ "$(printf '%s' "$evidence" | jq -r '.head_sha')" = "$head" ] || { echo 'thread evidence head mismatch' >&2; exit 2; }
-temporary="$(mktemp "${output}.XXXXXX")"
+temporary="$(mktemp "${output}.XXXXXX")" || exit 2
 trap 'rm -f "$temporary"' EXIT
-jq --argjson evidence "$evidence" '.pr.unresolvedBlockingThreads=$evidence.distinct_blocking | .pr.threadEvidenceComplete=true | .pr.threadEvidenceHeadSha=$evidence.head_sha | .pr.blockingThreads=$evidence.threads' "$input" > "$temporary"
-mv "$temporary" "$output"
+jq --argjson evidence "$evidence" '.pr.unresolvedBlockingThreads=$evidence.distinct_blocking | .pr.threadEvidenceComplete=true | .pr.threadEvidenceHeadSha=$evidence.head_sha | .pr.blockingThreads=$evidence.threads' "$input" > "$temporary" || exit 2
+mv "$temporary" "$output" || exit 2

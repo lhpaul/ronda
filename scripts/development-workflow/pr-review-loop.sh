@@ -18624,8 +18624,8 @@ else
   fi
   print_kv POST_CLEAN_RECHECK 0
   # Say WHY the recheck did not run (issue #1574). Protocol 91's readiness
-  # checklist treats no_thread_posting_platforms as "nothing could arrive late"
-  # and every other reason as "the verdict was never settled — re-run Step 7".
+  # checklist treats no_thread_posting_platforms as skipping only platform settle;
+  # Ronda threads still require a recheck. Other reasons require rerunning Step 7.
   if [ "$aggregate_result" != "clean" ]; then
     print_kv POST_CLEAN_RECHECK_SKIP_REASON not_clean
   elif [ "$compare_mode" -ne 0 ]; then

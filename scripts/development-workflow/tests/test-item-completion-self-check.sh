@@ -1448,6 +1448,15 @@ out="$(self_check_output \
 unset AI_DEV_WORKFLOW_CONFIG_FILE
 run_test "non_thread_platform_logins_exit_zero" "0" "$(status_code "$out")"
 run_contains "non_thread_platform_logins_not_applicable" "| pull_request.review_threads | not_applicable |" "$(body "$out")"
+# Same configuration and Ronda thread: only its resolution state changes.
+export AI_DEV_WORKFLOW_CONFIG_FILE="$non_thread_platforms_config" MOCK_GH_THREAD_MODE=ronda
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_test "non_thread_platform_ronda_blocked_exit" "1" "$(status_code "$out")"
+run_contains "non_thread_platform_ronda_blocked" "| pull_request.review_threads | discrepancy | Ronda blocking" "$(body "$out")"
+export MOCK_RONDA_RESOLVED=1
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_contains "non_thread_platform_ronda_resolved" "| pull_request.review_threads | not_applicable |" "$(body "$out")"
+unset AI_DEV_WORKFLOW_CONFIG_FILE MOCK_GH_THREAD_MODE MOCK_RONDA_RESOLVED
 
 repo="$(make_repo no-thread-bot-logins)"
 no_thread_bots_config="$TMP_ROOT/no-thread-bots-workflow.yaml"
