@@ -5649,3 +5649,93 @@ reviewer_durability_mode_resolve() {
       inactive_reason: "automatic_rules_did_not_match"
     }'
 }
+
+# Completion-specific login mapping intentionally excludes shared Actions authors.
+completion_bot_login_for_platform() {
+  case "$1" in
+    coderabbit) printf 'coderabbitai\n' ;;
+    devin) printf 'devin-ai-integration\n' ;;
+    greptile) printf 'greptile-apps\n' ;;
+    codex-github) printf '%s\n' "${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}" ;;
+    claude-code-action) printf '%s\n' "${CLAUDE_CODE_ACTION_BOT_LOGIN:-claude[bot]}" ;;
+    copilot) printf '%s\n' "${COPILOT_BOT_LOGIN:-copilot-pull-request-reviewer[bot]}" ;;
+    bugbot) printf '%s\n' "${BUGBOT_BOT_LOGIN:-cursor[bot]}" ;;
+    ronda) printf '%s\n' "${RONDA_BOT_LOGIN:-ronda[bot]}" ;;
+    *) printf '\n' ;;
+  esac
+}
+
+# Platforms that never post GitHub review threads (local runtime / CLI only).
+completion_platform_has_no_review_threads() {
+  case "$1" in
+    local-ai-reviewer|coderabbit-cli|pr-agent|haystack) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# True when at least one review platform is configured and every configured
+# platform is a no-thread platform, so the review-threads row cannot apply.
+completion_configured_platforms_all_no_thread() {
+  local config_file=""
+  local platform=""
+  local seen=0
+
+  local resolved_platforms
+  config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
+  resolved_platforms="$(completion_configured_review_platforms "$config_file")" || return 2
+  while IFS= read -r platform; do
+    [ -n "$platform" ] || continue
+    completion_platform_has_no_review_threads "$platform" || return 1
+    seen=1
+  done <<< "$resolved_platforms"
+  [ "$seen" -eq 1 ]
+}
+
+completion_thread_bot_login_variants() {
+  local bot_login="$1"
+  [ -n "$bot_login" ] || return 0
+
+  printf '%s\n' "$bot_login"
+  case "$bot_login" in
+    *"[bot]") printf '%s\n' "${bot_login%"[bot]"}" ;;
+    *) printf '%s[bot]\n' "$bot_login" ;;
+  esac
+}
+
+completion_configured_review_platforms() {
+  local config_file="$1"
+
+  if [ "$config_file" = "$(workflow_config_file)" ]; then
+    WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_platforms "$config_file"
+  else
+    workflow_config_review_platforms "$config_file"
+  fi
+}
+
+completion_configured_thread_bot_logins_json() {
+  local config_file=""
+  local platform=""
+  local bot_login=""
+  local -a bot_logins=()
+
+  local resolved_platforms
+  config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
+  resolved_platforms="$(completion_configured_review_platforms "$config_file")" || return 2
+  while IFS= read -r platform; do
+    [ -n "$platform" ] || continue
+    bot_login="$(completion_bot_login_for_platform "$platform")"
+    [ -n "$bot_login" ] || continue
+    while IFS= read -r bot_login_variant; do
+      [ -n "$bot_login_variant" ] || continue
+      bot_logins+=("$bot_login_variant")
+    done < <(completion_thread_bot_login_variants "$bot_login")
+  done <<< "$resolved_platforms"
+
+  if [ "${#bot_logins[@]}" -eq 0 ]; then
+    printf '[]\n'
+    return 0
+  fi
+
+  printf '%s\n' "${bot_logins[@]}" | jq -R . | jq -s 'unique'
+}
+

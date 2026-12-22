@@ -370,7 +370,7 @@ JSON
 fi
 
 if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
-  case "${MOCK_GH_THREAD_MODE:-clean}" in
+  payload="$(case "${MOCK_GH_THREAD_MODE:-clean}" in
     fetch_failed)
       printf 'graphql unavailable\n' >&2
       exit 3
@@ -409,7 +409,11 @@ JSON
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}
 JSON
       ;;
-  esac
+  esac)"
+  _thread_head="${MOCK_GH_HEAD_OID:-0000000000000000000000000000000000000000}"
+  if [ "${MOCK_GH_PR_MODE:-}" = "local_head_live" ]; then _thread_head='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'; fi
+  printf '%s' "$payload" | jq -c --arg head "$_thread_head" '.data.repository.pullRequest.headRefOid=$head | .data.repository.pullRequest.reviewThreads.nodes |= (to_entries | map(.key as $i | .value | .id=("thread-"+($i|tostring)) | .path="file.ts" | .line=1 | .comments.nodes[0].databaseId=(.comments.nodes[0].databaseId // ($i+1)) | .comments.nodes[0].author.__typename="Bot"))'
+
   exit 0
 fi
 
@@ -462,7 +466,16 @@ run_test() {
 self_check_output() {
   local status output
   set +e
-  output="$("$HELPER" "$@" 2>&1)"
+  if [[ " $* " == *" --require-review-threads true "* ]] && [ -z "${MOCK_GH_PR_MODE:-}" ]; then
+    local root_arg="" previous="" arg
+    for arg in "$@"; do
+      [ "$previous" = "--repo-root" ] && root_arg="$arg"
+      previous="$arg"
+    done
+    output="$(MOCK_GH_PR_MODE=local_head_dynamic MOCK_GH_HEAD_OID="$(git -C "$root_arg" rev-parse HEAD)" "$HELPER" "$@" 2>&1)"
+  else
+    output="$("$HELPER" "$@" 2>&1)"
+  fi
   status=$?
   set -e
   printf '%s\n%s\n' "$status" "$output"
