@@ -13,6 +13,7 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 PROTOCOL="$REPO_ROOT/docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md"
 CHECKLIST="$REPO_ROOT/scripts/development-workflow/pr-label-readiness-checklist.sh"
+THREAD_HELPER="$REPO_ROOT/scripts/development-workflow/ronda-readiness-threads.sh"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -35,7 +36,7 @@ run_test() {
 [ -f "$CHECKLIST" ] || { echo "FAIL: checklist script not found at $CHECKLIST"; exit 1; }
 
 # --- 1. Every embedded GraphQL query is brace-balanced -----------------------
-_balance_report="$(python3 - "$PROTOCOL" "$CHECKLIST" <<'PY'
+_balance_report="$(python3 - "$PROTOCOL" "$CHECKLIST" "$THREAD_HELPER" <<'PY'
 import re
 import sys
 
@@ -44,7 +45,8 @@ count = 0
 pattern = re.compile(r"gh api graphql -f query='(?P<query>[^']*)'")
 for path in sys.argv[1:]:
     text = open(path, encoding="utf-8").read()
-    for match in pattern.finditer(text):
+    helper_pattern = re.compile(r"QUERY = '''(?P<query>.*?)'''", re.DOTALL)
+    for match in list(pattern.finditer(text)) + list(helper_pattern.finditer(text)):
         count += 1
         query = match.group("query")
         line = text.count("\n", 0, match.start()) + 1
@@ -92,9 +94,9 @@ fi
 run_test "step_8a_dedupes_check_runs_by_key" "yes" "$_dedupes_check_runs"
 
 # Runnable gates derive owner/repo from TARGET_REPO in the extracted script.
-_uses_derived_owner="$(grep -c -- '-f owner="\$GRAPHQL_OWNER" -f repo="\$GRAPHQL_REPO"' "$CHECKLIST" || true)"
+_uses_derived_owner="$(grep -c -- 'ronda-readiness-threads.sh" --repo "\$TARGET_REPO"' "$CHECKLIST" || true)"
 run_test "checklist_script_passes_derived_owner_repo" "1" "$_uses_derived_owner"
-_derives_repo="$(grep -c 'GRAPHQL_REPO="${TARGET_REPO#\*/}"' "$CHECKLIST" || true)"
+_derives_repo="$(grep -c "owner, repo = args.repo.split('/')" "$THREAD_HELPER" || true)"
 run_test "checklist_script_derives_repo_from_target_repo" "1" "$_derives_repo"
 
 if grep -q 'TARGET_REPO=$(repo_slug)' "$CHECKLIST"; then

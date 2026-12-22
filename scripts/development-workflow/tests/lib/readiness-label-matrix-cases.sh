@@ -19,6 +19,9 @@ readiness_fixture_1946() {
     return 0
   fi
   output="$(run_helper_platform "$_codex_config")"
+  if [ "$(field "$output" RESULT)" != "$expected" ]; then
+    printf 'readiness fixture %s returned %s\n' "$name" "$output" >&2
+  fi
   run_test "1946_${name}_readiness" "$expected" "$(field "$output" RESULT)"
   if [ -n "$expected_reason" ]; then
     run_test "1946_${name}_reason" "$expected_reason" "$(field "$output" REASON)"
