@@ -303,6 +303,10 @@ cat > "$base_fixture" <<'JSON'
     "labels": ["ready-for-human-review", "ready-for-regression"],
     "inScope": true,
     "unresolvedBlockingThreads": 0,
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "threadEvidenceComplete": true,
+    "threadEvidenceHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "blockingThreads": [],
     "auditDispositionPresent": true
   },
   "reviewer": {
@@ -741,8 +745,14 @@ run_test "blank_mergeable_string_no_false_verdict" "false" "$(reason_match_for "
 whitespace_mergeable_fixture="$(write_fixture whitespace-mergeable '.pr.mergeable = "   "')"
 run_test "whitespace_only_mergeable_string_allows_merge" "merge_allowed" "$(decision_for "$whitespace_mergeable_fixture")"
 
-thread_fixture="$(write_fixture unresolved-thread '.pr.unresolvedBlockingThreads = 1')"
+thread_fixture="$(write_fixture unresolved-thread '.pr.unresolvedBlockingThreads = 1 | .pr.blockingThreads = [{id:"thread-1",classification:"ronda",path:"a.ts",line:1}]')"
 run_test "unresolved_thread_requires_fix" "fix_required" "$(decision_for "$thread_fixture")"
+missing_thread_evidence="$(write_fixture missing-thread-evidence 'del(.pr.threadEvidenceComplete)')"
+run_test "thread_evidence_missing_requires_human" "human_required" "$(decision_for "$missing_thread_evidence")"
+run_test "thread_evidence_missing_reason" "true" "$(reason_match_for "$missing_thread_evidence" 'thread_evidence_incomplete')"
+stale_thread_evidence="$(write_fixture stale-thread-evidence '.pr.threadEvidenceHeadSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"')"
+run_test "thread_evidence_stale_requires_fix" "fix_required" "$(decision_for "$stale_thread_evidence")"
+
 
 reviewer_fixture="$(write_fixture reviewer-blocker '.reviewer.blockingCount = 1')"
 run_test "reviewer_blocker_requires_fix" "fix_required" "$(decision_for "$reviewer_fixture")"
@@ -1451,7 +1461,7 @@ security_advisory_fixed_fixture="$(write_fixture security-advisory-fixed "
 run_test "security_advisory_fixed_allows_merge" "merge_allowed" "$(decision_for "$security_advisory_fixed_fixture")"
 
 fixed_stale_head_fixture="$TMP_ROOT/security-advisory-fixed-stale-head.json"
-jq '.pr.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' \
+jq '.pr.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .pr.threadEvidenceHeadSha = .pr.headSha' \
   "$security_advisory_fixed_fixture" > "$fixed_stale_head_fixture"
 run_test "fixed_status_stale_head_still_blocks" "human_required" "$(decision_for "$fixed_stale_head_fixture")"
 

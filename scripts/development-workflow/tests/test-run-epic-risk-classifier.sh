@@ -46,6 +46,15 @@ if [ "${BUDGET_RISK_MODE:-}" = merge ]; then
   esac
 fi
 case "$*" in
+  api\ graphql*)
+    case "$*" in
+      *number=42*) _head='4242424242424242424242424242424242424242' ;;
+      *number=43*) _head='4343434343434343434343434343434343434343' ;;
+      *number=44*) _head='4444444444444444444444444444444444444444' ;;
+      *) exit 1 ;;
+    esac
+    jq -nc --arg head "$_head" '{data:{repository:{pullRequest:{headRefOid:$head,reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[]}}}}}'
+    ;;
   auth\ status)
     if [ "${MOCK_GH_MODE:-ok}" = "auth-fail" ]; then
       exit 1
@@ -66,7 +75,7 @@ case "$*" in
   "title": "Live low risk",
   "baseRefName": "develop-delegated-epic-orchestration",
   "headRefName": "docs/live-low",
-  "headRefOid": "42424242424242424242424242424242424242",
+  "headRefOid": "4242424242424242424242424242424242424242",
   "headRepository": {"name": "fork", "owner": {"login": "contributor"}},
   "mergeStateStatus": "CLEAN",
   "isDraft": false,
@@ -114,6 +123,7 @@ JSON
   "title": "Live medium risk",
   "baseRefName": "develop",
   "headRefName": "fix/43-live-medium",
+  "headRefOid": "4343434343434343434343434343434343434343",
   "headRepository": {"name": "ai-dev-framework-template", "owner": {"login": "lhpaul"}},
   "mergeStateStatus": "CLEAN",
   "isDraft": false,
@@ -208,7 +218,7 @@ write_fixture() {
   local name="$1"
   local content="$2"
   local path="$TMP_ROOT/${name}.json"
-  printf '%s\n' "$content" > "$path"
+  printf '%s\n' "$content" | jq 'if type == "object" and has("pr_number") then .head_sha //= (.headRefOid // "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") | .reviewer //= {} | .reviewer.unresolved_blocking_threads //= (.unresolved_blocking_threads // 0) | .reviewer.thread_evidence_complete=true | .reviewer.thread_evidence_head_sha=(.head_sha // .headRefOid) else . end' > "$path"
   printf '%s\n' "$path"
 }
 
@@ -800,7 +810,7 @@ run_test "max_risk_gate_reason" "yes" "$(printf '%s\n' "$threshold_output" | jq 
 live_output="$("$CLASSIFIER" --pr 42 --max-risk low --json)"
 run_test "live_pr_path_read_only_classifies" "low" "$(printf '%s\n' "$live_output" | jq -r '.risk')"
 run_test "live_pr_path_merge_permitted" "true" "$(printf '%s\n' "$live_output" | jq -r '.merge_permitted')"
-run_test "live_pr_path_head_sha_from_headrefoid" "42424242424242424242424242424242424242" "$(printf '%s\n' "$live_output" | jq -r '.head_sha')"
+run_test "live_pr_path_head_sha_from_headrefoid" "4242424242424242424242424242424242424242" "$(printf '%s\n' "$live_output" | jq -r '.head_sha')"
 run_test "json_read_only_guarantee" "yes" "$(printf '%s\n' "$live_output" | jq -e '.read_only_guarantee | test("No tracker status")' >/dev/null && echo yes || echo no)"
 run_fails_contains "live_pr_view_failure_errors" "failed to read PR #42" env MOCK_GH_MODE=view-fail "$CLASSIFIER" --pr 42 --json
 run_fails_contains "live_pr_empty_response_errors" "empty PR response for #42" env MOCK_GH_MODE=view-empty "$CLASSIFIER" --pr 42 --json
@@ -1059,6 +1069,11 @@ run_test "no_mutating_gh_commands" "no" "$(
 )"
 
 echo ""
+jq 'del(.reviewer.thread_evidence_complete)' "$low_fixture" > "$TMP_ROOT/incomplete-thread-evidence.json"
+run_fails_contains "missing_thread_evidence_rejected" "complete current-head thread evidence" "$CLASSIFIER" --input "$TMP_ROOT/incomplete-thread-evidence.json" --json
+jq '.reviewer.thread_evidence_head_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$low_fixture" > "$TMP_ROOT/stale-thread-evidence.json"
+run_fails_contains "stale_thread_evidence_rejected" "complete current-head thread evidence" "$CLASSIFIER" --input "$TMP_ROOT/stale-thread-evidence.json" --json
+
 echo "=== Summary ==="
 echo "Passed: $PASS_COUNT"
 echo "Failed: $FAIL_COUNT"

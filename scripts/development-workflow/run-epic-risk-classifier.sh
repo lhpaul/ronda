@@ -45,14 +45,20 @@ Any other key (for example a misspelled "rollback_cleanup_risk") is ignored and
 reported as a WARNING on stderr; the classification and stdout are unchanged.
 
 --input <file> expects the SAME normalized shape --pr builds internally, not
-raw `gh pr view` JSON. Worked example (only pr_number is required; every other
-field is optional and defaults per classify_state's rules):
+raw `gh pr view` JSON. A current 40-character head and complete thread evidence
+bound to that head are required; other fields follow classify_state's defaults:
 
   {
     "pr_number": 42,
     "title": "fix: example change",
     "base": "develop",
     "head": "fix/42-example",
+    "head_sha": "0123456789abcdef0123456789abcdef01234567",
+    "reviewer": {
+      "unresolved_blocking_threads": 0,
+      "thread_evidence_complete": true,
+      "thread_evidence_head_sha": "0123456789abcdef0123456789abcdef01234567"
+    },
     "github_repo": "owner/repo",
     "merge_state": "CLEAN",
     "is_draft": false,
@@ -696,6 +702,29 @@ if [ -n "$input_file" ]; then
   state_json="$(normalize_fixture "$input_file")"
 else
   state_json="$(live_pr_state "$pr_number")"
+fi
+
+# Bind risk evidence to the same complete, current-head thread snapshot as readiness.
+if [ -z "$input_file" ]; then
+  thread_repo="$(printf '%s' "$state_json" | jq -r '.github_repo // empty')"
+  thread_head="$(printf '%s' "$state_json" | jq -r '.head_sha // empty')"
+  thread_logins="$(completion_configured_thread_bot_logins_json)" || error_exit "reviewer configuration unavailable"
+  if [ "$(printf '%s' "$thread_logins" | jq -r 'length')" -eq 0 ] && ! completion_configured_platforms_all_no_thread; then
+    error_exit "no configured reviewer logins"
+  fi
+  thread_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$thread_repo" --pr "$pr_number" --configured-logins-json "$thread_logins" --match-mode configured_exact)" || error_exit "thread evidence unavailable"
+  [ "$(printf '%s' "$thread_evidence" | jq -r '.head_sha')" = "$thread_head" ] || error_exit "thread evidence head mismatch"
+  state_json="$(printf '%s' "$state_json" | jq --argjson evidence "$thread_evidence" '.reviewer.unresolved_blocking_threads=$evidence.distinct_blocking | .reviewer.thread_evidence_complete=true | .reviewer.thread_evidence_head_sha=$evidence.head_sha')"
+fi
+if ! printf '%s' "$state_json" | jq -e '
+  (.reviewer.unresolved_blocking_threads // .unresolved_blocking_threads) as $count |
+  (.head_sha // .headRefOid) as $head |
+  ($count | type == "number") and ($count >= 0) and (($count | floor) == $count) and
+  (.reviewer.thread_evidence_complete == true) and
+  (($head | type) == "string") and ($head | test("^[0-9a-f]{40}$")) and
+  (.reviewer.thread_evidence_head_sha == $head)
+' >/dev/null 2>&1; then
+  error_exit "complete current-head thread evidence is required"
 fi
 
 if [ -n "$why_safe_file" ]; then

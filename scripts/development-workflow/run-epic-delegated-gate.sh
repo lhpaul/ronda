@@ -29,9 +29,10 @@ shape in does not always fail loudly: some required fields being entirely
 absent reads as an "evidence_schema_mismatch" reason (see below); assemble
 each evidence file to its own documented shape.
 
-Minimal worked example. Only .pr.number, .pr.headRefName, and .pr.baseRefName
-are hard-required (the gate refuses to evaluate without them); every other key
-is optional and defaults per the rules noted inline below.
+Minimal worked example. The PR identity is required, as is complete thread
+evidence bound to its current head. Use assemble-delegated-thread-evidence.sh
+to supply the thread fields immediately before evaluating the gate.
+Incomplete evidence requires human attention; stale evidence requires a recheck.
 
 .reviewer.headSha and .risk.headSha bind each verdict to the head it was
 produced at (issue #1558). When present and different from .pr.headSha the
@@ -61,6 +62,9 @@ only when the verdict really was produced at the current head; assemble
       "mergeable": "MERGEABLE",
       "labels": ["ready-for-human-review", "ready-for-regression"],
       "unresolvedBlockingThreads": 0,
+      "threadEvidenceComplete": true,
+      "threadEvidenceHeadSha": "<40-char-sha>",
+      "blockingThreads": [],
       "auditDispositionPresent": true
     },
     "reviewer": {
@@ -1233,8 +1237,21 @@ decision_json="$(printf '%s\n' "$state_json" | jq "$STATUS_CHECK_ROLLUP_DEDUPE_J
   (if (pr_mergeable_ok | not)
    then add_reason($reasons; "PR is not mergeable")
    else $reasons end) as $reasons |
-  (if ((.pr.unresolvedBlockingThreads // 0) | tonumber) > 0
-   then add_reason($reasons; "unresolved blocking review threads remain")
+  (if ((.pr.unresolvedBlockingThreads | type) != "number") or
+      ((.pr.unresolvedBlockingThreads | if type == "number" then floor else null end) != .pr.unresolvedBlockingThreads) or
+      (.pr.unresolvedBlockingThreads < 0) or
+      (.pr.threadEvidenceComplete != true) or
+      ((.pr.threadEvidenceHeadSha | type) != "string") or
+      ((.pr.threadEvidenceHeadSha | tostring | test("^[0-9a-f]{40}$")) | not) or
+      ((.pr.blockingThreads | type) != "array") or
+      (any(.pr.blockingThreads[]?; ((.id | type) != "string") or (.id == "") or
+        ((.classification != "ronda") and (.classification != "configured_bot")))) or
+      (([.pr.blockingThreads[]?.id] | unique | length) != .pr.unresolvedBlockingThreads)
+   then add_reason($reasons; "thread_evidence_incomplete: complete thread evidence is missing or invalid")
+   elif .pr.threadEvidenceHeadSha != pr_head_sha
+   then add_reason($reasons; "thread_evidence_stale_head: thread evidence does not match the current head")
+   elif .pr.unresolvedBlockingThreads > 0
+   then add_reason($reasons; "unresolved blocking review threads remain: " + ([.pr.blockingThreads[] | select(.classification == "ronda") | .id + " " + (.path // "unknown") + ":" + ((.line // "?") | tostring)] | join(", ")))
    else $reasons end) as $reasons |
   (if ((.reviewer.blockingCount // 0) | tonumber) > 0 or ((.reviewer.status // "") | test("needs_fixes|failed|blocked"))
    then add_reason($reasons; "reviewer blocking findings require fixes")
@@ -1281,7 +1298,8 @@ decision_json="$(printf '%s\n' "$state_json" | jq "$STATUS_CHECK_ROLLUP_DEDUPE_J
       elif $reviewerAccessClassification == "insufficient_evidence" then "blocked"
       elif ($reviewerAccessClassification | IN("access_restricted", "authorization_required", "authorization_stale", "audit_required")) then "human_required"
       elif $count == 0 then "merge_allowed"
-      elif ($reasons | any(test("stale_verdict_head"))) then "fix_required"
+      elif ($reasons | any(test("thread_evidence_incomplete"))) then "human_required"
+      elif ($reasons | any(test("thread_evidence_stale_head|stale_verdict_head"))) then "fix_required"
       elif ($reasons | any(test("reviewer blocking|CI checks|unresolved blocking|advisories"))) then "fix_required"
       elif ($reasons | any(test("authority|risk gate|needs-setup|Backlog|human_checkpoint_required|human-checkpoint|graduation_approval_required|security_sensitive_advisory_pending|evidence_schema_mismatch"))) then "human_required"
       else "blocked"
@@ -1295,6 +1313,10 @@ decision_json="$(printf '%s\n' "$state_json" | jq "$STATUS_CHECK_ROLLUP_DEDUPE_J
       if $exceptionalBypassPermitted then "execute exactly the named admin merge once, then verify merge state, cleanup, tracker reconciliation, and audit update"
       elif ($reviewerAccessClassification | IN("access_restricted", "authorization_required", "authorization_stale", "audit_required", "insufficient_evidence")) then $reviewerAccess.primaryAction
       elif $count == 0 then "record merge evidence and use the repository merge protocol"
+      elif ($reviewerAccessClassification | IN("ci_blocker", "review_blocker")) and ($reasons | any(test("thread_evidence_incomplete|thread_evidence_stale_head"))) then "fix CI or reviewer findings, rerun the thread evidence assembler at the current head and relevant reviewer, CI, and risk checks, then retry the gate"
+      elif ($reasons | any(test("thread_evidence_incomplete"))) then "Re-run the thread evidence assembler, address all other listed stale verdicts and advisories, and retry the gate"
+      elif ($reasons | any(test("thread_evidence_stale_head"))) and ($reasons | any(test("stale_verdict_head"))) then "re-run the thread evidence assembler, reviewer loop, CI loop, and risk classification at the current head, then retry the gate"
+      elif ($reasons | any(test("thread_evidence_stale_head"))) then "Re-run the thread evidence assembler at the current head"
       elif ($reasons | any(test("stale_verdict_head"))) then "the PR head moved after its verdicts were produced: re-run the reviewer loop, CI loop, and risk classification at the current head, rebuild the evidence file from a live PR read, and rerun this gate"
       elif ($reasons | any(test("reviewer blocking|CI checks|unresolved blocking|advisories"))) then "remove readiness labels, fix, rerun validation, reviewer loop, CI loop, and this gate"
       elif ($reasons | any(test("human_checkpoint_required|human-checkpoint"))) then "stop for the named human checkpoint action, record satisfied or waived evidence, sync labels, and rerun this gate"

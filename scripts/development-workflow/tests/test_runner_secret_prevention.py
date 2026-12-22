@@ -455,6 +455,9 @@ builtins.open = opened
                  'workflow_config_review_on_ready_github', 'workflow_config_review_platforms',
                  'workflow_config_review_phase_after_clean_platforms',
                  'configured_reviewer_check_names_json',
+                 f'completion_configured_review_platforms "{self.checkout}/.ai-dev-workflow.yaml"',
+                 'completion_configured_thread_bot_logins_json',
+                 'completion_configured_platforms_all_no_thread',
                  'workflow_config_review_github_reviewer_configured bugbot']
         for shared in (False, True):
             if shared:
@@ -465,18 +468,13 @@ builtins.open = opened
                     self.assertEqual(result.returncode, 0, result.stderr)
             # Extract real caller functions: both branch choices and conditional invocation.
             consumers = [('apply-readiness-labels.sh', 'configured_ready_reviewer_platforms'),
-                         ('item-completion-self-check.sh', 'configured_review_platforms'),
-                         ('item-completion-self-check.sh', 'configured_thread_bot_logins_json'),
                          ('item-completion-self-check.sh', 'reviewer_check_names_json'),
-                         ('item-completion-self-check.sh', 'configured_platforms_all_no_thread'),
                          ('item-completion-self-check.sh', 'local_ai_reviewer_configured'),
                          ('pr-review-loop.sh', 'emit_review_lifecycle_duplicate_warnings'),
                          ('pr-review-loop.sh', 'reviewer_loop_repo_configured_platforms'),
                          ('coderabbit-cli-reviewer.sh', 'rate_limit_policy_from_config')]
             for file, name in consumers:
                 extra = function_text(file, name)
-                if file == 'item-completion-self-check.sh' and name != 'configured_review_platforms':
-                    extra = function_text(file, 'configured_review_platforms') + '\n' + extra
                 args = f' "{self.checkout}/.ai-dev-workflow.yaml"' if name in ('configured_review_platforms', 'emit_review_lifecycle_duplicate_warnings') else ''
                 result = self.bash(f'if out="$({name}{args})"; then exit 90; else status=$?; fi\n[ "$status" -eq 2 ] && [ -z "$out" ]', extra=extra, env=env)
                 self.assertEqual(result.returncode, 0, (shared, name, result.stderr))

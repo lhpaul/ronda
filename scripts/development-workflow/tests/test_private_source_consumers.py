@@ -43,9 +43,9 @@ CASES = [
     ('C08', 'configured_ready_reviewer_platforms', 'apply-readiness-labels.sh', ''),
     ('C09', 'pr_head_config_ready_platforms', 'apply-readiness-labels.sh', 'fixture/repo fake-sha'),
     ('C10', 'readiness_startup', 'entry', 'apply-readiness-labels.sh'),
-    ('C11', 'configured_review_platforms', 'item-completion-self-check.sh', 'SHARED'),
-    ('C12', 'configured_platforms_all_no_thread', 'item-completion-self-check.sh', ''),
-    ('C13', 'configured_thread_bot_logins_json', 'item-completion-self-check.sh', ''),
+    ('C11', 'completion_configured_review_platforms', 'lib', 'SHARED'),
+    ('C12', 'completion_configured_platforms_all_no_thread', 'lib', ''),
+    ('C13', 'completion_configured_thread_bot_logins_json', 'lib', ''),
     ('C14', 'local_ai_reviewer_configured', 'item-completion-self-check.sh', ''),
     ('C15', 'reviewer_check_names_json', 'item-completion-self-check.sh', ''),
     ('C16', 'completion_pr_evidence', 'entry', 'item-completion-self-check.sh'),
@@ -154,7 +154,11 @@ esac
                                       'headRefName': 'feature/1993-fixture', 'headRefOid': sha,
                                       'isDraft': False, 'labels': [], 'files': [], 'comments': [], 'statusCheckRollup': []}))
         self.scope = self.root / 'scope.json'; self.scope.write_text('{"groups":{},"items":[],"policy":{}}')
-        self.risk = self.root / 'risk.json'; self.risk.write_text('{"pr_number":1993}')
+        self.risk = self.root / 'risk.json'; self.risk.write_text(json.dumps({
+            'pr_number': 1993, 'head_sha': 'a' * 40,
+            'reviewer': {'unresolved_blocking_threads': 0, 'thread_evidence_complete': True,
+                         'thread_evidence_head_sha': 'a' * 40},
+        }))
         self.gate = self.root / 'gate.json'; self.gate.write_text('{"pr":{"number":1993,"headRefName":"feature/1993-fixture","baseRefName":"develop"},"policy":{}}')
         self.body = self.root / 'body.md'; self.body.write_text('Synthetic PR body\n')
 
@@ -198,8 +202,6 @@ esac
                 dependencies = []
                 if kind == 'coderabbit-cli-reviewer.sh' and name == 'rate_limit_policy_from_config':
                     dependencies.append('rate_limit_policy_from_file')
-                if kind == 'item-completion-self-check.sh' and name != 'configured_review_platforms':
-                    dependencies.append('configured_review_platforms')
                 script += '\n'.join(function_text(kind, item) for item in [*dependencies, name]) + '\n'
             script += 'loop_dispatched_base=1\nconfig_file=' + shlex.quote(str(self.shared)) + '\n'
             if name == 'pr_head_config_ready_platforms':
