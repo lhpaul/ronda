@@ -9,7 +9,7 @@
 
 **Estimated complexity**: M. The gate has several callers, pagination and failure cases, and must preserve existing bot behavior.
 
-**Dependencies**: The merged #206 spec and the existing #174 marker format. GitHub GraphQL is a runtime dependency. No database, UI, deployment, Action, workflow-file, model or prompt change is planned.
+**Dependencies**: The merged #206 spec and the existing #174 marker format. Before implementation, verify the merged #174 marker parser and producer still match this plan; if missing or changed, stop and reconcile the approved spec and fixtures before writing the gate. GitHub GraphQL is a runtime dependency. No database, UI, deployment, Action, workflow-file, model or prompt change is planned.
 
 ## Verification Log
 
@@ -134,6 +134,7 @@ Add a focused helper test in `scripts/development-workflow/tests/test-ronda-read
 | --- | --- |
 | False readiness on incomplete pages or a changed head | Validate every page and head, fail closed, test failures at each composed entry point. |
 | Unrelated Actions comments or non-blocking findings block | Require bot identity, exact first-line severity and valid marker; test negative cases. |
+| Delegated evidence contract needs reversal | Revert the assembler, gate and classifier changes and their protocol callers together in one reviewed change; never revert only the new mandatory fields or silently restore missing-count-to-zero behavior. Restore the last known working gate and rerun composed offline tests. |
 | Existing reviewer treatment changes | Preserve caller-specific configured-bot classification; regression-test existing Addressed and outdated behavior. |
 | ADF sync could alter local readiness patches | The per-path three-way merge retains local changes or reports conflicts when both sides change; inspect sync results, preserve the Ronda rule and run the readiness regression suites. The template commit supplies the manifest; same-named future upstream files need explicit review. |
 
