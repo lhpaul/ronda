@@ -18557,7 +18557,7 @@ if [ "$aggregate_result" = "clean" ] \
     elif [ "$settle_require_review" -eq 1 ] && [ "$settle_review_seen" -eq 0 ]; then
       # Silence before the review lands is the platform thinking, not finishing.
       # Do not let it accumulate toward the quiet period.
-      settle_review_probe="$(_bot_review_submitted_since "$settle_repo" "$pr_number" "$settle_head_iso" "$settle_head_sha" ${unresolved_bot_logins[@]+${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"}})"
+      settle_review_probe="$(_bot_review_submitted_since "$settle_repo" "$pr_number" "$settle_head_iso" "$settle_head_sha" ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
       if [ "$settle_review_probe" = "1" ]; then
         settle_review_seen=1
         workflow_diagnostic "INFO: post-clean settle — submitted review detected at ${settle_elapsed}s; quiet period starts now" >&2
