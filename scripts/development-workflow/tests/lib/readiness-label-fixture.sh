@@ -251,7 +251,16 @@ case "$*" in
     [ "${MOCK_REVIEW_THREADS_EXIT:-0}" = "0" ] || exit 1
     if [[ "$*" == *headRefOid* ]]; then
       _head="$(printf '%s' "${MOCK_PR_JSON:-$pr_default}" | jq -r '.headRefOid')"
-      jq -cn --arg head "$_head" --argjson nodes "${MOCK_REVIEW_THREADS:-[]}" \
+      _nodes="${MOCK_REVIEW_THREADS:-[]}"
+      if [ -n "${MOCK_LATE_RONDA_THREADS:-}" ]; then
+        _count_file="$MOCK_TMP_ROOT/ronda-query-count"
+        _count=0
+        [ ! -f "$_count_file" ] || _count="$(cat "$_count_file")"
+        _count=$((_count + 1))
+        printf '%s\n' "$_count" > "$_count_file"
+        [ "$_count" -le 2 ] || _nodes="$MOCK_LATE_RONDA_THREADS"
+      fi
+      jq -cn --arg head "$_head" --argjson nodes "$_nodes" \
         '{data:{repository:{pullRequest:{headRefOid:$head,reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:($nodes | to_entries | map(.key as $i | .value | .id=("id-"+($i|tostring)) | .path="file.ts" | .line=1 | .isOutdated=(.isOutdated // false) | .comments.nodes[0].body=(.comments.nodes[0].body // "") | .comments.nodes[0].databaseId=($i+1) | .comments.nodes[0].author.__typename="Bot"))}}}}}'
       exit 0
     fi
@@ -482,6 +491,7 @@ run_helper() {
   : >"$_LABEL_LOG"
   : >"$_LABEL_STATE"
   : >"$_CALL_LOG"
+  rm -f "$TMP_ROOT/ronda-query-count"
   set +e
   out="$(
     PATH="$_BIN:$PATH" \
@@ -521,6 +531,7 @@ run_helper() {
     MOCK_OCC_TIMELINE="${MOCK_OCC_TIMELINE:-}" \
     MOCK_OCC_TIMELINE_PAGE2="${MOCK_OCC_TIMELINE_PAGE2:-}" \
     MOCK_REVIEW_THREADS="${MOCK_REVIEW_THREADS:-}" \
+    MOCK_LATE_RONDA_THREADS="${MOCK_LATE_RONDA_THREADS:-}" \
     MOCK_REVIEW_THREADS_EXIT="${MOCK_REVIEW_THREADS_EXIT:-0}" \
     MOCK_OCC_TIMELINE_EXIT="${MOCK_OCC_TIMELINE_EXIT:-0}" \
     MOCK_PERMS="${MOCK_PERMS:-}" \

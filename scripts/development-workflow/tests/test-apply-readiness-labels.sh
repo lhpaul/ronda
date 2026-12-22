@@ -101,7 +101,12 @@ MOCK_REVIEW_THREADS="$(jq -nc --arg claim "$_ronda_claim" --arg code "$_ronda_co
 result="$(run_helper)"
 run_test "ronda_direct_label_refused" "ronda-blocking-threads" "$(field "$result" REASON)"
 run_test "ronda_direct_label_not_applied" "0" "$(edit_count)"
+MOCK_LATE_RONDA_THREADS="$MOCK_REVIEW_THREADS"
 MOCK_REVIEW_THREADS='[]'
+result="$(run_helper)"
+run_test "ronda_late_thread_refused" "ronda-blocking-threads" "$(field "$result" REASON)"
+run_test "ronda_late_thread_not_applied" "0" "$(edit_count)"
+MOCK_LATE_RONDA_THREADS=''
 result="$(run_helper)"
 run_test "ronda_removed_allows_direct_label" "labeled" "$(field "$result" RESULT)"
 # Bare `statusCheckRollup: []` is not evidence CI ran; the gate allows it (the
