@@ -35,7 +35,7 @@ Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` fo
 
 **Maps to**: AC5
 
-Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` and `bash scripts/development-workflow/tests/test-item-completion-self-check.sh` , `bash scripts/development-workflow/tests/test-pr-label-readiness-checklist.sh`, `bash scripts/development-workflow/tests/test-apply-readiness-labels.sh` and `bash scripts/development-workflow/tests/test-pr-review-loop.sh` for configured-bot unresolved, addressed, resolved and outdated regression cases, including `pr-agent` configured with an unrelated Actions thread. Expected: existing treatment is preserved.
+Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh` and `bash scripts/development-workflow/tests/test-item-completion-self-check.sh`, `bash scripts/development-workflow/tests/test-pr-label-readiness-checklist.sh`, `bash scripts/development-workflow/tests/test-apply-readiness-labels.sh` and `bash scripts/development-workflow/tests/test-pr-review-loop.sh` for configured-bot unresolved, addressed, resolved and outdated regression cases, including `pr-agent` configured with an unrelated Actions thread. Expected: existing treatment is preserved.
 
 ### Step 4: Complete evidence and all routes
 
@@ -47,7 +47,7 @@ Run `bash scripts/development-workflow/tests/test-ronda-readiness-threads.sh`, `
 
 **Maps to**: AC7
 
-Read `docs/workflow/development-workflow/integrations/ronda-readiness-upstream-proposal.md` after implementation. Inspect `sync-manifest.yaml` for the local-patch warning and exact `project_specific` entries for the helper, assembler and proposal; run the repository manifest classification test. Expected: the proposal describes the observable rule and fail-closed behavior, the warning covers modified ADF files, and the three exact entries take precedence over sync globs; no upstream PR is required.
+Read `docs/workflow/development-workflow/integrations/ronda-readiness-upstream-proposal.md` after implementation. For future `/sync-template` runs, inspect per-path results and rerun `test-pr-label-readiness-checklist.sh`, `test-apply-readiness-labels.sh`, `test-item-completion-self-check.sh`, `test-pr-review-loop.sh`, `test-ronda-readiness-threads.sh` and `test-assemble-delegated-thread-evidence.sh` as a regression safety net. The sync reads the template commit’s manifest and uses `.ai-dev-workflow.sync-state.json` baselines: local edits are retained when upstream is unchanged, and concurrent edits may require manual conflict resolution. The three new Ronda files are retained while the template has no paths with the same names. Expected: the proposal records this warning and the rule, all readiness regressions pass, and no upstream PR is required.
 
 ## Assertions Checklist
 
