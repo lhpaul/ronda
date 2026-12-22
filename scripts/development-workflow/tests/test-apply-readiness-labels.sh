@@ -94,6 +94,16 @@ run_test "clean_state_exit" "0" "${result%%|*}"
 run_test "clean_state_result" "labeled" "$(field "$result" RESULT)"
 run_test "clean_state_reason" "gate-passed" "$(field "$result" REASON)"
 run_test "clean_state_applies_label" "1" "$(grep -c 'add-label ready-for-human-review' "$_LABEL_LOG" || true)"
+# A real Ronda marker blocks the direct label path, including Addressed text.
+_ronda_claim="$(printf 'a%.0s' {1..64})"
+_ronda_code="$(printf 'b%.0s' {1..64})"
+MOCK_REVIEW_THREADS="$(jq -nc --arg claim "$_ronda_claim" --arg code "$_ronda_code" '[{isResolved:false,isOutdated:false,comments:{nodes:[{author:{login:"github-actions"},body:("**Blocking** — finding\n\n<!-- ronda:finding v1 claim="+$claim+" code="+$code+" -->\n✅ Addressed")}]}}]')"
+result="$(run_helper)"
+run_test "ronda_direct_label_refused" "ronda-blocking-threads" "$(field "$result" REASON)"
+run_test "ronda_direct_label_not_applied" "0" "$(edit_count)"
+MOCK_REVIEW_THREADS='[]'
+result="$(run_helper)"
+run_test "ronda_removed_allows_direct_label" "labeled" "$(field "$result" RESULT)"
 # Bare `statusCheckRollup: []` is not evidence CI ran; the gate allows it (the
 # reviewer check run is read separately) but must never crash on it.
 MOCK_PR_JSON="$_empty_rollup"

@@ -2888,6 +2888,18 @@ fi
 if ! revalidate_ci_state; then
   refuse "reviewer-state-changed"
 fi
+if [ "$label" = "ready-for-human-review" ]; then
+  if ! ronda_threads="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$repo" --pr "$pr_number" --configured-logins-json '[]' --match-mode suffix_equivalent)"; then
+    escalate ronda-thread-evidence-unavailable
+  fi
+  if [ "$(printf '%s' "$ronda_threads" | jq -r '.head_sha')" != "$head_sha" ]; then
+    escalate ronda-thread-head-mismatch
+  fi
+  if [ "$(printf '%s' "$ronda_threads" | jq -r '.ronda_blocking')" -gt 0 ]; then
+    printf '%s\n' "$ronda_threads" | jq -r '.threads[] | select(.classification == "ronda") | "Ronda blocking thread: \(.id) \(.path // "unknown"):\(.line // "?")"' >&2
+    refuse ronda-blocking-threads
+  fi
+fi
 current_head="$(gh pr view "$pr_number" --repo "$repo" --json headRefOid --jq '.headRefOid' 2>/dev/null)" || escalate head-revalidate-failed
 if [ -z "$current_head" ]; then
   escalate head-revalidate-failed
