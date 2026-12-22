@@ -23,7 +23,7 @@
 
 **Maps to**: AC1, AC2, AC6
 
-Run `bash scripts/development-workflow/tests/test-pr-label-readiness-checklist.sh`, `bash scripts/development-workflow/tests/test-apply-readiness-labels.sh`, `bash scripts/development-workflow/tests/test-item-completion-self-check.sh`, `bash scripts/development-workflow/tests/test-pr-review-loop.sh` and `bash scripts/development-workflow/tests/test-assemble-delegated-thread-evidence.sh` with a current Blocking Ronda thread; repeat resolved and outdated. Expected: every refusal identifies the thread and location; cleared threads no longer block by this rule.
+Run `bash scripts/development-workflow/tests/test-pr-label-readiness-checklist.sh`, `bash scripts/development-workflow/tests/test-apply-readiness-labels.sh`, `bash scripts/development-workflow/tests/test-item-completion-self-check.sh`, `bash scripts/development-workflow/tests/test-pr-review-loop.sh` and `bash scripts/development-workflow/tests/test-assemble-delegated-thread-evidence.sh` with a current Blocking Ronda thread; repeat resolved and outdated. Also start with a readiness label present and test both a blocker and incomplete evidence. Expected: every refusal identifies the thread and location when available, removes the stale readiness label, and cleared threads no longer block by this rule.
 
 ### Step 2: Refutation and unrelated activity
 
