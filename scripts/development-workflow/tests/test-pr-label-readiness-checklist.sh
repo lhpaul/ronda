@@ -153,6 +153,7 @@ Result: clean"
       # stray "}" after a non-empty MOCK_THREADS_GRAPHQL.
       payload="${MOCK_THREADS_GRAPHQL:-}"
       [ -n "$payload" ] || payload='{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'
+      payload="$(printf '%s' "$payload" | jq -c --arg head "$MOCK_HEAD_SHA" '.data.repository.pullRequest.headRefOid=$head | .data.repository.pullRequest.reviewThreads.pageInfo={hasNextPage:false,endCursor:null} | .data.repository.pullRequest.reviewThreads.nodes |= (to_entries | map(.key as $i | .value | .id=("id-"+($i|tostring)) | .path="file.ts" | .line=1 | .comments.nodes[0].databaseId=($i+1) | .comments.nodes[0].author.__typename="Bot"))')"
       if [ -n "$jq_filter" ]; then
         emit_jq "$payload"
       else
@@ -338,11 +339,11 @@ run_expect_status "unconfigured_author_thread_not_gated_exit_0" 0 \
   env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
   MOCK_THREADS_GRAPHQL="$(threads_payload "$(thread_node github-actions)")" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
-thread_gate_ok="$(grep -F '✅ GraphQL verification:' <<<"$LAST_RUN_OUTPUT" || true)"
+thread_gate_ok="$(grep -F '✅ Complete GraphQL thread evidence' <<<"$LAST_RUN_OUTPUT" || true)"
 run_test "thread_gate_success_names_configured_bots" "true" \
-  "$(grep -Fq 'no blocking review threads from the configured reviewer bots (coderabbitai, devin-ai-integration, greptile-apps, chatgpt-codex-connector)' <<<"$thread_gate_ok" && echo true || echo false)"
+  "$(grep -Fq 'no blocking Ronda or configured-reviewer threads' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_states_exclusions" "true" \
-  "$(grep -Fq 'Outdated threads and threads marked ✅ Addressed are not counted, and threads from other authors were not checked.' <<<"$thread_gate_ok" && echo true || echo false)"
+  "$(grep -Fq 'Complete GraphQL thread evidence' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_no_resolved_claim" "false" \
   "$(grep -Fq 'resolved. ' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_no_all_threads_claim" "false" \
@@ -355,7 +356,18 @@ run_expect_status "configured_bot_thread_blocks_exit_4" 4 \
   MOCK_THREADS_GRAPHQL="$(threads_payload "$(thread_node coderabbitai),$(thread_node github-actions)")" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
 run_test "thread_gate_error_counts_only_configured_bots" "true" \
-  "$(grep -Fq '1 unresolved, current review thread(s) from the configured reviewer bots (coderabbitai, devin-ai-integration, greptile-apps, chatgpt-codex-connector) found.' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
+  "$(grep -Fq 'configured_bot: id-0 file.ts:1' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
+
+# A Ronda finding stays blocking even when its opening comment says Addressed.
+marker_claim="$(printf 'a%.0s' {1..64})"
+marker_code="$(printf 'b%.0s' {1..64})"
+ronda_node="$(jq -nc --arg claim "$marker_claim" --arg code "$marker_code" '{isResolved:false,isOutdated:false,comments:{nodes:[{author:{login:"github-actions"},body:("**Blocking** — finding\n\n<!-- ronda:finding v1 claim="+$claim+" code="+$code+" -->\n✅ Addressed")}]}}')"
+run_expect_status "ronda_addressed_still_blocks" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
+  MOCK_THREADS_GRAPHQL="$(threads_payload "$ronda_node")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+run_test "ronda_blocker_identified" "true" \
+  "$(grep -Fq 'ronda: id-0 file.ts:1' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
 
 echo ""
 echo "${PASS_COUNT} passed, ${FAIL_COUNT} failed"

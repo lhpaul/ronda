@@ -549,59 +549,25 @@ if [ "$IS_IMPLEMENTATION_PR" = "true" ]; then
   echo "✅ ready-for-regression verified present."
 fi
 
-# ⛔ STOP — Mandatory GraphQL reviewThreads verification (all PRs with configured review platforms)
-# Do NOT proceed to Check 4 until you have explicitly verified the configured reviewer bots' threads are resolved.
-# This verification is REQUIRED even if you believe your internal tracking shows all threads resolved —
-# agents have bypassed this check in past batches by asserting reviews were "clean" based on self-
-# tracking rather than querying the API, causing PRs to be labeled ready-for-human-review with
-# unresolved blocking findings.
-#
-# NOTE: Skip this check ONLY when Step 7 was 'skipped' because no review platforms are configured.
+# Complete thread evidence is required even when no review platform posts threads.
+CODEX_BOT_LOGIN="${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
+CODEX_BOT_LOGIN="${CODEX_BOT_LOGIN%\[bot\]}"
+THREAD_LOGINS="$(jq -cn --arg codex "$CODEX_BOT_LOGIN" '["coderabbitai", "devin-ai-integration", "greptile-apps", $codex]')"
 if [ "${REVIEWER_LOOP_SKIPPED_NO_PLATFORMS:-false}" = "true" ]; then
-  echo "✅ GraphQL reviewThreads check skipped: Step 7 was skipped because no review platforms are configured."
-else
-  CODEX_BOT_LOGIN="${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
-  # GraphQL author.login omits the "[bot]" suffix present in REST API logins; strip it.
-  CODEX_BOT_LOGIN="${CODEX_BOT_LOGIN%\[bot\]}"
-  # Only threads opened by these configured reviewer bots are counted. Threads
-  # from any other author (for example the Ronda dogfood reviewer, which posts
-  # as github-actions) are not checked, so the messages below name the bots
-  # instead of claiming every thread on the PR is resolved (#201).
-  GATED_THREAD_AUTHORS="coderabbitai, devin-ai-integration, greptile-apps, $CODEX_BOT_LOGIN"
-  echo "⛔ STOP: Checking via GraphQL for unresolved, current review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS) before applying ready-for-human-review..."
-  JQ_FILTER="[.data.repository.pullRequest.reviewThreads.nodes[]
-          | select(.isResolved == false)
-          | select((.isOutdated // false) == false)
-          | select(.comments.nodes[0].author.login as \$a | [\"coderabbitai\",\"devin-ai-integration\",\"greptile-apps\",\"$CODEX_BOT_LOGIN\"] | index(\$a) != null)
-          | select((.comments.nodes[0].body // \"\") | test(\"✅ Addressed\") | not)] | length"
-  # Split the owner and name out of TARGET_REPO (resolved at the top of this
-  # checklist). Do not leave <owner>/<repo> placeholders here — gh passes them
-  # through literally and the gate silently queries a repository that does not
-  # exist.
-  GRAPHQL_OWNER="${TARGET_REPO%%/*}"
-  GRAPHQL_REPO="${TARGET_REPO#*/}"
-  UNRESOLVED_COUNT=$(gh api graphql -f query='
-    query($owner:String!, $repo:String!, $number:Int!) {
-      repository(owner:$owner, name:$repo) {
-        pullRequest(number:$number) {
-          reviewThreads(first: 100) {
-            nodes { isResolved isOutdated comments(first: 1) { nodes { author { login } body } } }
-          }
-        }
-      }
-    }' -f owner="$GRAPHQL_OWNER" -f repo="$GRAPHQL_REPO" -F number="$PR_NUMBER" \
-    --jq "$JQ_FILTER")
-  UNRESOLVED_COUNT="${UNRESOLVED_COUNT:-0}"
-
-  if [ "$UNRESOLVED_COUNT" -gt 0 ]; then
-    echo "ERROR: Cannot proceed to Check 4 — $UNRESOLVED_COUNT unresolved, current review thread(s) from the configured reviewer bots ($GATED_THREAD_AUTHORS) found."
-    echo "You MUST resolve these reviewer-bot threads before applying ready-for-human-review."
-    echo "Run the GraphQL query from Step 8c to identify unresolved threads, address them, push fixes,"
-    echo "and re-run this checklist from the beginning."
-    exit 4  # Exit code 4 = "unresolved review threads at pre-Check-4 gate"
-  fi
-  echo "✅ GraphQL verification: no blocking review threads from the configured reviewer bots ($GATED_THREAD_AUTHORS). Outdated threads and threads marked ✅ Addressed are not counted, and threads from other authors were not checked. Proceeding to Check 4."
+  THREAD_LOGINS='[]'
 fi
+if ! THREAD_EVIDENCE="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$TARGET_REPO" --pr "$PR_NUMBER" --configured-logins-json "$THREAD_LOGINS" --match-mode fixed_plain)"; then
+  echo "ERROR: Cannot establish readiness: review-thread evidence is unavailable or incomplete." >&2
+  workflow_pr_edit "$PR_NUMBER" --repo "$TARGET_REPO" --remove-label "ready-for-human-review" || true  # workflow-shell-guard: allow SH001 - label may be absent
+  exit 4
+fi
+if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" -gt 0 ]; then
+  echo "ERROR: Cannot proceed to Check 4: blocking review threads remain." >&2
+  printf '%s\n' "$THREAD_EVIDENCE" | jq -r '.threads[] | "  \(.classification): \(.id) \(.path // "unknown"):\(.line // "?")"' >&2
+  workflow_pr_edit "$PR_NUMBER" --repo "$TARGET_REPO" --remove-label "ready-for-human-review" || true  # workflow-shell-guard: allow SH001 - label may be absent
+  exit 4
+fi
+echo "✅ Complete GraphQL thread evidence contains no blocking Ronda or configured-reviewer threads."
 
 # Check 3.7: remove stale needs-fixes only after every pre-readiness gate that
 # can keep it current has passed.
