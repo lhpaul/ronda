@@ -218,7 +218,7 @@ candidate PR, resolver policy, reviewer, CI, risk, scope, and audit evidence:
 set -euo pipefail
 ./scripts/development-workflow/assemble-delegated-thread-evidence.sh \
   --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --input "$GATE_FILE" --output "$THREAD_GATE_FILE"
-./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE"
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE" [--policy <file>] [--repo-root <path>] [--product-repo <name>]
 ```
 
 Bind each verdict to the head it was produced at: set `reviewer.headSha` to

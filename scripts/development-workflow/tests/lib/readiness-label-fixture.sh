@@ -250,7 +250,9 @@ case "$*" in
     printf '%s\n' "$*" >>"${MOCK_CALL_LOG:-/dev/null}" 2>/dev/null || true
     [ "${MOCK_REVIEW_THREADS_EXIT:-0}" = "0" ] || exit 1
     if [[ "$*" == *headRefOid* ]]; then
+      [ "${MOCK_RONDA_ONLY_FAIL:-0}" = 0 ] || exit 1
       _head="$(printf '%s' "${MOCK_PR_JSON:-$pr_default}" | jq -r '.headRefOid')"
+      _head="${MOCK_RONDA_ONLY_HEAD:-$_head}"
       _nodes="${MOCK_REVIEW_THREADS:-[]}"
       if [ -n "${MOCK_LATE_RONDA_THREADS:-}" ]; then
         _count_file="$MOCK_TMP_ROOT/ronda-query-count"
@@ -532,6 +534,8 @@ run_helper() {
     MOCK_OCC_TIMELINE_PAGE2="${MOCK_OCC_TIMELINE_PAGE2:-}" \
     MOCK_REVIEW_THREADS="${MOCK_REVIEW_THREADS:-}" \
     MOCK_LATE_RONDA_THREADS="${MOCK_LATE_RONDA_THREADS:-}" \
+    MOCK_RONDA_ONLY_FAIL="${MOCK_RONDA_ONLY_FAIL:-0}" \
+    MOCK_RONDA_ONLY_HEAD="${MOCK_RONDA_ONLY_HEAD:-}" \
     MOCK_REVIEW_THREADS_EXIT="${MOCK_REVIEW_THREADS_EXIT:-0}" \
     MOCK_OCC_TIMELINE_EXIT="${MOCK_OCC_TIMELINE_EXIT:-0}" \
     MOCK_PERMS="${MOCK_PERMS:-}" \

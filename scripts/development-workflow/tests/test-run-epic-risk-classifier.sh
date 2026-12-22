@@ -47,6 +47,7 @@ if [ "${BUDGET_RISK_MODE:-}" = merge ]; then
 fi
 case "$*" in
   api\ graphql*)
+    [ "${MOCK_GH_MODE:-}" != thread-fail ] || exit 1
     case "$*" in
       *number=42*) _head='4242424242424242424242424242424242424242' ;;
       *number=43*) _head='4343434343434343434343434343434343434343' ;;
@@ -812,6 +813,7 @@ run_test "live_pr_path_read_only_classifies" "low" "$(printf '%s\n' "$live_outpu
 run_test "live_pr_path_merge_permitted" "true" "$(printf '%s\n' "$live_output" | jq -r '.merge_permitted')"
 run_test "live_pr_path_head_sha_from_headrefoid" "4242424242424242424242424242424242424242" "$(printf '%s\n' "$live_output" | jq -r '.head_sha')"
 run_test "json_read_only_guarantee" "yes" "$(printf '%s\n' "$live_output" | jq -e '.read_only_guarantee | test("No tracker status")' >/dev/null && echo yes || echo no)"
+run_fails_contains "live_pr_thread_query_failure_errors" "thread evidence unavailable" env MOCK_GH_MODE=thread-fail "$CLASSIFIER" --pr 42 --json
 run_fails_contains "live_pr_view_failure_errors" "failed to read PR #42" env MOCK_GH_MODE=view-fail "$CLASSIFIER" --pr 42 --json
 run_fails_contains "live_pr_empty_response_errors" "empty PR response for #42" env MOCK_GH_MODE=view-empty "$CLASSIFIER" --pr 42 --json
 run_fails_contains "live_pr_diff_failure_errors" "failed to read changed files for PR #42" env MOCK_GH_MODE=diff-fail "$CLASSIFIER" --pr 42 --json

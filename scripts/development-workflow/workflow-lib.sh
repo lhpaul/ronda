@@ -5688,7 +5688,7 @@ completion_configured_platforms_all_no_thread() {
     completion_platform_has_no_review_threads "$platform" || return 1
     seen=1
   done <<< "$resolved_platforms"
-  [ "$seen" -eq 1 ]
+  [ "$seen" -eq 1 ] || [ "${1:-}" = "--allow-empty" ]
 }
 
 completion_thread_bot_login_variants() {

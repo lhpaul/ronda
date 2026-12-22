@@ -101,6 +101,14 @@ MOCK_REVIEW_THREADS="$(jq -nc --arg claim "$_ronda_claim" --arg code "$_ronda_co
 result="$(run_helper)"
 run_test "ronda_direct_label_refused" "ronda-blocking-threads" "$(field "$result" REASON)"
 run_test "ronda_direct_label_not_applied" "0" "$(edit_count)"
+MOCK_RONDA_ONLY_FAIL=1
+result="$(run_helper)"
+run_test "ronda_evidence_unavailable_refused" "ronda-thread-evidence-unavailable" "$(field "$result" REASON)"
+MOCK_RONDA_ONLY_FAIL=0
+MOCK_RONDA_ONLY_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+result="$(run_helper)"
+run_test "ronda_evidence_other_head_refused" "ronda-thread-head-mismatch" "$(field "$result" REASON)"
+MOCK_RONDA_ONLY_HEAD=''
 MOCK_LATE_RONDA_THREADS="$MOCK_REVIEW_THREADS"
 MOCK_REVIEW_THREADS='[]'
 result="$(run_helper)"

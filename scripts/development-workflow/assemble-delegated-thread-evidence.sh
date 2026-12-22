@@ -20,7 +20,7 @@ done
 # Invalidate prior output before collecting fresh evidence; failure must not leave stale proof.
 rm -f -- "$output"
 logins="$(completion_configured_thread_bot_logins_json)" || { echo 'reviewer configuration unavailable' >&2; exit 2; }
-if [ "$(printf '%s' "$logins" | jq -r 'length')" -eq 0 ] && ! completion_configured_platforms_all_no_thread; then
+if [ "$(printf '%s' "$logins" | jq -r 'length')" -eq 0 ] && ! completion_configured_platforms_all_no_thread --allow-empty; then
   echo 'no configured reviewer logins' >&2
   exit 2
 fi

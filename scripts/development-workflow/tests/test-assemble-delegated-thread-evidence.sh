@@ -31,6 +31,10 @@ jq -n '{policy:{delegateReview:true,mayMerge:true,mayStartBacklog:true,maxRisk:"
 jq -e '.retained == "value" and .pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 1 and .pr.blockingThreads[0].id == "thread-1"' "$test_dir/output.json" >/dev/null
 "$script_dir/run-epic-delegated-gate.sh" --input "$test_dir/output.json" --json > "$test_dir/gate-result.json"
 jq -e '.mergePermitted == false and any(.reasons[]; contains("thread-1") and contains("src/a.ts"))' "$test_dir/gate-result.json" >/dev/null || { cat "$test_dir/gate-result.json" >&2; exit 1; }
+# Copy the assembler's count into the disposition and render the audit record.
+jq '.scope_source="item 42" | .item.title="Thread evidence" | .pr.branch=.pr.headRefName | .pr.head_sha=.pr.headSha | .reviewer.result="clean" | .reviewer.blocking_count=0 | .risk.level="medium" | .merge_authority="human" | .final_decision="blocked" | .verification={thread_evidence_required:true,unresolved_thread_count:.pr.unresolvedBlockingThreads}' "$test_dir/output.json" > "$test_dir/disposition.json"
+"$script_dir/run-epic-audit-trail.sh" render-pr-disposition --input "$test_dir/disposition.json" > "$test_dir/audit.md"
+grep -Fq 'Unresolved thread count: 1' "$test_dir/audit.md"
 
 # Isolated fail/pass pairs: vary only the evidence field under examination.
 jq '.pr.unresolvedBlockingThreads = 0 | .pr.blockingThreads = []' "$test_dir/output.json" > "$test_dir/clear.json"
@@ -61,6 +65,10 @@ if FAKE_FAILURE=1 "$script_dir/assemble-delegated-thread-evidence.sh" --repo own
   echo 'failed query unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$test_dir/failed-out.json"
+# A valid empty platform list still admits complete Ronda evidence.
+printf 'review:\n  on_draft:\n    github: []\n  on_ready:\n    github: []\n' > "$test_dir/empty-workflow.yaml"
+AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/empty-workflow.yaml" "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/empty-platform-out.json"
+jq -e '.pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 1' "$test_dir/empty-platform-out.json" >/dev/null
 root="$(cd "$script_dir/../.." && pwd)"
 for route in \
   docs/workflow/development-workflow/protocols/90-batch-orchestrate-work-protocol.md \

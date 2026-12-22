@@ -709,7 +709,7 @@ if [ -z "$input_file" ]; then
   thread_repo="$(printf '%s' "$state_json" | jq -r '.github_repo // empty')"
   thread_head="$(printf '%s' "$state_json" | jq -r '.head_sha // empty')"
   thread_logins="$(completion_configured_thread_bot_logins_json)" || error_exit "reviewer configuration unavailable"
-  if [ "$(printf '%s' "$thread_logins" | jq -r 'length')" -eq 0 ] && ! completion_configured_platforms_all_no_thread; then
+  if [ "$(printf '%s' "$thread_logins" | jq -r 'length')" -eq 0 ] && ! completion_configured_platforms_all_no_thread --allow-empty; then
     error_exit "no configured reviewer logins"
   fi
   thread_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$thread_repo" --pr "$pr_number" --configured-logins-json "$thread_logins" --match-mode configured_exact)" || error_exit "thread evidence unavailable"

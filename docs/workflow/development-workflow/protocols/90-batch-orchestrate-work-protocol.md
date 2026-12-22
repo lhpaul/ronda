@@ -1801,7 +1801,7 @@ PR_REPOSITORY="$1" PR_NUMBER="$2" PR_HEAD_SHA="$3"
 source ./scripts/development-workflow/workflow-lib.sh
 THREAD_LOGINS="$(completion_configured_thread_bot_logins_json)"
 if [ "$(printf '%s' "$THREAD_LOGINS" | jq 'length')" -eq 0 ]; then
-  completion_configured_platforms_all_no_thread
+  completion_configured_platforms_all_no_thread --allow-empty
 fi
 THREAD_EVIDENCE="$(./scripts/development-workflow/ronda-readiness-threads.sh --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --configured-logins-json "$THREAD_LOGINS" --match-mode configured_exact)"
 test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" = "$PR_HEAD_SHA"

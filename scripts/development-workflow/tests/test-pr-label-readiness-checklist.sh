@@ -149,6 +149,7 @@ Result: clean"
     ;;
   *graphql*)
     if [[ "$*" == *reviewThreads* ]]; then
+      [ "${MOCK_THREAD_FAILURE:-0}" = 0 ] || exit 1
       # Default kept outside ${...:-...}: braces in that word would leave
       # stray "}" after a non-empty MOCK_THREADS_GRAPHQL.
       payload="${MOCK_THREADS_GRAPHQL:-}"
@@ -382,6 +383,12 @@ run_expect_status "ronda_stale_label_refused" 4 \
   MOCK_THREADS_GRAPHQL="$(threads_payload "$ronda_node")" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --repo-root "$REPO_ROOT" >/dev/null
 run_test "ronda_stale_label_removed" "true" "$(grep -Fq -- '--remove-label ready-for-human-review' "$edit_log" && echo true || echo false)"
+edit_log="$TMP_ROOT/ronda-error-edit.log"
+: > "$edit_log"
+run_expect_status "ronda_missing_evidence_stale_label_refused" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_THREAD_FAILURE=1 MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS=$'ready-for-regression\nready-for-human-review' MOCK_EDIT_LOG="$edit_log" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --repo-root "$REPO_ROOT" >/dev/null
+run_test "ronda_missing_evidence_stale_label_removed" "true" "$(grep -Fq -- '--remove-label ready-for-human-review' "$edit_log" && echo true || echo false)"
 run_expect_status "thread_evidence_other_head_fails_closed" 4 \
   env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_THREAD_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
