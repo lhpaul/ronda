@@ -342,9 +342,9 @@ run_expect_status "unconfigured_author_thread_not_gated_exit_0" 0 \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
 thread_gate_ok="$(grep -F '✅ Complete GraphQL thread evidence' <<<"$LAST_RUN_OUTPUT" || true)"
 run_test "thread_gate_success_names_configured_bots" "true" \
-  "$(grep -Fq 'no blocking Ronda or configured-reviewer threads' <<<"$thread_gate_ok" && echo true || echo false)"
+  "$(grep -Fq 'coderabbitai, devin-ai-integration, greptile-apps, and chatgpt-codex-connector' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_states_exclusions" "true" \
-  "$(grep -Fq 'Complete GraphQL thread evidence' <<<"$thread_gate_ok" && echo true || echo false)"
+  "$(grep -Fq 'other bot authors are not checked' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_no_resolved_claim" "false" \
   "$(grep -Fq 'resolved. ' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_no_all_threads_claim" "false" \

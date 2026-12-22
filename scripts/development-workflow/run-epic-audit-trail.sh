@@ -36,6 +36,8 @@ Renders or applies stable /run-epic audit comments. Apply mode updates an
 existing marker comment or creates one when no marker exists.
 
 Merge-operation apply calls require --operation merge --merge-session <path>.
+They also require .verification.thread_evidence_required=true and a valid
+nonnegative integer .verification.unresolved_thread_count in the input.
 Use --merge-step <id> when pre/final writes share a marker. The frozen session
 must declare the exact destination and marker; intent precedes the write and
 independent read-back verifies its body. Non-merge pre-stage calls retain their

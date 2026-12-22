@@ -83,12 +83,20 @@ jq -e '.pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 0
 printf 'review:\n  on_draft:\n    github: []\n  on_ready:\n    github: []\n' > "$test_dir/empty-workflow.yaml"
 AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/empty-workflow.yaml" "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/empty-platform-out.json"
 jq -e '.pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 1' "$test_dir/empty-platform-out.json" >/dev/null
+# Different spellings of the same input must not delete the source.
+cp "$test_dir/input.json" "$test_dir/alias-input.json"
+if "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/alias-input.json" --output "$test_dir/./alias-input.json" >/dev/null 2>&1; then
+  echo 'same input and output unexpectedly accepted' >&2; exit 1
+fi
+test -s "$test_dir/alias-input.json"
 root="$(cd "$script_dir/../.." && pwd)"
 for route in \
   docs/workflow/development-workflow/protocols/90-batch-orchestrate-work-protocol.md \
   docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md \
   docs/workflow/development-workflow/protocols/94-batch-merge-protocol.md \
-  docs/workflow/development-workflow/protocols/95-run-epic-protocol.md; do
+  docs/workflow/development-workflow/protocols/95-run-epic-protocol.md \
+  .agents/skills/run-items/SKILL.md \
+  .agents/skills/run-epic/SKILL.md; do
   grep -Fq 'assemble-delegated-thread-evidence.sh' "$root/$route"
 done
 for route in \

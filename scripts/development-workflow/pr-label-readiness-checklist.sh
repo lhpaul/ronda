@@ -353,7 +353,7 @@ elif [ -z "${POST_CLEAN_RECHECK:-}" ]; then
 elif [ "$POST_CLEAN_RECHECK" = "0" ]; then
   if [ "${POST_CLEAN_RECHECK_SKIP_REASON:-}" = "no_thread_posting_platforms" ]; then
     settle_head_ok || exit 12  # Exit code 12 = "reviewer-loop verdict not settled"
-    echo "✅ Settle-state check: no configured platform posts review threads; nothing can arrive late (verdict for head ${POST_CLEAN_HEAD_SHA})."
+    echo "✅ Settle-state check: no configured platform posts review threads; Ronda threads are still rechecked (verdict for head ${POST_CLEAN_HEAD_SHA})."
   else
     echo "ERROR: The reviewer loop did not settle its clean verdict (POST_CLEAN_RECHECK_SKIP_REASON=${POST_CLEAN_RECHECK_SKIP_REASON:-unknown})."
     echo "Re-run Step 7 without SKIP_POST_CLEAN_RECHECK / --compare so the loop settles, then re-enter Step 8a."
@@ -572,7 +572,11 @@ if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" -gt 0 ]; t
   workflow_pr_edit "$PR_NUMBER" --repo "$TARGET_REPO" --remove-label "ready-for-human-review" || true  # workflow-shell-guard: allow SH001 - label may be absent
   exit 4
 fi
-echo "✅ Complete GraphQL thread evidence contains no blocking Ronda or configured-reviewer threads."
+if [ "$THREAD_LOGINS" = '[]' ]; then
+  echo "✅ Complete GraphQL thread evidence contains no blocking Ronda threads; no configured bot logins were checked."
+else
+  echo "✅ Complete GraphQL thread evidence contains no blocking Ronda threads or threads from the fixed bot logins coderabbitai, devin-ai-integration, greptile-apps, and ${CODEX_BOT_LOGIN}; other bot authors are not checked."
+fi
 
 # Check 3.7: remove stale needs-fixes only after every pre-readiness gate that
 # can keep it current has passed.

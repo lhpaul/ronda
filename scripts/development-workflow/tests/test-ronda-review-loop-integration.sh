@@ -109,6 +109,53 @@ stub = '''run_platform_review() {
 '''
 path.write_text(text.replace(needle, stub + needle))
 PY
+# Configured-platform pre-clean failure must escalate, while complete empty evidence passes.
+export THREAD_AUDIT_MAX_RETRIES=1 MOCK_RONDA_GRAPHQL_EXIT=1
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "${RONDA_TEST_BASH:-bash}" "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+run_test "platform_preclean_failure_status" 2 "$status"
+run_contains "platform_preclean_failure_reason" 'REASON=review_thread_audit_failed' "$output"
+unset MOCK_RONDA_GRAPHQL_EXIT
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "${RONDA_TEST_BASH:-bash}" "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+run_test "platform_preclean_complete_status" 0 "$status"
+run_contains "platform_preclean_complete_result" 'RESULT=clean' "$output"
+
+# Each post-clean path must reject a failed subsequent snapshot. A complete
+# empty snapshot differs only in the late response and passes the same path.
+for platform in none haystack coderabbit; do
+  if [ "$platform" = none ]; then
+    printf 'review:\n  on_draft:\n    github: []\n  on_ready:\n    github: []\n' > "$config"
+  else
+    printf 'review:\n  on_draft:\n    github: [%s]\n  on_ready:\n    github: []\n' "$platform" > "$config"
+  fi
+  export MOCK_CONFIGURED_THREAD_GRAPHQL='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}'
+  export POST_CLEAN_SETTLE_WINDOW=1 POST_CLEAN_SETTLE_QUIET=1 POST_CLEAN_POLL=1 POST_CLEAN_REQUIRE_REVIEW=0
+  export MOCK_RONDA_COUNTER_FILE="$MOCK_BIN/post-clean-$platform-counter"
+  rm -f "$MOCK_RONDA_COUNTER_FILE"
+  export MOCK_RONDA_LATE_GRAPHQL='{}'
+  set +e
+  output="$(cd "$fixture_root" && HARNESS_MODE=0 "${RONDA_TEST_BASH:-bash}" "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+  status=$?
+  set -e
+  run_test "${platform}_postclean_failure_status" 2 "$status"
+  run_contains "${platform}_postclean_failure_reason" 'REASON=post_clean_recheck_thread_audit_failed' "$output"
+  rm -f "$MOCK_RONDA_COUNTER_FILE"
+  unset MOCK_RONDA_LATE_GRAPHQL
+  set +e
+  output="$(cd "$fixture_root" && HARNESS_MODE=0 "${RONDA_TEST_BASH:-bash}" "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+  status=$?
+  set -e
+  run_test "${platform}_postclean_complete_status" 0 "$status"
+  if [ "$platform" = none ]; then expected='RESULT=skipped'; else expected='RESULT=clean'; fi
+  run_contains "${platform}_postclean_complete_result" "$expected" "$output"
+done
+unset MOCK_RONDA_COUNTER_FILE THREAD_AUDIT_MAX_RETRIES
+printf 'review:\n  on_draft:\n    github: [haystack]\n  on_ready:\n    github: []\n' > "$config"
 # A valid snapshot on a newer head is a rerun, not an unavailable-evidence escalation.
 MOCK_RONDA_GRAPHQL="$(printf '%s' "$saved_ronda_graphql" | jq -c '.data.repository.pullRequest.headRefOid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"')"
 export MOCK_RONDA_GRAPHQL

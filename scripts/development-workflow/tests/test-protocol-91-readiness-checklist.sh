@@ -419,6 +419,54 @@ PYTEST
 )"
 run_test "nested_helper_single_result_and_failure_diagnostics" "verified:4" "$_nested_report"
 
+# Run the documented late-thread snippet with fake helper, guard, and GitHub.
+_late_thread_report="$(python3 - "$PROTOCOL" <<'PYTEST'
+from pathlib import Path
+import os, re, subprocess, sys, tempfile
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+section = text.split("### 8a.1:", 1)[1].split("**Interpretation**:", 1)[0]
+code = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    scripts = root / "scripts/development-workflow"
+    scripts.mkdir(parents=True)
+    (root / "bin").mkdir()
+    (scripts / "ronda-readiness-threads.sh").write_text("""#!/bin/bash
+[ "${CASE:-}" != helper_fail ] || exit 2
+printf '{"head_sha":"%s","distinct_blocking":0}' "${EVIDENCE_HEAD:-aaa}"
+""")
+    (scripts / "pr-ownership-guard.sh").write_text("""#!/bin/bash
+[ "${CASE:-}" != guard_fail ]
+""")
+    gh = root / "bin/gh"
+    gh.write_text("""#!/bin/bash
+if [ "$1" = pr ] && [ "$2" = view ]; then
+  [ "${CASE:-}" != head_fail ] || exit 1
+  printf '%s' "${LIVE_HEAD:-aaa}"
+elif [ "$1" = pr ] && [ "$2" = edit ]; then
+  printf removed >> "$REMOVAL_LOG"
+else exit 9
+fi
+""")
+    gh.chmod(0o755)
+    for case, evidence, expected, removed in [
+        ("clean", "aaa", 0, False), ("helper_fail", "aaa", 4, True),
+        ("stale", "bbb", 4, True), ("head_fail", "aaa", 4, True),
+        ("guard_fail", "bbb", 14, False),
+    ]:
+        log = root / "removal.log"
+        log.unlink(missing_ok=True)
+        env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+                   TARGET_REPO="owner/repo", PR_NUMBER="42", BRANCH="feature/42-test",
+                   CASE=case, EVIDENCE_HEAD=evidence, REMOVAL_LOG=str(log))
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", code], cwd=root, env=env, capture_output=True, text=True)
+        assert result.returncode == expected, (case, result.returncode, result.stderr)
+        assert log.exists() == removed, (case, result.stderr)
+print("verified:5")
+PYTEST
+)"
+run_test "late_thread_evidence_removes_readiness_guarded" "verified:5" "$_late_thread_report"
+
 echo "${PASS_COUNT} passed, ${FAIL_COUNT} failed"
 
 if [ "$FAIL_COUNT" -ne 0 ]; then

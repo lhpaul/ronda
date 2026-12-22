@@ -1243,21 +1243,21 @@ decision_json="$(printf '%s\n' "$state_json" | jq "$STATUS_CHECK_ROLLUP_DEDUPE_J
       (.pr.unresolvedBlockingThreads < 0)
    then add_reason($reasons; "thread_evidence_incomplete: invalid thread count")
    else $reasons end) as $reasons |
-  (if ((.pr.unresolvedBlockingThreads | type) != "number") or
-      ((.pr.unresolvedBlockingThreads | if type == "number" then floor else null end) != .pr.unresolvedBlockingThreads) or
-      (.pr.unresolvedBlockingThreads < 0) or
-      (.pr.threadEvidenceComplete != true) or
+  (if (.pr.threadEvidenceComplete != true) or
       ((.pr.threadEvidenceHeadSha | type) != "string") or
       ((.pr.threadEvidenceHeadSha | tostring | test("^[0-9a-f]{40}$")) | not) or
       ((.pr.blockingThreads | type) != "array") or
       (any(.pr.blockingThreads[]?; ((.id | type) != "string") or (.id == "") or
         ((.classification != "ronda") and (.classification != "configured_bot")))) or
-      (([.pr.blockingThreads[]?.id] | unique | length) != .pr.unresolvedBlockingThreads)
+      (((.pr.unresolvedBlockingThreads | type) == "number") and
+       (.pr.unresolvedBlockingThreads >= 0) and
+       ((.pr.unresolvedBlockingThreads | floor) == .pr.unresolvedBlockingThreads) and
+       (([.pr.blockingThreads[]?.id] | unique | length) != .pr.unresolvedBlockingThreads))
    then add_reason($reasons; "thread_evidence_incomplete: complete thread evidence is missing or invalid")
    elif .pr.threadEvidenceHeadSha != pr_head_sha
    then add_reason($reasons; "thread_evidence_stale_head: thread evidence does not match the current head")
-   elif .pr.unresolvedBlockingThreads > 0
-   then add_reason($reasons; "unresolved blocking review threads remain: " + ([.pr.blockingThreads[] | select(.classification == "ronda") | .id + " " + (.path // "unknown") + ":" + ((.line // "?") | tostring)] | join(", ")))
+   elif ((.pr.unresolvedBlockingThreads | type) == "number") and (.pr.unresolvedBlockingThreads > 0)
+   then add_reason($reasons; "unresolved blocking review threads remain: " + ([.pr.blockingThreads[] | .classification + " " + .id + " " + (.path // "unknown") + ":" + ((.line // "?") | tostring)] | unique | join(", ")))
    else $reasons end) as $reasons |
   (if ((.reviewer.blockingCount // 0) | tonumber) > 0 or ((.reviewer.status // "") | test("needs_fixes|failed|blocked"))
    then add_reason($reasons; "reviewer blocking findings require fixes")

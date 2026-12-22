@@ -17,6 +17,7 @@ while [ "$#" -gt 0 ]; do
   shift 2
 done
 [ -n "$repo" ] && [ -n "$pr" ] && [ -f "$input" ] && [ -n "$output" ] && [ "$input" != "$output" ] || { echo 'invalid arguments' >&2; exit 2; }
+[ ! "$input" -ef "$output" ] || { echo 'input and output refer to the same file' >&2; exit 2; }
 # Invalidate prior output before collecting fresh evidence; failure must not leave stale proof.
 rm -f -- "$output"
 logins="$(completion_configured_thread_bot_logins_json)" || { echo 'reviewer configuration unavailable' >&2; exit 2; }

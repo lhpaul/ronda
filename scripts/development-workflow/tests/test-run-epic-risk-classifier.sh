@@ -1071,6 +1071,7 @@ run_test "no_mutating_gh_commands" "no" "$(
 )"
 
 echo ""
+run_test "complete_current_thread_evidence_accepted" "true" "$("$CLASSIFIER" --input "$low_fixture" --json | jq -r '.merge_permitted')"
 jq 'del(.reviewer.thread_evidence_complete)' "$low_fixture" > "$TMP_ROOT/incomplete-thread-evidence.json"
 run_fails_contains "missing_thread_evidence_rejected" "complete current-head thread evidence" "$CLASSIFIER" --input "$TMP_ROOT/incomplete-thread-evidence.json" --json
 jq '.reviewer.thread_evidence_head_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$low_fixture" > "$TMP_ROOT/stale-thread-evidence.json"

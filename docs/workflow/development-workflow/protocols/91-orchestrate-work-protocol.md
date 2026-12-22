@@ -2548,8 +2548,8 @@ the PR. The only valid path to `ready-for-human-review` is:
    into Step 8a so the summary check can verify the explicit skip reason. When
    Step 7 ran, carry its `POST_CLEAN_*` settle fields into Step 8a as well (see
    "Carry the settle verdict forward" in Step 7): Check 0.6 refuses a clean
-   verdict that was never settled, and Step 8a.1 sizes its re-check from those
-   fields instead of from a number of its own (issue #1574).
+   verdict that was never settled, and Step 8a.1 performs an immediate re-check without its own wait
+   (issue #1574).
 3. When Step 7 followed a fixer push or review-feedback cycle, the runner
    re-issues the GraphQL `reviewThreads` query before Step 7b, as described in
    "Re-query reviewThreads after each push" below.
@@ -3367,19 +3367,32 @@ escalate rather than treating missing evidence as a clean result.
 
 <!-- workflow-shell-contract: bash-zsh -->
 ```bash
+remove_readiness_after_thread_failure() {
+  bash ./scripts/development-workflow/pr-ownership-guard.sh --pr "$PR_NUMBER" --expected-branch "$BRANCH" --repo "$TARGET_REPO" || exit 14
+  gh pr edit "$PR_NUMBER" --repo "$TARGET_REPO" --remove-label ready-for-human-review || exit 14
+}
 CODEX_BOT_LOGIN="${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
 CODEX_BOT_LOGIN="${CODEX_BOT_LOGIN%\[bot\]}"
 THREAD_LOGINS="$(jq -nc --arg codex "$CODEX_BOT_LOGIN" \
   '["coderabbitai", "devin-ai-integration", "greptile-apps", $codex]')"
+if [ "${REVIEWER_LOOP_SKIPPED_NO_PLATFORMS:-false}" = true ]; then
+  THREAD_LOGINS='[]'
+fi
 if ! THREAD_EVIDENCE="$(bash scripts/development-workflow/ronda-readiness-threads.sh \
   --repo "$TARGET_REPO" --pr "$PR_NUMBER" \
   --configured-logins-json "$THREAD_LOGINS" --match-mode fixed_plain)"; then
   echo "Review-thread evidence unavailable or incomplete; retry or escalate." >&2
+  remove_readiness_after_thread_failure
   exit 4
 fi
-LIVE_HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo "$TARGET_REPO" --json headRefOid --jq '.headRefOid')"
-if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" != "$LIVE_HEAD_SHA" ]; then
+if ! LIVE_HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo "$TARGET_REPO" --json headRefOid --jq '.headRefOid')"; then
+  echo "Cannot read the current PR head; retry or escalate." >&2
+  remove_readiness_after_thread_failure
+  exit 4
+fi
+if [ -z "$LIVE_HEAD_SHA" ] || [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" != "$LIVE_HEAD_SHA" ]; then
   echo "Review-thread evidence is stale; retry or escalate." >&2
+  remove_readiness_after_thread_failure
   exit 4
 fi
 if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" -gt 0 ]; then
@@ -3391,7 +3404,8 @@ fi
 
 On exit 6, remove `ready-for-human-review`, add `needs-fixes` through the
 normal guarded workflow, and return to Step 7a to address the findings. On
-exit 4, keep readiness off and retry or escalate the evidence failure. Only a
+exit 4, the guarded removal above must succeed before retrying or escalating
+the evidence failure; if removal fails, stop and escalate. Only a
 complete current-head snapshot with no blockers permits Step 8b.
 
 **Interpretation**:
@@ -3401,7 +3415,7 @@ complete current-head snapshot with no blockers permits Step 8b.
   - If `PR is still a draft` (exit 1): Return to the ready-transition preflight; do not convert manually
   - If `missing ready-for-regression` on implementation PR (exit 2 from Check 2): The label has been applied by Check 2. **Do not continue to Check 3/4.** Re-run `pr-ci-loop.sh` (Step 8) first to wait for the e2e/regression workflow triggered by the label. Only re-enter Step 8a after CI is green again. This ensures the e2e/regression check completes before the PR is marked ready.
   - If `ready-for-regression not verified` on implementation PR (exit 3 from pre-Check-4 gate): Step 7b was not completed. Apply the label via Step 7b, run Step 8 (CI loop), and re-enter Step 8a from the beginning. This gate is a hard block — `ready-for-human-review` cannot be applied until `ready-for-regression` is verified present.
-  - If the thread gate returns exit 4: blocking configured-bot or Ronda threads, unavailable or incomplete evidence, and head drift all prevent readiness. Address actual findings and re-enter Step 8a; retry or escalate unavailable, incomplete, or stale evidence. Do not infer a clean result from missing evidence.
+  - If the thread gate returns exit 4: blocking configured-bot or Ronda threads, unavailable or incomplete evidence, and head drift all prevent readiness. Guard ownership and remove any existing `ready-for-human-review` label before retrying or escalating; if removal fails, stop and escalate. Address actual findings and re-enter Step 8a; retry or escalate unavailable, incomplete, or stale evidence. Do not infer a clean result from missing evidence.
   - If `late-arriving review threads detected` (exit 6 from Step 8a.1 re-check): Unresolved review threads were discovered after the pre-Check-4 gate — a platform posted after the loop's verdict. Remove `ready-for-human-review`, add `needs-fixes`, and return to Step 7a.
   - If `reviewer-loop verdict not settled` (exit 12 from Check 0.6 / 0.6b): the latest Step 7 output is not in this environment, the loop's recheck was suppressed (`SKIP_POST_CLEAN_RECHECK`, `--compare`), the platform never submitted a review for this HEAD (`POST_CLEAN_NO_SUBMITTED_REVIEW=1`), the settle window ran out while the platform was still active (`POST_CLEAN_SETTLE_TIMEOUT=1`), the verdict describes a head the PR has moved past (`POST_CLEAN_HEAD_SHA` differs from the live head), `LOCAL_AI_CONFIGURED` was not carried forward, or `LOCAL_AI_HEAD_CURRENT` is not exactly `1` when `local-ai-reviewer` is configured. Do not apply `ready-for-human-review`. Re-run Step 7 for the current HEAD, export its `POST_CLEAN_*` and `LOCAL_AI_*` fields, and re-enter Step 8a from the beginning. If a second consecutive run reports `POST_CLEAN_SETTLE_TIMEOUT=1`, escalate to the human with reason `settle_never_quiet` rather than re-running again.
   - If `reviewer-loop summary missing or non-clean` (exit 7 from Check 0.5): The latest automated reviewer-loop summary comment is absent or its `Result:` line is not `clean`/`skipped`. Do not apply `ready-for-human-review`. For `RESULT=escalate`, `pending_timeout`, `timeout`, `needs_fixes`, or any other non-clean terminal result, escalate or re-enter Step 7 according to the reviewer-loop result.
@@ -3550,7 +3564,10 @@ Only after all checks pass should the Work Item Runner run
 `--expected-label ready-for-regression` for implementation branches that require
 Step 7b, `--forbid-label needs-fixes`, `--tracker-required true` when tracker
 status is claimed, and both `--require-review-summary true` and
-`--require-review-threads true` when Step 7 was configured. A helper
+`--require-review-threads true` when Step 7 was configured. When no platforms
+are configured, the completion helper cannot require its configured-reviewer
+check: Step 8c above still requires the independent current-head Ronda thread
+check, and its failure blocks readiness. A helper
 `discrepancy` result sends the runner back to the appropriate existing gate:
 Step 7a for review findings, Step 8 for CI, Step 8a for labels/readiness, Step
 8b for tracker state, or human escalation for unavailable required surfaces.
