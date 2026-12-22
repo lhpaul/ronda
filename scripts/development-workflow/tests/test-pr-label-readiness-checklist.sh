@@ -368,6 +368,20 @@ run_expect_status "ronda_addressed_still_blocks" 4 \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
 run_test "ronda_blocker_identified" "true" \
   "$(grep -Fq 'ronda: id-0 file.ts:1' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
+for state in isResolved isOutdated; do
+  cleared_node="$(printf '%s' "$ronda_node" | jq -c --arg state "$state" '.[$state]=true')"
+  run_expect_status "ronda_${state}_clears" 0 \
+    env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
+    MOCK_THREADS_GRAPHQL="$(threads_payload "$cleared_node")" \
+    bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+done
+edit_log="$TMP_ROOT/ronda-edit.log"
+: > "$edit_log"
+run_expect_status "ronda_stale_label_refused" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS=$'ready-for-regression\nready-for-human-review' MOCK_EDIT_LOG="$edit_log" \
+  MOCK_THREADS_GRAPHQL="$(threads_payload "$ronda_node")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --repo-root "$REPO_ROOT" >/dev/null
+run_test "ronda_stale_label_removed" "true" "$(grep -Fq -- '--remove-label ready-for-human-review' "$edit_log" && echo true || echo false)"
 run_expect_status "thread_evidence_other_head_fails_closed" 4 \
   env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_THREAD_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null

@@ -106,6 +106,7 @@ MOCK_REVIEW_THREADS='[]'
 result="$(run_helper)"
 run_test "ronda_late_thread_refused" "ronda-blocking-threads" "$(field "$result" REASON)"
 run_test "ronda_late_thread_not_applied" "0" "$(edit_count)"
+# shellcheck disable=SC2034 # Read by functions in the sourced readiness fixture.
 MOCK_LATE_RONDA_THREADS=''
 result="$(run_helper)"
 run_test "ronda_removed_allows_direct_label" "labeled" "$(field "$result" RESULT)"

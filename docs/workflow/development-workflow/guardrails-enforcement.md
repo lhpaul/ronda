@@ -341,6 +341,8 @@ table is required for consistent stop reporting.
 | `unclear_requirements` | A requirement or acceptance criterion is ambiguous, or an established access refusal cannot be classified as a tool/path or credential denial, and needs a human decision. |
 | `architecture_decision` | An architectural choice requires human input before the agent can safely proceed. |
 | `failing_ci` | One or more required CI checks are red or in a persistent-failure state. |
+| `thread_evidence_incomplete` | Complete current-head review-thread evidence is unavailable or invalid; stop and investigate. |
+| `thread_evidence_stale_head` | Thread evidence is bound to a different PR head; collect fresh evidence. |
 | `unresolved_blocking_review` | A blocking review thread from a configured automated reviewer or a human reviewer remains unresolved. |
 | `high_risk_change` | The PR is classified above the configured `max_merge_risk` for the stage. |
 | `destructive_action` | The next action would delete branches, data, releases, or other non-recoverable artifacts. |

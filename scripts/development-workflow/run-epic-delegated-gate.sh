@@ -32,7 +32,8 @@ each evidence file to its own documented shape.
 Minimal worked example. The PR identity is required, as is complete thread
 evidence bound to its current head. Use assemble-delegated-thread-evidence.sh
 to supply the thread fields immediately before evaluating the gate.
-Incomplete evidence requires human attention; stale evidence requires a recheck.
+Incomplete evidence reports thread_evidence_incomplete and requires human attention;
+stale evidence reports thread_evidence_stale_head and requires a recheck.
 
 .reviewer.headSha and .risk.headSha bind each verdict to the head it was
 produced at (issue #1558). When present and different from .pr.headSha the

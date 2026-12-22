@@ -56,6 +56,7 @@ if "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42
   echo 'stale head unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$test_dir/stale-out.json"
+cp "$test_dir/output.json" "$test_dir/failed-out.json"
 if FAKE_FAILURE=1 "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/failed-out.json" >/dev/null 2>&1; then
   echo 'failed query unexpectedly accepted' >&2; exit 1
 fi
