@@ -34,6 +34,28 @@ run_test "no_platform_blocker_status" 1 "$status"
 run_contains "no_platform_blocker_reason" 'REASON=unresolved_review_threads' "$output"
 run_contains "no_platform_blocker_id" 'thread-1' "$output"
 run_contains "no_platform_blocker_location" 'src/a.ts' "$output"
+# The pre-clean audit still blocks when the post-clean settle is disabled or in compare mode.
+for mode in skip compare; do
+  set +e
+  if [ "$mode" = skip ]; then
+    output="$(cd "$fixture_root" && SKIP_POST_CLEAN_RECHECK=1 HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+  else
+    output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" --compare 2>&1)"
+  fi
+  status=$?
+  set -e
+  run_test "${mode}_preclean_blocker_status" 1 "$status"
+  run_contains "${mode}_preclean_blocker_reason" 'REASON=unresolved_review_threads' "$output"
+done
+saved_ronda_graphql="$MOCK_RONDA_GRAPHQL"
+MOCK_RONDA_GRAPHQL="$(printf '%s' "$saved_ronda_graphql" | jq -c '.data.repository.pullRequest.headRefOid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"')"
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+run_test "moved_head_status" 1 "$status"
+run_contains "moved_head_reason" 'REASON=head_moved_during_run' "$output"
+MOCK_RONDA_GRAPHQL="$saved_ronda_graphql"
 export MOCK_RONDA_LATE_GRAPHQL="$MOCK_RONDA_GRAPHQL" MOCK_RONDA_COUNTER_FILE="$MOCK_BIN/ronda-counter"
 unset MOCK_RONDA_GRAPHQL
 set +e
@@ -78,6 +100,16 @@ stub = '''run_platform_review() {
 '''
 path.write_text(text.replace(needle, stub + needle))
 PY
+# A valid snapshot on a newer head is a rerun, not an unavailable-evidence escalation.
+MOCK_RONDA_GRAPHQL="$(printf '%s' "$saved_ronda_graphql" | jq -c '.data.repository.pullRequest.headRefOid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"')"
+export MOCK_RONDA_GRAPHQL
+set +e
+output="$(cd "$fixture_root" && HARNESS_MODE=0 "$fixture_root/scripts/development-workflow/pr-review-loop.sh" "$pr_num" --repo acme/widgets --branch fix/1408-demo --repo-root "$fixture_root" 2>&1)"
+status=$?
+set -e
+run_test "platform_moved_head_status" 1 "$status"
+run_contains "platform_moved_head_reason" 'REASON=head_moved_during_run' "$output"
+unset MOCK_RONDA_GRAPHQL
 MOCK_RONDA_LATE_GRAPHQL="$(jq -nc --arg marker "$marker" '{data:{repository:{pullRequest:{headRefOid:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{id:"thread-1",path:"src/a.ts",line:3,isResolved:false,isOutdated:false,comments:{nodes:[{databaseId:1,author:{login:"github-actions",__typename:"Bot"},body:("**Blocking** — issue\n"+$marker)}]}}]}}}}}')"
 export MOCK_RONDA_LATE_GRAPHQL
 export MOCK_RONDA_COUNTER_FILE="$MOCK_BIN/ronda-platform-counter"

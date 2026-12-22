@@ -9805,7 +9805,7 @@ check_unresolved_threads() {
 
   if [ -n "$ids_file" ]; then
     if [ "${#unresolved_ids[@]}" -gt 0 ]; then
-      printf '%s\n' "${unresolved_ids[@]}" | jq -R . | jq -s . > "$ids_file"
+      printf '%s\n' ${unresolved_ids[@]+"${unresolved_ids[@]}"} | jq -R . | jq -s . > "$ids_file"
     else
       printf '[]\n' > "$ids_file"
     fi
@@ -18107,8 +18107,11 @@ if [ -z "$last_platform" ]; then
   no_platform_max_retries="$(thread_audit_max_retries_value)"
   while :; do
     no_platform_attempt=$((no_platform_attempt + 1))
-    if no_platform_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)" \
-      && [ "$(printf '%s' "$no_platform_evidence" | jq -r '.head_sha')" = "$loop_head_sha" ]; then
+    if no_platform_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)"; then
+      if [ "$(printf '%s' "$no_platform_evidence" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+        aggregate_result=needs_fixes
+        aggregate_reason=head_moved_during_run
+      fi
       break
     fi
     if [ "$no_platform_attempt" -gt "$no_platform_max_retries" ]; then
@@ -18119,7 +18122,7 @@ if [ -z "$last_platform" ]; then
     fi
     sleep 5
   done
-  if [ "$aggregate_result" != escalate ]; then
+  if [ "$aggregate_result" = skipped ]; then
     ronda_blocking_threads_json="$(printf '%s' "$no_platform_evidence" | jq -c '[.threads[] | select(.classification == "ronda")]')"
     no_platform_thread_count="$(printf '%s' "$ronda_blocking_threads_json" | jq 'map(.id) | unique | length')"
     if [ "$no_platform_thread_count" -gt 0 ]; then
@@ -18127,11 +18130,13 @@ if [ -z "$last_platform" ]; then
       aggregate_reason=unresolved_review_threads
       total_blocking_count="$no_platform_thread_count"
     elif [ "$compare_mode" -eq 0 ] && [ "${SKIP_POST_CLEAN_RECHECK:-0}" != 1 ]; then
-      if ! no_platform_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)" \
-        || [ "$(printf '%s' "$no_platform_evidence" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+      if ! no_platform_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)"; then
         aggregate_result=escalate
         aggregate_reason=post_clean_recheck_thread_audit_failed
         no_platform_late_count=-1
+      elif [ "$(printf '%s' "$no_platform_evidence" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+        aggregate_result=needs_fixes
+        aggregate_reason=head_moved_during_run
       else
         ronda_blocking_threads_json="$(printf '%s' "$no_platform_evidence" | jq -c '[.threads[] | select(.classification == "ronda")]')"
         no_platform_late_count="$(printf '%s' "$ronda_blocking_threads_json" | jq 'map(.id) | unique | length')"
@@ -18311,8 +18316,11 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
       sleep 5
     done
     if [ "$aggregate_result" != "escalate" ]; then
-      if [ "$(printf '%s' "$ronda_thread_json" | jq -r '.head_sha')" != "$loop_head_sha" ] \
-        || ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' "$thread_ids_file" >/dev/null \
+      if [ "$(printf '%s' "$ronda_thread_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+        aggregate_result=needs_fixes
+        aggregate_reason=head_moved_during_run
+        unresolved_thread_count=0
+      elif ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' "$thread_ids_file" >/dev/null \
         || ! [[ "${thread_check_output:-0}" =~ ^[0-9]+$ ]] \
         || [ "$(jq 'length' "$thread_ids_file")" -ne "${thread_check_output:-0}" ]; then
         aggregate_result="escalate"
@@ -18493,13 +18501,18 @@ if [ "$aggregate_result" = "clean" ] \
     late_ronda_json=""
     if ! [[ "$late_thread_check_output" =~ ^[0-9]+$ ]] \
       || ! late_ronda_json="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$settle_repo" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)" \
-      || [ "$(printf '%s' "$late_ronda_json" | jq -r '.head_sha')" != "$loop_head_sha" ] \
       || ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' "$late_thread_ids_file" >/dev/null \
       || [ "$(jq 'length' "$late_thread_ids_file")" -ne "$late_thread_check_output" ]; then
       rm -f "$late_thread_ids_file"
       aggregate_result="escalate"
       aggregate_reason="post_clean_recheck_thread_audit_failed"
       late_thread_count=-1
+      break
+    fi
+    if [ "$(printf '%s' "$late_ronda_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+      rm -f "$late_thread_ids_file"
+      aggregate_result=needs_fixes
+      aggregate_reason=head_moved_during_run
       break
     fi
     ronda_blocking_threads_json="$(printf '%s' "$late_ronda_json" | jq -c '[.threads[] | select(.classification == "ronda")]')"
@@ -18583,11 +18596,13 @@ else
   if [ "$aggregate_result" = clean ] && [ "$compare_mode" -eq 0 ] \
     && [ "${SKIP_POST_CLEAN_RECHECK:-0}" != 1 ] \
     && [ "${#unresolved_bot_logins[@]}" -eq 0 ] && [ -n "$pr_number" ]; then
-    if ! late_ronda_json="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)" \
-      || [ "$(printf '%s' "$late_ronda_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+    if ! late_ronda_json="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)"; then
       aggregate_result=escalate
       aggregate_reason=post_clean_recheck_thread_audit_failed
       no_platform_late_count=-1
+    elif [ "$(printf '%s' "$late_ronda_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+      aggregate_result=needs_fixes
+      aggregate_reason=head_moved_during_run
     else
       ronda_blocking_threads_json="$(printf '%s' "$late_ronda_json" | jq -c '[.threads[] | select(.classification == "ronda")]')"
       no_platform_late_count="$(printf '%s' "$ronda_blocking_threads_json" | jq 'map(.id) | unique | length')"

@@ -1772,6 +1772,7 @@ one is running.
 
 Before reporting any PR as ready for human review, independently query the actual PR state via `gh pr view`. Run this check for every PR that a Work Item Runner reports as ready:
 
+<!-- workflow-shell-contract: bash-zsh -->
 ```bash
 gh pr view <pr_number> --json baseRefName,headRefOid,isDraft,labels,statusCheckRollup,comments,files
 ```
@@ -1792,8 +1793,11 @@ require complete evidence with `distinct_blocking == 0`. Any helper failure or
 head mismatch prevents readiness. The helper includes current unresolved Ronda
 Blocking findings and preserves configured-reviewer semantics; see Protocol 91.
 
+<!-- workflow-shell-contract: bash -->
 ```bash
+bash -s -- "$PR_REPOSITORY" "$PR_NUMBER" "$PR_HEAD_SHA" <<'BASH'
 set -euo pipefail
+PR_REPOSITORY="$1" PR_NUMBER="$2" PR_HEAD_SHA="$3"
 source ./scripts/development-workflow/workflow-lib.sh
 THREAD_LOGINS="$(completion_configured_thread_bot_logins_json)"
 if [ "$(printf '%s' "$THREAD_LOGINS" | jq 'length')" -eq 0 ]; then
@@ -1802,6 +1806,7 @@ fi
 THREAD_EVIDENCE="$(./scripts/development-workflow/ronda-readiness-threads.sh --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --configured-logins-json "$THREAD_LOGINS" --match-mode configured_exact)"
 test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" = "$PR_HEAD_SHA"
 test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" = 0
+BASH
 ```
 
 Verify all of the following by querying artifact state directly. If any check fails, apply the remediation action in the table below — **do not redispatch the agent for label-only gaps**:
