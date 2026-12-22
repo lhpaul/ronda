@@ -18268,7 +18268,7 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
       set +e
       # mode=strict: this is the aggregate RESULT=clean gate and must never be
       # relaxed by a reply-without-resolve (see check_unresolved_threads).
-      thread_check_output="$(check_unresolved_threads --ids-file "$thread_ids_file" "$pr_number" "$(repo_slug)" strict "${unresolved_bot_logins[@]}")"
+      thread_check_output="$(check_unresolved_threads --ids-file "$thread_ids_file" "$pr_number" "$(repo_slug)" strict ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
       thread_check_status=$?
       set -e
       if [ "$thread_check_status" -eq 3 ] && [ "$thread_audit_attempt" -le "$thread_audit_max_retries" ]; then
@@ -18487,7 +18487,7 @@ if [ "$aggregate_result" = "clean" ] \
     # mode=strict: this decides RESULT=clean and must never be relaxed by a
     # reply-without-resolve (see check_unresolved_threads).
     late_thread_ids_file="$(mktemp)"
-    late_thread_check_output="$(check_unresolved_threads --ids-file "$late_thread_ids_file" "$pr_number" "$settle_repo" strict "${unresolved_bot_logins[@]}")"
+    late_thread_check_output="$(check_unresolved_threads --ids-file "$late_thread_ids_file" "$pr_number" "$settle_repo" strict ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
     late_thread_check_status=$?
     set -e
 
@@ -18544,7 +18544,7 @@ if [ "$aggregate_result" = "clean" ] \
     # comment posted without a review thread (or a walkthrough edited in place)
     # is exactly the signal that more is coming. Any activity resets the quiet
     # timer rather than merely being noted.
-    settle_activity="$(_bot_activity_since "$settle_repo" "$pr_number" "$settle_since" "${unresolved_bot_logins[@]}")"
+    settle_activity="$(_bot_activity_since "$settle_repo" "$pr_number" "$settle_since" ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
     if [ "$settle_activity" = "-1" ]; then
       # A failed probe is not silence. Do not let it satisfy the quiet period.
       settle_probe_failed=1
@@ -18557,7 +18557,7 @@ if [ "$aggregate_result" = "clean" ] \
     elif [ "$settle_require_review" -eq 1 ] && [ "$settle_review_seen" -eq 0 ]; then
       # Silence before the review lands is the platform thinking, not finishing.
       # Do not let it accumulate toward the quiet period.
-      settle_review_probe="$(_bot_review_submitted_since "$settle_repo" "$pr_number" "$settle_head_iso" "$settle_head_sha" ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
+      settle_review_probe="$(_bot_review_submitted_since "$settle_repo" "$pr_number" "$settle_head_iso" "$settle_head_sha" ${unresolved_bot_logins[@]+${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"}})"
       if [ "$settle_review_probe" = "1" ]; then
         settle_review_seen=1
         workflow_diagnostic "INFO: post-clean settle — submitted review detected at ${settle_elapsed}s; quiet period starts now" >&2
