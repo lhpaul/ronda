@@ -375,6 +375,11 @@ if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
       printf 'graphql unavailable\n' >&2
       exit 3
       ;;
+    ronda)
+      cat <<'JSON'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"databaseId":901,"author":{"login":"github-actions"},"body":"**Blocking** — finding\n<!-- ronda:finding v1 claim=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa code=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -->"} ]}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}
+JSON
+      ;;
     unresolved)
       cat <<'JSON'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"databaseId":901,"author":{"login":"cursor"},"body":"blocking thread"}]}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}
@@ -410,7 +415,7 @@ JSON
 JSON
       ;;
   esac)"
-  _thread_head="${MOCK_GH_HEAD_OID:-0000000000000000000000000000000000000000}"
+  _thread_head="${MOCK_THREAD_HEAD:-${MOCK_GH_HEAD_OID:-0000000000000000000000000000000000000000}}"
   if [ "${MOCK_GH_PR_MODE:-}" = "local_head_live" ]; then _thread_head='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'; fi
   printf '%s' "$payload" | jq -c --arg head "$_thread_head" '.data.repository.pullRequest.headRefOid=$head | .data.repository.pullRequest.reviewThreads.nodes |= (to_entries | map(.key as $i | .value | .id=("thread-"+($i|tostring)) | .path="file.ts" | .line=1 | .comments.nodes[0].databaseId=(.comments.nodes[0].databaseId // ($i+1)) | .comments.nodes[0].author.__typename="Bot"))'
 
@@ -1566,6 +1571,17 @@ unset MOCK_GH_THREAD_MODE AI_DEV_WORKFLOW_CONFIG_FILE
 run_test "graphql_thread_fetch_failed_exit_one" "1" "$(status_code "$out")"
 run_contains "graphql_thread_fetch_failed_unavailable" "| pull_request.review_threads | unavailable_required |" "$(body "$out")"
 run_contains "graphql_thread_fetch_failed_overall" "- Result: unavailable_required" "$(body "$out")"
+
+repo="$(make_repo ronda-thread)"
+export MOCK_GH_THREAD_MODE=ronda AI_DEV_WORKFLOW_CONFIG_FILE="$bugbot_configured_config" WORKFLOW_SELF_CHECK_TRACKER_STATUS="Development in Review"
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_test "ronda_thread_exit_one" "1" "$(status_code "$out")"
+run_contains "ronda_thread_discrepancy" "| pull_request.review_threads | discrepancy | Ronda blocking" "$(body "$out")"
+export MOCK_GH_THREAD_MODE=clean MOCK_THREAD_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_test "ronda_head_mismatch_exit_one" "1" "$(status_code "$out")"
+run_contains "ronda_head_mismatch_unavailable" "| pull_request.review_threads | unavailable_required |" "$(body "$out")"
+unset MOCK_GH_THREAD_MODE MOCK_THREAD_HEAD AI_DEV_WORKFLOW_CONFIG_FILE
 
 repo="$(make_repo unresolved-thread)"
 export MOCK_GH_THREAD_MODE=unresolved

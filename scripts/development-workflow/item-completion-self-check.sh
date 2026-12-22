@@ -255,67 +255,6 @@ json_field() {
   printf '%s\n' "$output"
 }
 
-fetch_review_threads_json() {
-  local owner="$1"
-  local name="$2"
-  local number="$3"
-  local cursor=""
-  local response=""
-  local combined="[]"
-  local nodes=""
-  local has_next=""
-  local end_cursor=""
-  local query='
-    query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
-      repository(owner: $owner, name: $name) {
-        pullRequest(number: $number) {
-          reviewThreads(first: 100, after: $cursor) {
-            nodes { isResolved isOutdated comments(first: 1) { nodes { databaseId author { login } body } } }
-            pageInfo { hasNextPage endCursor }
-          }
-        }
-      }
-    }'
-
-  while :; do
-    if [ -n "$cursor" ]; then
-      response="$(gh api graphql -F owner="$owner" -F name="$name" -F number="$number" -F cursor="$cursor" -f query="$query" 2>&1)" || {
-        printf '%s\n' "$response"
-        return 1
-      }
-    else
-      response="$(gh api graphql -F owner="$owner" -F name="$name" -F number="$number" -f query="$query" 2>&1)" || {
-        printf '%s\n' "$response"
-        return 1
-      }
-    fi
-
-    nodes="$(printf '%s\n' "$response" | jq -c '.data.repository.pullRequest.reviewThreads.nodes // []' 2>&1)" || {
-      printf '%s\n' "$nodes"
-      return 1
-    }
-    combined="$(jq -c --argjson existing "$combined" --argjson nodes "$nodes" '$existing + $nodes' <<< '{}')" || return 1
-
-    has_next="$(printf '%s\n' "$response" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false' 2>&1)" || {
-      printf '%s\n' "$has_next"
-      return 1
-    }
-    [ "$has_next" = "true" ] || break
-
-    end_cursor="$(printf '%s\n' "$response" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""' 2>&1)" || {
-      printf '%s\n' "$end_cursor"
-      return 1
-    }
-    if [ -z "$end_cursor" ] || [ "$end_cursor" = "null" ]; then
-      printf 'reviewThreads pagination reported hasNextPage=true without endCursor\n'
-      return 1
-    fi
-    cursor="$end_cursor"
-  done
-
-  printf '%s\n' "$combined"
-}
-
 fetch_latest_review_summary() {
   local repo="$1"
   local number="$2"
@@ -893,8 +832,6 @@ if [ -n "$pr_number" ]; then
       fi
 
       if is_true "$require_review_threads"; then
-        owner="${pr_repo%%/*}"
-        name="${pr_repo#*/}"
         if ! thread_bot_logins_json="$(completion_configured_thread_bot_logins_json)"; then
           add_row "pull_request.reviewer_configuration" "unavailable_required" "source resolution failed" "configured review platforms"
           thread_bot_logins_json='[]'
