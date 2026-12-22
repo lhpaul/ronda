@@ -21,9 +21,10 @@ if mode == 'invalid_marker': node['comments']['nodes'][0]['body'] = body.replace
 if mode == 'unrelated': node['comments']['nodes'][0]['body'] = '**Blocking** — unrelated'
 if mode == 'missing': node['comments']['nodes'] = []
 if mode == 'duplicate': node['comments']['nodes'][0]['body'] += '\n<!-- ronda:finding malformed -->'
-if mode in ('second_page', 'repeat_cursor', 'missing_cursor', 'later_failure'):
+if mode in ('second_page', 'repeat_cursor', 'missing_cursor', 'later_failure', 'head_drift'):
     if 'cursor=next' in sys.argv:
         if mode == 'later_failure': sys.exit(1)
+        if mode == 'head_drift': head = 'b' * 40
         nodes, info = [node], {'hasNextPage': mode == 'repeat_cursor', 'endCursor': 'next' if mode == 'repeat_cursor' else None}
     else:
         nodes, info = [], {'hasNextPage': True, 'endCursor': None if mode == 'missing_cursor' else 'next'}
@@ -46,7 +47,7 @@ done
 for case_name in resolved outdated deleted_author human_author invalid_marker unrelated duplicate; do
   FAKE_CASE="$case_name" run | jq -e '.ronda_blocking == 0' >/dev/null
 done
-for case_name in missing repeat_cursor missing_cursor later_failure invalid_json graphql_error; do
+for case_name in missing repeat_cursor missing_cursor later_failure head_drift invalid_json graphql_error; do
   if FAKE_CASE="$case_name" run >/dev/null 2>&1; then
     printf '%s unexpectedly succeeded\n' "$case_name" >&2
     exit 1
