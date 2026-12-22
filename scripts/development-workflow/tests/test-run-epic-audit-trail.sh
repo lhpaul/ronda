@@ -226,6 +226,7 @@ cat > "$pr_fixture" <<'JSON'
     "labels": ["ready-for-human-review", "ready-for-regression"],
     "ci_result": "green",
     "reviewer_summary_present": true,
+    "thread_evidence_required": true,
     "unresolved_thread_count": 0,
     "merge_state": "CLEAN",
     "issue_state": "open",
@@ -979,6 +980,12 @@ run_fails_contains "ambiguous_marker_requires_frozen_step" "outside admitted ses
 run_fails_contains "wrong_marker_is_not_authorized" "outside admitted session" \
   "$HELPER" apply-epic-ledger --input "$ledger_fixture" --epic 900 --operation merge --merge-session "$budget_session"
 run_test "no_write_before_frozen_audit_intent" "no" "$([ -f "$BUDGET_AUDIT_BODY_FILE" ] && echo yes || echo no)"
+for mutation in 'del(.verification.thread_evidence_required)' 'del(.verification.unresolved_thread_count)' '.verification.unresolved_thread_count = -1' '.verification.unresolved_thread_count = 1.5'; do
+  jq "$mutation" "$pr_fixture" > "$TMP_ROOT/invalid-thread-evidence.json"
+  run_fails_contains "merge_thread_evidence_rejected_${mutation}" "complete thread evidence count is required" \
+    "$HELPER" apply-pr-disposition --input "$TMP_ROOT/invalid-thread-evidence.json" --pr 10 --operation merge --merge-session "$budget_session" --merge-step disposition-pre
+done
+run_test "invalid_thread_evidence_writes_no_comment" "no" "$([ -f "$BUDGET_AUDIT_BODY_FILE" ] && echo yes || echo no)"
 "$HELPER" apply-pr-disposition --input "$pr_fixture" --pr 10 --operation merge --merge-session "$budget_session" --merge-step disposition-pre > "$TMP_ROOT/budget-audit-pre.log"
 run_test "audit_intent_then_independent_body_verification" "completed" "$(python3 "$BUDGET_HELPER" report --session "$budget_session" | jq -r '.prs[0].steps["disposition-pre"].status')"
 run_test "final_audit_remains_pending" "pending" "$(python3 "$BUDGET_HELPER" report --session "$budget_session" | jq -r '.prs[0].steps["disposition-final"].status')"
