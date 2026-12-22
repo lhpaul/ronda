@@ -389,6 +389,22 @@ run_expect_status "ronda_missing_evidence_stale_label_refused" 4 \
   env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_THREAD_FAILURE=1 MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS=$'ready-for-regression\nready-for-human-review' MOCK_EDIT_LOG="$edit_log" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --repo-root "$REPO_ROOT" >/dev/null
 run_test "ronda_missing_evidence_stale_label_removed" "true" "$(grep -Fq -- '--remove-label ready-for-human-review' "$edit_log" && echo true || echo false)"
+# Even when Step 7 was skipped, a current Ronda finding remains blocking.
+NO_PLATFORM_EVIDENCE="$TMP_ROOT/no-platform.env"
+cat > "$NO_PLATFORM_EVIDENCE" <<EOF
+POST_CLEAN_RECHECK=0
+POST_CLEAN_RECHECK_SKIP_REASON=no_thread_posting_platforms
+POST_CLEAN_HEAD_SHA=$HEAD_SHA
+LOCAL_AI_CONFIGURED=0
+REVIEWER_LOOP_SKIPPED_NO_PLATFORMS=true
+EOF
+run_expect_status "no_platform_ronda_blocks" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" MOCK_THREADS_GRAPHQL="$(threads_payload "$ronda_node")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$NO_PLATFORM_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+cleared_node="$(printf '%s' "$ronda_node" | jq -c '.isResolved=true')"
+run_expect_status "no_platform_ronda_resolved_passes" 0 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" MOCK_THREADS_GRAPHQL="$(threads_payload "$cleared_node")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$NO_PLATFORM_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
 run_expect_status "thread_evidence_other_head_fails_closed" 4 \
   env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_THREAD_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null

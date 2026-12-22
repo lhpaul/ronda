@@ -104,10 +104,12 @@ run_test "ronda_direct_label_not_applied" "0" "$(edit_count)"
 MOCK_RONDA_ONLY_FAIL=1
 result="$(run_helper)"
 run_test "ronda_evidence_unavailable_refused" "ronda-thread-evidence-unavailable" "$(field "$result" REASON)"
+# shellcheck disable=SC2034 # Read by functions in the sourced readiness fixture.
 MOCK_RONDA_ONLY_FAIL=0
 MOCK_RONDA_ONLY_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 result="$(run_helper)"
 run_test "ronda_evidence_other_head_refused" "ronda-thread-head-mismatch" "$(field "$result" REASON)"
+# shellcheck disable=SC2034 # Read by functions in the sourced readiness fixture.
 MOCK_RONDA_ONLY_HEAD=''
 MOCK_LATE_RONDA_THREADS="$MOCK_REVIEW_THREADS"
 MOCK_REVIEW_THREADS='[]'

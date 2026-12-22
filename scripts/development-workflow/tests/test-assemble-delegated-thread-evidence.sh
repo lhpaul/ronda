@@ -14,6 +14,8 @@ node = {'id':'thread-1', 'path':'src/a.ts', 'line':3, 'isResolved':False, 'isOut
                               'author':{'login':'github-actions','__typename':'Bot'}}]}}
 if os.environ.get('FAKE_FAILURE'):
     raise SystemExit(1)
+if os.environ.get('FAKE_UNRELATED'):
+    node['comments']['nodes'][0]['body'] = '**Blocking** — unrelated Actions thread'
 print(json.dumps({'data':{'repository':{'pullRequest':{'headRefOid':head,
     'reviewThreads':{'nodes':[node], 'pageInfo':{'hasNextPage':False,'endCursor':None}}}}}}))
 PY
@@ -65,6 +67,9 @@ if FAKE_FAILURE=1 "$script_dir/assemble-delegated-thread-evidence.sh" --repo own
   echo 'failed query unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$test_dir/failed-out.json"
+# pr-agent does not turn an unrelated Actions thread into a Ronda blocker.
+FAKE_UNRELATED=1 "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/unrelated.json"
+jq -e '.pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 0' "$test_dir/unrelated.json" >/dev/null
 # A valid empty platform list still admits complete Ronda evidence.
 printf 'review:\n  on_draft:\n    github: []\n  on_ready:\n    github: []\n' > "$test_dir/empty-workflow.yaml"
 AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/empty-workflow.yaml" "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/empty-platform-out.json"
