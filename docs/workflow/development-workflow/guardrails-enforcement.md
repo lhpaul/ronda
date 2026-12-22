@@ -343,7 +343,7 @@ table is required for consistent stop reporting.
 | `failing_ci` | One or more required CI checks are red or in a persistent-failure state. |
 | `thread_evidence_incomplete` | Complete current-head review-thread evidence is unavailable or invalid; stop and investigate. |
 | `thread_evidence_stale_head` | Thread evidence is bound to a different PR head; collect fresh evidence. |
-| `unresolved_blocking_review` | A blocking review thread from a configured automated reviewer or a human reviewer remains unresolved. |
+| `unresolved_blocking_review` | A blocking review thread from a configured automated reviewer, a human reviewer, or Ronda dogfood remains unresolved. |
 | `high_risk_change` | The PR is classified above the configured `max_merge_risk` for the stage. |
 | `destructive_action` | The next action would delete branches, data, releases, or other non-recoverable artifacts. |
 | `human_checkpoint_required` | A declared stage-scoped human checkpoint for the PR's work item is still pending, or the PR still carries `human-checkpoint-required`. |

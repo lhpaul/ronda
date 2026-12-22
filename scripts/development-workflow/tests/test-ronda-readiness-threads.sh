@@ -67,11 +67,25 @@ done
 FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot"]' --match-mode suffix_equivalent | jq -e '.configured_bot == 1' >/dev/null
 FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot"]' --match-mode configured_exact | jq -e '.configured_bot == 0' >/dev/null
 FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot[bot]"]' --match-mode fixed_plain | jq -e '.configured_bot == 1' >/dev/null
-# Compare the actual producer/parser with the readiness filter on deterministic bodies.
-node --import tsx --input-type=module - "$test_dir/fixtures.json" <<'JS'
+# Keep the shell fixture suite runnable in dependency-free workflow CI. When
+# tsx is installed, also compare with the actual TypeScript producer/parser.
+node_options=()
+if node -e "require.resolve('tsx')" >/dev/null 2>&1; then
+  node_options+=(--import tsx)
+  export RONDA_TEST_TSX_AVAILABLE=1
+else
+  export RONDA_TEST_TSX_AVAILABLE=0
+  printf 'TypeScript parity comparison skipped: tsx not installed; running shell fixtures\n'
+fi
+node ${node_options[@]+"${node_options[@]}"} --input-type=module - "$test_dir/fixtures.json" <<'JS'
 import { writeFileSync } from 'node:fs';
-import { renderFindingMarker, parseFindingMarker } from './src/review/refutation-marker.ts';
-const marker = renderFindingMarker({claim: 'a'.repeat(64), code: 'b'.repeat(64)});
+let renderFindingMarker;
+let parseFindingMarker;
+if (process.env.RONDA_TEST_TSX_AVAILABLE === '1') {
+  ({renderFindingMarker, parseFindingMarker} = await import('./src/review/refutation-marker.ts'));
+}
+const hashes = {claim: 'a'.repeat(64), code: 'b'.repeat(64)};
+const marker = renderFindingMarker ? renderFindingMarker(hashes) : `<!-- ronda:finding v1 claim=${hashes.claim} code=${hashes.code} -->`;
 const header = '**Blocking** — título 🐟';
 const fixtures = [
   ['valid', `${header}\n${marker}`, true, true],
@@ -88,8 +102,10 @@ const fixtures = [
   ['valid plus malformed', `${header}\n${marker}\n<!-- ronda:finding malformed -->`, true, false],
   ['uppercase divergence', `${header}\n${marker}\n${marker.replace('a'.repeat(64), 'A'.repeat(64))}`, true, false],
 ];
-for (const [name, body, expected] of fixtures) {
-  if (Boolean(parseFindingMarker(body)) !== expected) throw new Error(`TypeScript parser: ${name}`);
+if (parseFindingMarker) {
+  for (const [name, body, expected] of fixtures) {
+    if (Boolean(parseFindingMarker(body)) !== expected) throw new Error(`TypeScript parser: ${name}`);
+  }
 }
 writeFileSync(process.argv[2], JSON.stringify(fixtures));
 JS

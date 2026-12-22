@@ -744,7 +744,7 @@ reviewer_waiver_platform=""
 reviewer_waiver_json='null'
 
 # configured_ready_reviewer_platforms — the platforms whose check run gates
-# readiness. Mirrors item-completion-self-check.sh's configured_review_platforms:
+# readiness. Mirrors workflow-lib.sh's completion_configured_review_platforms:
 # the repo-local override file wins when it declares the list.
 configured_ready_reviewer_platforms() {
   local config_file

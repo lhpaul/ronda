@@ -69,7 +69,7 @@ else:
     print(f"balanced:{count}")
 PY
 )"
-run_test "graphql_queries_brace_balanced" "balanced:3" "$_balance_report"
+run_test "graphql_queries_brace_balanced" "balanced:1" "$_balance_report"
 
 # --- 2. Protocol routes to script; checklist body not duplicated -------------
 _invoke_count="$(grep -c 'pr-label-readiness-checklist.sh' "$PROTOCOL" || true)"
@@ -111,21 +111,21 @@ _syntax_error="$(bash -n "$CHECKLIST" 2>&1 || true)"
 run_test "step_8a_checklist_parses_as_bash" "" "$_syntax_error"
 
 # --- 4. Planted-violation proof (REVIEW.md) ---------------------------------
-# An extra closing brace in a GraphQL query must fail check 1; the real protocol
+# An extra closing brace in a GraphQL query must fail check 1; the real helper
 # (checked above as graphql_queries_brace_balanced) is the pass direction.
 _PLANT_TMP="$(mktemp -d)"
 _PLANT_PROTOCOL="$_PLANT_TMP/protocol-91-planted.md"
-cp "$PROTOCOL" "$_PLANT_PROTOCOL"
+cp "$THREAD_HELPER" "$_PLANT_PROTOCOL"
 python3 - "$_PLANT_PROTOCOL" <<'PY'
 import re
 import sys
 
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-pattern = re.compile(r"(gh api graphql -f query='(?P<query>[^']*)')")
+pattern = re.compile(r"QUERY = '''(?P<query>.*?)'''", re.DOTALL)
 match = pattern.search(text)
 if not match:
-    raise SystemExit("planted-protocol: no graphql query found")
+    raise SystemExit("planted-helper: no graphql query found")
 broken = match.group("query") + "}"
 text = text[: match.start("query")] + broken + text[match.end("query") :]
 open(path, "w", encoding="utf-8").write(text)
@@ -136,7 +136,7 @@ import re
 import sys
 
 text = open(sys.argv[1], encoding="utf-8").read()
-pattern = re.compile(r"gh api graphql -f query='(?P<query>[^']*)'")
+pattern = re.compile(r"QUERY = '''(?P<query>.*?)'''", re.DOTALL)
 bad = []
 count = 0
 for match in pattern.finditer(text):

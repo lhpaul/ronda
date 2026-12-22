@@ -40,14 +40,23 @@ grep -Fq 'Unresolved thread count: 1' "$test_dir/audit.md"
 
 # Isolated fail/pass pairs: vary only the evidence field under examination.
 jq '.pr.unresolvedBlockingThreads = 0 | .pr.blockingThreads = []' "$test_dir/output.json" > "$test_dir/clear.json"
-for field in incomplete stale invalid_count; do
+for field in incomplete stale invalid_count missing_count missing_threads unknown_classification zero_with_thread; do
+  base_result="$test_dir/clear.json"
   case "$field" in
     incomplete) jq '.pr.threadEvidenceComplete = false' "$test_dir/clear.json" > "$test_dir/bad.json" ;;
     stale) jq '.pr.threadEvidenceHeadSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$test_dir/clear.json" > "$test_dir/bad.json" ;;
     invalid_count) jq '.pr.unresolvedBlockingThreads = -1' "$test_dir/clear.json" > "$test_dir/bad.json" ;;
+    missing_count) jq 'del(.pr.unresolvedBlockingThreads)' "$test_dir/clear.json" > "$test_dir/bad.json" ;;
+    missing_threads) jq 'del(.pr.blockingThreads)' "$test_dir/clear.json" > "$test_dir/bad.json" ;;
+    unknown_classification) base_result="$test_dir/output.json"; jq '.pr.blockingThreads[0].classification = "unknown"' "$test_dir/output.json" > "$test_dir/bad.json" ;;
+    zero_with_thread) base_result="$test_dir/output.json"; jq '.pr.unresolvedBlockingThreads = 0' "$test_dir/output.json" > "$test_dir/bad.json" ;;
   esac
   "$script_dir/run-epic-delegated-gate.sh" --input "$test_dir/bad.json" --json > "$test_dir/bad-result.json"
-  "$script_dir/run-epic-delegated-gate.sh" --input "$test_dir/clear.json" --json > "$test_dir/clear-result.json"
+  "$script_dir/run-epic-delegated-gate.sh" --input "$base_result" --json > "$test_dir/clear-result.json"
+  if [ "$field" = invalid_count ]; then
+    jq -e 'any(.reasons[]; contains("invalid thread count"))' "$test_dir/bad-result.json" >/dev/null
+    jq -e 'all(.reasons[]; contains("invalid thread count") | not)' "$test_dir/clear-result.json" >/dev/null
+  fi
   if [ "$field" = stale ]; then
     jq -e 'any(.reasons[]; contains("thread_evidence_stale"))' "$test_dir/bad-result.json" >/dev/null
     jq -e 'all(.reasons[]; contains("thread_evidence_stale") | not)' "$test_dir/clear-result.json" >/dev/null

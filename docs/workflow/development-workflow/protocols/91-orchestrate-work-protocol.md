@@ -3351,108 +3351,48 @@ bash ./scripts/development-workflow/pr-label-readiness-checklist.sh "$PR_NUMBER"
 The script implements Checks 0 through 4. Do not copy-paste a duplicate inline
 checklist block into this protocol — invoke `pr-label-readiness-checklist.sh` instead.
 
-### 8a.1: Late-Arriving Review Thread Re-check (Mandatory whenever a GitHub review platform is configured)
+### 8a.1: Late-Arriving Review Thread Re-check (Mandatory for every PR)
 
-**When to run this substep:**
+After the readiness checklist passes and immediately before Step 8b, re-query
+review threads. This applies even when Step 7 was skipped or no configured
+platform posts threads: Ronda dogfood threads can still block readiness. The
+reviewer loop owns any activity-aware settle; do not add a fixed wait here.
+When no thread-posting platform is configured, only the settle is skipped.
 
-- After the label readiness checklist passes (all checks = exit 0)
-- Before proceeding to Step 8b
-- Whenever the effective `review.on_draft.github` or `review.on_ready.github`
-  list (after any `.ai-dev-workflow.local.yaml` override) is non-empty. Skip
-  it only when Step 7 was `skipped` because no platform is configured, or
-  when Check 0.6 reported `no_thread_posting_platforms`.
+Use the shared helper to obtain the complete paginated snapshot for the fixed
+plain reviewer logins and Ronda. Compare its head with a fresh GitHub PR head.
+The `✅ Addressed` convention applies to configured bot threads, not Ronda
+threads. A failed, incomplete, or stale snapshot blocks readiness: retry or
+escalate rather than treating missing evidence as a clean result.
 
-**Why this substep exists:**
-Every GitHub review platform posts `reviewThreads` asynchronously, and not on
-the same clock. The original race — `codex-github` posting a thread that was
-already in flight when the checklist ran — is measured in seconds. CodeRabbit's
-findings do not race the checklist at all; they arrive minutes later. Measured
-on PR #1573: HEAD at 00:17:29, walkthrough comment at 00:18:17, formal review
-with three findings at 00:30:32 — twelve minutes after the walkthrough. Across
-PRs #1532, #1541, #1555, #1568, #1569 and #1570 the same pattern produced 2, 3,
-5, 1, 3 and 8 late findings; every one was real, and on #1570 two were Major.
-A fixed ten-second wait would have caught none of them. The wait therefore
-belongs to the tool: `pr-review-loop.sh` settles before it reports `clean`
-(issue #1556), and this substep reads that result rather than re-implementing
-a wait of its own (issue #1574).
+<!-- workflow-shell-contract: bash-zsh -->
+```bash
+CODEX_BOT_LOGIN="${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
+CODEX_BOT_LOGIN="${CODEX_BOT_LOGIN%\[bot\]}"
+THREAD_LOGINS="$(jq -nc --arg codex "$CODEX_BOT_LOGIN" \
+  '["coderabbitai", "devin-ai-integration", "greptile-apps", $codex]')"
+if ! THREAD_EVIDENCE="$(bash scripts/development-workflow/ronda-readiness-threads.sh \
+  --repo "$TARGET_REPO" --pr "$PR_NUMBER" \
+  --configured-logins-json "$THREAD_LOGINS" --match-mode fixed_plain)"; then
+  echo "Review-thread evidence unavailable or incomplete; retry or escalate." >&2
+  exit 4
+fi
+LIVE_HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo "$TARGET_REPO" --json headRefOid --jq '.headRefOid')"
+if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" != "$LIVE_HEAD_SHA" ]; then
+  echo "Review-thread evidence is stale; retry or escalate." >&2
+  exit 4
+fi
+if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" -gt 0 ]; then
+  echo "Late-arriving blocking review threads detected:" >&2
+  printf '%s\n' "$THREAD_EVIDENCE" | jq '.threads[]'
+  exit 6
+fi
+```
 
-**Procedure:**
-
-1. **Do not wait here — the loop already did, or the checklist already sent you back**:
-
-   Check 0.6 refused every unsettled state before the label was applied:
-   `POST_CLEAN_RECHECK` unset or suppressed, `POST_CLEAN_NO_SUBMITTED_REVIEW=1`,
-   and `POST_CLEAN_SETTLE_TIMEOUT=1`. Elapsed time is not quiet time — a bot
-   that edits its walkthrough mid-sleep and posts threads afterwards defeats any
-   fixed sleep — and only the loop's activity-aware settle (quiet timer reset on
-   every platform action) can tell the two apart. So what reaches this substep
-   is one of:
-
-   | Step 7 settle fields                                                                      | Action                                                                                                                                            |
-   | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `POST_CLEAN_SETTLED=1`                                                                   | Re-query now. The loop held the platform's quiet period after a submitted review; this re-query is the adjacency check Protocol 92 requires.       |
-   | `POST_CLEAN_RECHECK=0` with `POST_CLEAN_RECHECK_SKIP_REASON=no_thread_posting_platforms` | Not applicable — no configured platform posts threads. Skip 8a.1.                                                                                 |
-
-   This substep carries no wait and no number. If the loop output is not
-   available in this session, the answer is to re-run Step 7 (Check 0.6
-   enforces that), not to pick a wait.
-
-2. **Re-query review threads**:
-
-   The configured-reviewer query below is not sufficient alone: also run
-   `ronda-readiness-threads.sh` with the current repository, PR and fixed
-   plain reviewer logins. Require a complete snapshot bound to the current
-   head and zero Ronda blockers, including when no platform posts threads.
-   A failed or stale snapshot blocks readiness and identifies known blockers.
-
-   Before running the query, resolve the Codex bot login. Use the value of `CODEX_GITHUB_BOT_LOGIN` if set; otherwise default to `"chatgpt-codex-connector[bot]"` (the default used by `codex-github-reviewer.sh`). Strip the `[bot]` suffix because GraphQL `author.login` values omit it:
-
-   <!-- workflow-shell-contract: bash-zsh -->
-   ```bash
-   CODEX_BOT_LOGIN="${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
-   # GraphQL author.login omits the "[bot]" suffix present in REST API logins; strip it.
-   CODEX_BOT_LOGIN="${CODEX_BOT_LOGIN%\[bot\]}"
-   ```
-
-   <!-- workflow-shell-contract: bash-zsh -->
-   ```bash
-   JQ_FILTER="[.data.repository.pullRequest.reviewThreads.nodes[]
-         | select(.isResolved == false)
-         | select((.isOutdated // false) == false)
-         | select(.comments.nodes[0].author.login as \$a | [\"coderabbitai\",\"devin-ai-integration\",\"greptile-apps\",\"$CODEX_BOT_LOGIN\"] | index(\$a) != null)
-         | select((.comments.nodes[0].body // \"\") | test(\"✅ Addressed\") | not)] | length"
-   GRAPHQL_OWNER="${TARGET_REPO%%/*}"
-   GRAPHQL_REPO="${TARGET_REPO#*/}"
-   UNRESOLVED_RECHECK=$(gh api graphql -f query='
-     query($owner:String!, $repo:String!, $number:Int!) {
-       repository(owner:$owner, name:$repo) {
-         pullRequest(number:$number) {
-           reviewThreads(first: 100) {
-             nodes { isResolved isOutdated comments(first: 1) { nodes { author { login } body } } }
-           }
-         }
-       }
-     }' -f owner="$GRAPHQL_OWNER" -f repo="$GRAPHQL_REPO" -F number="$PR_NUMBER" \
-     --jq "$JQ_FILTER")
-   ```
-
-3. **Handle late-arriving threads**:
-   - If `$UNRESOLVED_RECHECK -gt 0`: New unresolved threads were discovered. Remove `ready-for-human-review`, add `needs-fixes`, and return to Step 7a to address them:
-     <!-- workflow-shell-contract: bash-zsh -->
-     ```bash
-     if [ "$UNRESOLVED_RECHECK" -gt 0 ]; then
-       echo "⚠️ LATE-ARRIVING THREADS: Re-check detected $UNRESOLVED_RECHECK new unresolved review thread(s)."
-       echo "Removing ready-for-human-review label and returning to Step 7a."
-       ./scripts/development-workflow/pr-ownership-guard.sh --pr "$PR_NUMBER" --expected-branch "$BRANCH" --repo "$TARGET_REPO" || exit 14
-       gh pr edit "$PR_NUMBER" --repo "$TARGET_REPO" --remove-label "ready-for-human-review"
-       gh pr edit "$PR_NUMBER" --repo "$TARGET_REPO" --add-label "needs-fixes"
-       echo "Return to Step 7a to address the newly-discovered threads."
-       exit 6  # Exit code 6 = "late-arriving review threads detected"
-     fi
-     ```
-   - If `$UNRESOLVED_RECHECK -eq 0`: No new threads found. Continue to Step 8b.
-
-**Note**: The re-query is cheap and is always the last thing before Step 8b. Anything lengthy between the loop's verdict and the label — a CI poll, a sibling merge, a session break — makes it the only check that is still current (`POST_CLEAN_SETTLED_AT` is the instant the verdict was established; the gap is measurable, not guessed). The author allowlist in the query already includes `coderabbitai`; the mechanism was never blind to CodeRabbit — only the fixed wait was mis-sized.
+On exit 6, remove `ready-for-human-review`, add `needs-fixes` through the
+normal guarded workflow, and return to Step 7a to address the findings. On
+exit 4, keep readiness off and retry or escalate the evidence failure. Only a
+complete current-head snapshot with no blockers permits Step 8b.
 
 **Interpretation**:
 
@@ -3461,7 +3401,7 @@ a wait of its own (issue #1574).
   - If `PR is still a draft` (exit 1): Return to the ready-transition preflight; do not convert manually
   - If `missing ready-for-regression` on implementation PR (exit 2 from Check 2): The label has been applied by Check 2. **Do not continue to Check 3/4.** Re-run `pr-ci-loop.sh` (Step 8) first to wait for the e2e/regression workflow triggered by the label. Only re-enter Step 8a after CI is green again. This ensures the e2e/regression check completes before the PR is marked ready.
   - If `ready-for-regression not verified` on implementation PR (exit 3 from pre-Check-4 gate): Step 7b was not completed. Apply the label via Step 7b, run Step 8 (CI loop), and re-enter Step 8a from the beginning. This gate is a hard block — `ready-for-human-review` cannot be applied until `ready-for-regression` is verified present.
-  - If `unresolved review threads found` (exit 4 from GraphQL pre-Check-4 gate): The GraphQL query returned unresolved bot-authored review threads. Address the findings, push fixes, and re-enter Step 8a from the beginning. This gate is a hard block — `ready-for-human-review` cannot be applied until the GraphQL query confirms all threads are resolved. **Do not rely on self-tracked thread state** — the GraphQL query is the authoritative check.
+  - If the thread gate returns exit 4: blocking configured-bot or Ronda threads, unavailable or incomplete evidence, and head drift all prevent readiness. Address actual findings and re-enter Step 8a; retry or escalate unavailable, incomplete, or stale evidence. Do not infer a clean result from missing evidence.
   - If `late-arriving review threads detected` (exit 6 from Step 8a.1 re-check): Unresolved review threads were discovered after the pre-Check-4 gate — a platform posted after the loop's verdict. Remove `ready-for-human-review`, add `needs-fixes`, and return to Step 7a.
   - If `reviewer-loop verdict not settled` (exit 12 from Check 0.6 / 0.6b): the latest Step 7 output is not in this environment, the loop's recheck was suppressed (`SKIP_POST_CLEAN_RECHECK`, `--compare`), the platform never submitted a review for this HEAD (`POST_CLEAN_NO_SUBMITTED_REVIEW=1`), the settle window ran out while the platform was still active (`POST_CLEAN_SETTLE_TIMEOUT=1`), the verdict describes a head the PR has moved past (`POST_CLEAN_HEAD_SHA` differs from the live head), `LOCAL_AI_CONFIGURED` was not carried forward, or `LOCAL_AI_HEAD_CURRENT` is not exactly `1` when `local-ai-reviewer` is configured. Do not apply `ready-for-human-review`. Re-run Step 7 for the current HEAD, export its `POST_CLEAN_*` and `LOCAL_AI_*` fields, and re-enter Step 8a from the beginning. If a second consecutive run reports `POST_CLEAN_SETTLE_TIMEOUT=1`, escalate to the human with reason `settle_never_quiet` rather than re-running again.
   - If `reviewer-loop summary missing or non-clean` (exit 7 from Check 0.5): The latest automated reviewer-loop summary comment is absent or its `Result:` line is not `clean`/`skipped`. Do not apply `ready-for-human-review`. For `RESULT=escalate`, `pending_timeout`, `timeout`, `needs_fixes`, or any other non-clean terminal result, escalate or re-enter Step 7 according to the reviewer-loop result.
@@ -3555,48 +3495,30 @@ After Steps 8a and 8b complete, perform one final independent verification of th
 gh pr view <pr_number> --json baseRefName,isDraft,labels,statusCheckRollup,comments,headRefOid
 ```
 
-For the `reviewThreads` resolution check, `gh pr view --json` does not expose `reviewThreads`; use the GraphQL API directly. **This query is mandatory — do not skip it or rely on self-tracked thread state:**
-
-Also run `ronda-readiness-threads.sh` against the current PR head with the
-configured login list. Its complete, current-head result must report zero
-Ronda blockers; this applies even when the configured-reviewer query is empty.
-Do not report readiness if the helper fails or the head differs.
+The review-thread check is mandatory for every PR, including when no review
+platform is configured. Use the shared paginated helper and the configured bot
+logins; independently bind the result to the live head. Unavailable, incomplete,
+or stale evidence blocks readiness. The configured-bot `✅ Addressed` exception
+does not dismiss an unresolved Ronda dogfood thread.
 
 <!-- workflow-shell-contract: bash-zsh -->
-
 ```bash
-CODEX_BOT_LOGIN="${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
-CODEX_BOT_LOGIN="${CODEX_BOT_LOGIN%\[bot\]}"
-BUGBOT_BOT_LOGIN="${BUGBOT_BOT_LOGIN:-cursor[bot]}"
-BUGBOT_BOT_LOGIN="${BUGBOT_BOT_LOGIN%\[bot\]}"
-
-gh api graphql -f query='
-  query($owner:String!, $repo:String!, $number:Int!) {
-    repository(owner:$owner, name:$repo) {
-      pullRequest(number:$number) {
-        reviewThreads(first: 100) {
-          nodes { isResolved isOutdated comments(first: 1) { nodes { author { login } body } } }
-        }
-      }
-    }
-  }' -f owner=<owner> -f repo=<repo> -F number=<pr_number> \
-  | jq --arg codex_bot "$CODEX_BOT_LOGIN" --arg bugbot_bot "$BUGBOT_BOT_LOGIN" '.data.repository.pullRequest.reviewThreads.nodes[]
-        | select(.isResolved == false)
-        | select((.isOutdated // false) == false)
-        | select(.comments.nodes[0].author.login as $a | ["coderabbitai","devin-ai-integration","greptile-apps",$codex_bot,$bugbot_bot] | index($a) != null)
-        | select((.comments.nodes[0].body // "") | test("✅ Addressed") | not)'
+LIVE_HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo "$TARGET_REPO" --json headRefOid --jq '.headRefOid')"
+bash -s -- "$TARGET_REPO" "$PR_NUMBER" "$LIVE_HEAD_SHA" <<'BASH'
+set -euo pipefail
+TARGET_REPO="$1" PR_NUMBER="$2" LIVE_HEAD_SHA="$3"
+source ./scripts/development-workflow/workflow-lib.sh
+THREAD_LOGINS="$(completion_configured_thread_bot_logins_json)"
+if [ "$(printf '%s' "$THREAD_LOGINS" | jq 'length')" -eq 0 ]; then
+  completion_configured_platforms_all_no_thread --allow-empty
+fi
+THREAD_EVIDENCE="$(bash scripts/development-workflow/ronda-readiness-threads.sh \
+  --repo "$TARGET_REPO" --pr "$PR_NUMBER" \
+  --configured-logins-json "$THREAD_LOGINS" --match-mode configured_exact)"
+test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" = "$LIVE_HEAD_SHA"
+test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" = 0
+BASH
 ```
-
-The bot login list above is a superset covering async review-bot platforms
-supported by `pr-review-loop.sh` that may own GitHub review threads
-(`coderabbit`, `devin`, `greptile`, `codex-github`, `bugbot`). The current
-default GitHub reviewer config in `.ai-dev-workflow.yaml` uses
-`review.on_draft.github: [local-ai-reviewer]` and
-`review.on_ready.github: [codex-github]`; `local-ai-reviewer` does not own a
-GitHub review-thread bot login in this workflow. Update the list if your project
-uses different or additional review bots.
-
-The output must contain no unresolved, non-outdated threads from configured bot reviewers (e.g. `coderabbitai`, `devin-ai-integration`, `chatgpt-codex-connector`) before this step passes. A thread is considered non-blocking when `isResolved: true`, `isOutdated: true`, or the first comment body contains `✅ Addressed` (CodeRabbit appends this when a fix commit lands). Any unresolved, non-outdated bot-authored thread that does not meet those conditions — regardless of severity, including Nitpick and Trivial — blocks this check. For PRs with more than 100 threads, implement cursor-based pagination: add `pageInfo { hasNextPage endCursor }` to the `reviewThreads` field selection, capture `endCursor` from each response, and repeat the query with `reviewThreads(first: 100, after: $cursor)` until `hasNextPage` is false.
 
 Verify all of the following. If any check fails, **do not report ready** — treat it the same as `needs-fixes` and re-enter the fix loop from Step 7a:
 
@@ -3610,7 +3532,7 @@ Verify all of the following. If any check fails, **do not report ready** — tre
 | `needs-setup` label (if present)                | **Valid co-label** — `needs-setup` may be present alongside `ready-for-human-review` when the diff contains infrastructure dependency signals. Its presence does **not** constitute a verification failure and does not block this check. Do not remove it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `human-checkpoint-required` label (when checkpoints in scope) | When the run carries checkpoint policy for this item: present if and only if applicable checkpoints remain `pending`; absent when all applicable checkpoints are `satisfied` or `waived`. Valid co-label with `ready-for-human-review`. When no checkpoint policy is in scope, ignore this check. |
 | Checkpoint status comment (when checkpoints in scope) | At least one PR comment containing `<!-- run-epic:checkpoint-status -->` whose blocking section matches the current label state. Skip when no checkpoint policy is in scope. |
-| All automated-reviewer `reviewThreads` resolved | GraphQL query above returns empty output — `isResolved: true` (or first comment body contains `✅ Addressed`) for every thread authored by a configured bot login (skip this check only when Step 7 was `skipped` because no review platforms are configured)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Complete current-head review-thread evidence | The shared helper succeeds, its head matches the live PR head, and `distinct_blocking` is zero for configured bot and Ronda threads. This check is never skipped for an empty platform list; unavailable, incomplete, or stale evidence blocks readiness. |
 | Automated reviewer loop summary                 | At least one comment whose body contains `"Automated Reviewer Loop Summary"`, `"Reviewer Loop Summary"`, or `"No blocking PR feedback"` (skip this check only when Step 7 was `skipped` because no review platforms are configured), and the latest summary's `Result:` line is `clean` or `skipped`. **This is a hard requirement. Agents applying fixes MUST NOT remove or skip this check — the presence of the comment plus a clean/skipped result is the only reliable signal that Step 7 ran to completion successfully. A PR that has `ready-for-human-review` but lacks this comment or has `RESULT=escalate`, `pending_timeout`, `timeout`, `needs_fixes`, or any other non-clean terminal result is in an incomplete state and must re-run Step 7 or escalate.** (Note: the Step 7a summary comment posted by the internal review gate is a distinct comment from a distinct step — it does not satisfy this check. This check targets the external automated reviewer loop summary from Step 7 only.) |
 | Internal review gate freshness                  | The latest `### Step 7a Internal Review Gate Summary` comment's `**Verdict**` must be exactly `APPROVED` (any other verdict, such as `hard-fail` or `escalated`, fails this check even when the SHA matches), and its `**Gate-approved commit**` SHA must either equal the PR's live `headRefOid` or be a strict ancestor of it with the guard accepting the post-gate delta as a marked mechanical delta (`REASON=mechanical_delta_verified`); success is defined as an `APPROVED` verdict plus `RESULT=pass` from the guard, never as unconditional SHA equality. Verified — with the `headRefOid` queried live in the same independent `gh pr view` call, not reused from Step 8a — by running `scripts/development-workflow/internal-review-gate-freshness-guard.sh --gate-sha <gate-approved sha> --head-sha <headRefOid> --repo-root <repo root>` and observing `RESULT=pass`. **This is the mechanical enforcement of the "verdict binds to the reviewed commit" rule (see `REVIEW.md` → PR Readiness, and Step 7a → "Verdict binds to this commit only" above) — the internal review gate's `APPROVED` verdict does not carry forward across a non-mechanical commit even when Step 7's automated reviewer loop reports clean at the new HEAD.** `RESULT=refused` (`REASON=stale_gate_evidence` or `gate_sha_not_ancestor`) fails this check; do not report ready — instead re-run Step 7a at the new HEAD, the only non-destructive remedy after the fact. The `MECHANICAL_DELTA: <rationale>` marker exempts a post-gate commit only when it was written into that commit's message when the commit was first created (every commit in the gate..HEAD range, including merge commits, needs it); never amend, rebase, or force-push already-pushed commits to add it. A summary comment that predates this field (no `**Gate-approved commit**` line) cannot be verified and is treated the same as a stale mismatch — re-run Step 7a at the current HEAD to produce a comment carrying the field. A missing Step 7a summary comment (never posted, or deleted) is itself a failed check, never a skip — do not report ready; run Step 7a first, because without that comment nothing proves the internal review gate ran. |
 | CI checks                                       | The latest run of every required status check has `state: SUCCESS` or `conclusion: success` in `statusCheckRollup` (no check in `PENDING`, `FAILURE`, or `ERROR` state), judged after `normalize_status_check_rollup` collapses superseded runs (see Step 8 "Superseded runs") — never by counting non-green entries in the raw rollup |

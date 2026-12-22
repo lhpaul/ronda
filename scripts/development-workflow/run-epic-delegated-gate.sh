@@ -1240,6 +1240,11 @@ decision_json="$(printf '%s\n' "$state_json" | jq "$STATUS_CHECK_ROLLUP_DEDUPE_J
    else $reasons end) as $reasons |
   (if ((.pr.unresolvedBlockingThreads | type) != "number") or
       ((.pr.unresolvedBlockingThreads | if type == "number" then floor else null end) != .pr.unresolvedBlockingThreads) or
+      (.pr.unresolvedBlockingThreads < 0)
+   then add_reason($reasons; "thread_evidence_incomplete: invalid thread count")
+   else $reasons end) as $reasons |
+  (if ((.pr.unresolvedBlockingThreads | type) != "number") or
+      ((.pr.unresolvedBlockingThreads | if type == "number" then floor else null end) != .pr.unresolvedBlockingThreads) or
       (.pr.unresolvedBlockingThreads < 0) or
       (.pr.threadEvidenceComplete != true) or
       ((.pr.threadEvidenceHeadSha | type) != "string") or
