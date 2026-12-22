@@ -18,6 +18,9 @@ if mode == 'outdated': node['isOutdated'] = True
 if mode == 'deleted_author': node['comments']['nodes'][0]['author'] = None
 if mode == 'missing_author': del node['comments']['nodes'][0]['author']
 if mode == 'human_author': node['comments']['nodes'][0]['author']['__typename'] = 'User'
+if mode == 'configured':
+    node['comments']['nodes'][0]['author']['login'] = 'other-bot[bot]'
+    node['comments']['nodes'][0]['body'] = 'A configured reviewer finding'
 if mode == 'invalid_marker': node['comments']['nodes'][0]['body'] = body.replace('a'*64, 'A'*64)
 if mode == 'unrelated': node['comments']['nodes'][0]['body'] = '**Blocking** — unrelated'
 if mode == 'missing': node['comments']['nodes'] = []
@@ -54,4 +57,7 @@ for case_name in missing missing_author repeat_cursor missing_cursor later_failu
     exit 1
   fi
 done
+FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot"]' --match-mode suffix_equivalent | jq -e '.configured_bot == 1' >/dev/null
+FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot"]' --match-mode configured_exact | jq -e '.configured_bot == 0' >/dev/null
+FAKE_CASE=configured "$script_dir/ronda-readiness-threads.sh" --repo owner/repo --pr 42 --configured-logins-json '["other-bot[bot]"]' --match-mode fixed_plain | jq -e '.configured_bot == 1' >/dev/null
 printf 'readiness thread helper tests passed\n'
