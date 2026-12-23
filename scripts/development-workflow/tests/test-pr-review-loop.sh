@@ -1057,6 +1057,23 @@ for malformed in \
   run_test "unresolved_threads_incomplete_response_exit3" "3" "$actual_exit"
 done
 
+# A deleted author is represented by explicit null, not a missing author field.
+for state in unresolved resolved outdated; do
+  case "$state" in
+    unresolved) _resolved=false; _outdated=false ;;
+    resolved) _resolved=true; _outdated=false ;;
+    outdated) _resolved=false; _outdated=true ;;
+  esac
+  MOCK_GH_OUTPUT="$(jq -nc --argjson resolved "$_resolved" --argjson outdated "$_outdated" \
+    '{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{id:"RT1",isResolved:$resolved,isOutdated:$outdated,firstComment:{nodes:[{author:null,body:"finding"}]}}]}}')"
+  actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
+  run_test "unresolved_threads_deleted_author_${state}" "0" "$actual"
+done
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"body":"finding"}]}}]}}'
+actual_exit=0
+check_unresolved_threads "1" "owner/repo" strict "coderabbitai" > /dev/null 2>&1 || actual_exit=$?
+run_test "unresolved_threads_missing_author_exit3" "3" "$actual_exit"
+
 # test: one unresolved bot thread — count should be 1
 # GraphQL author.login is "coderabbitai" (no "[bot]" suffix — stripped by caller)
 export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'

@@ -9748,7 +9748,8 @@ check_unresolved_threads() {
         (.isResolved | type == "boolean") and
         (.isOutdated | type == "boolean") and
         (.firstComment.nodes | type == "array" and length == 1) and
-        (.firstComment.nodes[0].author.login | type == "string" and length > 0) and
+        (.firstComment.nodes[0] | has("author")) and
+        (.firstComment.nodes[0].author | . == null or (type == "object" and (.login | type == "string" and length > 0))) and
         (.firstComment.nodes[0].body | type == "string"))
     ' >/dev/null 2>&1; then
       workflow_diagnostic "WARN: check_unresolved_threads: incomplete GraphQL response for PR #$pr_number" >&2
