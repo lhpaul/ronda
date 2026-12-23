@@ -9735,6 +9735,26 @@ check_unresolved_threads() {
         || { workflow_diagnostic "WARN: check_unresolved_threads: GraphQL query failed for PR #$pr_number" >&2; return 3; }
     fi
 
+    # A successful gh exit does not guarantee a complete GraphQL response.
+    # Validate every field used to decide whether a configured reviewer blocks.
+    if ! printf '%s\n' "$result" | jq -e '
+      (.reviewThreads | type == "object") and
+      (.reviewThreads.pageInfo.hasNextPage | type == "boolean") and
+      (.reviewThreads.pageInfo | has("endCursor")) and
+      (.reviewThreads.pageInfo.endCursor | . == null or type == "string") and
+      (.reviewThreads.nodes | type == "array") and
+      all(.reviewThreads.nodes[];
+        (.id | type == "string" and length > 0) and
+        (.isResolved | type == "boolean") and
+        (.isOutdated | type == "boolean") and
+        (.firstComment.nodes | type == "array" and length == 1) and
+        (.firstComment.nodes[0].author.login | type == "string" and length > 0) and
+        (.firstComment.nodes[0].body | type == "string"))
+    ' >/dev/null 2>&1; then
+      workflow_diagnostic "WARN: check_unresolved_threads: incomplete GraphQL response for PR #$pr_number" >&2
+      return 3
+    fi
+
     if [ "$mode" = "provisional" ]; then
       head_committed_date="$(printf '%s\n' "$result" | jq -r '.commits.nodes[0].commit.committedDate // ""')"
     fi
