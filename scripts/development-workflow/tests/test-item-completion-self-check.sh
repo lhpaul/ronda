@@ -1700,10 +1700,10 @@ cat > "$alt_bugbot_config" <<'YAML'
 review:
   on_draft:
     github:
-      - some-unrelated-platform
+      - local-ai-reviewer
   on_ready:
     github:
-      - another-unrelated-platform
+      - pr-agent
       - bugbot
 YAML
 

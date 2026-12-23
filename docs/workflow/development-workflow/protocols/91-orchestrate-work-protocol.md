@@ -3026,6 +3026,9 @@ checks complete (Step 8a), before merging, apply the delegated merge gate from
 `guardrails-enforcement.md` section 3 Gate 5. When `stages.<stage>.may_merge_pr`
 is `true` in the effective guardrails, assemble the evidence object and run:
 
+The gate input must contain `.repository` and `.pr.number` matching the target
+repository and PR before the assembler runs.
+
 <!-- workflow-shell-contract: bash-zsh -->
 ```bash
 set -euo pipefail

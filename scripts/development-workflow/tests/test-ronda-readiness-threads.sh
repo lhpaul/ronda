@@ -6,13 +6,14 @@ test_dir="$(mktemp -d)"
 trap 'rm -rf "$test_dir"' EXIT
 cat > "$test_dir/gh" <<'PY'
 #!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 head = 'a' * 40
 marker = '<!-- ronda:finding v1 claim=' + 'a'*64 + ' code=' + 'b'*64 + ' -->'
 body = os.environ.get('FAKE_BODY', '**Blocking** — a finding\n\n' + marker + '\n✅ Addressed')
 node = {'id': 'thread-1', 'path': 'src/a.ts', 'line': 1, 'isResolved': False, 'isOutdated': False,
         'comments': {'nodes': [{'databaseId': 1, 'body': body, 'author': {'login': 'github-actions', '__typename': 'Bot'}}]}}
 mode = os.environ.get('FAKE_CASE', 'blocking')
+if mode == 'timeout': time.sleep(35)
 if mode == 'resolved': node['isResolved'] = True
 if mode == 'outdated': node['isOutdated'] = True
 if mode == 'deleted_author': node['comments']['nodes'][0]['author'] = None
@@ -58,7 +59,7 @@ done
 for case_name in resolved outdated deleted_author human_author invalid_marker unrelated duplicate marker_in_reply severity_in_reply; do
   FAKE_CASE="$case_name" run | jq -e '.ronda_blocking == 0' >/dev/null
 done
-for case_name in missing missing_author repeat_cursor missing_cursor later_failure head_drift invalid_json graphql_error; do
+for case_name in missing missing_author repeat_cursor missing_cursor later_failure head_drift invalid_json graphql_error timeout; do
   if FAKE_CASE="$case_name" run >/dev/null 2>&1; then
     printf '%s unexpectedly succeeded\n' "$case_name" >&2
     exit 1

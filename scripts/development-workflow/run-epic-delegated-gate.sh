@@ -44,6 +44,7 @@ only when the verdict really was produced at the current head; assemble
 .pr.headSha from a live read immediately before running the gate.
 
   {
+    "repository": "owner/repo",
     "policy": {
       "delegateReview": true,
       "mayMerge": true,

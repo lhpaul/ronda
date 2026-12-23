@@ -213,6 +213,9 @@ including `--operation merge --merge-session "$MERGE_SESSION"` and the frozen
 Before an authorized merge decision, run the delegated gate with the current
 candidate PR, resolver policy, reviewer, CI, risk, scope, and audit evidence:
 
+The gate input must contain `.repository` and `.pr.number` matching the target
+repository and PR before the assembler runs.
+
 <!-- workflow-shell-contract: bash-zsh -->
 ```bash
 set -euo pipefail

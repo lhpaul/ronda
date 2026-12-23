@@ -73,7 +73,8 @@ This protocol is entered from two paths:
   (Steps 4–5). When guardrails permit delegated merge, `/run-items` may continue
   after `ready-for-human-review` through Guardrails Enforcement Gate 5 and scoped
   Protocol 94 batch merge per `.agents/skills/run-items/SKILL.md` rule 10. The
-  gate input for each PR must first pass through
+  gate input must contain `.repository` and `.pr.number` matching the target
+  repository and PR. It must first pass through
   `assemble-delegated-thread-evidence.sh` at its current head; Protocol 94
   specifies the checked copy of that evidence into merge dispositions. The
   bounded-prelude confirmation recorded for that invocation is the merge gate;

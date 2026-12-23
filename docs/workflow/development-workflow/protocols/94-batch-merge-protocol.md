@@ -258,6 +258,9 @@ A single-PR direct route follows the same admission ordering. This example
 expects a complete reviewed manifest and precomputed ordinary gate evidence;
 `merge_api` and `disposition-pre` are declared step IDs, not implicit additions:
 
+The gate input must contain `.repository` and `.pr.number` matching the target
+repository and PR before the assembler runs.
+
 <!-- workflow-shell-contract: bash -->
 ```bash
 set -euo pipefail

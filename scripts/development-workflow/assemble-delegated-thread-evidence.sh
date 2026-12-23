@@ -21,6 +21,15 @@ done
 # Invalidate prior output before collecting fresh evidence; failure must not leave stale proof.
 rm -f -- "$output" || exit 2
 [ -f "$input" ] || { echo 'input file unavailable' >&2; exit 2; }
+# A head SHA is not unique to one PR or repository: bind both identities too.
+if ! jq -e --arg repo "$repo" --arg pr "$pr" '
+  (.pr.number | type == "number" and . > 0 and floor == . and tostring == $pr) and
+  ([.repository?, .repo?, .githubRepo?, .github_repo?, .pr.repository?, .productRepo.githubRepo?, .productRepo.github_repo?] |
+   map(select(. != null)) | length > 0 and all(.[]; type == "string" and length > 0 and ascii_downcase == ($repo | ascii_downcase)))
+' "$input" >/dev/null; then
+  echo 'gate input repository or PR identity missing or mismatched' >&2
+  exit 2
+fi
 logins="$(completion_configured_thread_bot_logins_json)" || { echo 'reviewer configuration unavailable' >&2; exit 2; }
 if [ "$(printf '%s' "$logins" | jq -r 'length')" -eq 0 ] && ! completion_configured_platforms_all_no_thread --allow-empty; then
   echo 'no configured reviewer logins' >&2

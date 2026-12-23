@@ -50,7 +50,10 @@ def main():
                    '-f', 'name=' + repo, '-F', 'number=' + str(args.pr)]
         if cursor is not None:
             command += ['-f', 'cursor=' + cursor]
-        result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        try:
+            result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=30)
+        except subprocess.TimeoutExpired:
+            fail('GraphQL request timed out')
         if result.returncode:
             fail('GraphQL request failed')
         try:

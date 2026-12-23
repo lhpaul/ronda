@@ -6,9 +6,12 @@ After ordinary review/CI/readiness and before any merge-operation audit, hold, b
 
 Before evaluating a delegated merge gate, run
 `assemble-delegated-thread-evidence.sh` with the target repository, PR and gate
-input. Pass its current-head output to the gate, and copy the validated count to
-the pre-merge and final dispositions as Protocol 94 specifies. The underlying
-`ronda-readiness-threads.sh` query fails closed on incomplete or stale evidence.
+input. The gate input must contain the target repository in `.repository`
+(or an existing supported repository alias) and the PR number in `.pr.number`;
+they must match the command arguments. Pass its current-head output to the gate,
+and copy the validated count to the pre-merge and final dispositions as Protocol
+94 specifies. The underlying `ronda-readiness-threads.sh` query fails closed on
+incomplete or stale evidence and times out each GitHub request after 30 seconds.
 
 Deferred reports quota/reset, recorded PR states and pending follow-up without operation-owned remote writes; fresh selected PRs stay unmerged, while recovery deferral retains historical merged/uncertain facts. Waiting records a verified queue/auto-merge submission, stops subsequent selected merges and leaves merge-dependent follow-up pending. Interrupted retains completed/uncertain/pending work locally even if every API fails; stop further selected merges and use explicit verified recovery without duplicate submission or uncertain mutation replay. Completed requires all owned planned follow-up independently verified, including tracker and audit. Budget admission grants no risk, checkpoint, admin or deletion authority. Report the session recovery command together with the existing Ground-Truth Completion Verification before claiming a workflow terminal outcome.
 
