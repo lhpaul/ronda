@@ -89,6 +89,14 @@ if AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/unknown-reviewer.yaml" "$script_dir/as
   echo 'unknown reviewer unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$test_dir/unknown-output.json"
+printf 'review:\n  on_draft:\n    github: [bugbot, custom-reviewer]\n  on_ready:\n    github: []\n' > "$test_dir/mixed-reviewer.yaml"
+if AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/mixed-reviewer.yaml" "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/mixed-output.json" >/dev/null 2>&1; then
+  echo 'mixed known and unknown reviewers unexpectedly accepted' >&2; exit 1
+fi
+test ! -e "$test_dir/mixed-output.json"
+printf 'review:\n  on_draft:\n    github: [bugbot, pr-agent]\n  on_ready:\n    github: []\n' > "$test_dir/known-reviewer.yaml"
+AI_DEV_WORKFLOW_CONFIG_FILE="$test_dir/known-reviewer.yaml" "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/input.json" --output "$test_dir/known-output.json"
+jq -e '.pr.threadEvidenceComplete == true and .pr.unresolvedBlockingThreads == 1' "$test_dir/known-output.json" >/dev/null
 # A missing input must invalidate previous output as well.
 cp "$test_dir/output.json" "$test_dir/early-failed-output.json"
 if "$script_dir/assemble-delegated-thread-evidence.sh" --repo owner/repo --pr 42 --input "$test_dir/missing-input.json" --output "$test_dir/early-failed-output.json" >/dev/null 2>&1; then

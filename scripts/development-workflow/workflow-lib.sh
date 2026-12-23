@@ -5724,7 +5724,13 @@ completion_configured_thread_bot_logins_json() {
   while IFS= read -r platform; do
     [ -n "$platform" ] || continue
     bot_login="$(completion_bot_login_for_platform "$platform")"
-    [ -n "$bot_login" ] || continue
+    if [ -z "$bot_login" ]; then
+      if completion_platform_has_no_review_threads "$platform"; then
+        continue
+      fi
+      printf 'unknown review-thread platform: %s\n' "$platform" >&2
+      return 2
+    fi
     while IFS= read -r bot_login_variant; do
       [ -n "$bot_login_variant" ] || continue
       bot_logins+=("$bot_login_variant")

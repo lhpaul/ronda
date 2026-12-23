@@ -1566,6 +1566,20 @@ unset AI_DEV_WORKFLOW_CONFIG_FILE
 run_test "local_reviewer_custom_mixed_exit" "1" "$(status_code "$out")"
 run_contains "local_reviewer_custom_mixed_row" "| pull_request.review_threads | unavailable_required | no configured bot logins |" "$(body "$out")"
 
+# A known bot must not mask a second platform with unknown thread ownership.
+cat > "$local_reviewer_custom_mixed_config" <<'YAML'
+review:
+  on_draft:
+    github: [bugbot, custom-reviewer]
+  on_ready:
+    github: []
+YAML
+export AI_DEV_WORKFLOW_CONFIG_FILE="$local_reviewer_custom_mixed_config"
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+unset AI_DEV_WORKFLOW_CONFIG_FILE
+run_test "known_and_unknown_reviewer_exit" "1" "$(status_code "$out")"
+run_contains "known_and_unknown_reviewer_unavailable" "| pull_request.reviewer_configuration | unavailable_required |" "$(body "$out")"
+
 repo="$(make_repo graphql-thread-fetch-failed)"
 export MOCK_GH_THREAD_MODE=fetch_failed
 export AI_DEV_WORKFLOW_CONFIG_FILE="$bugbot_configured_config"

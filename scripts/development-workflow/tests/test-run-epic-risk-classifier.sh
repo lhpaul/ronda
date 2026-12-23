@@ -820,7 +820,12 @@ blocking_live_output="$(MOCK_GH_MODE=thread-blocking "$CLASSIFIER" --pr 42 --max
 run_test "live_pr_ronda_blocker_denies_merge" "false" "$(printf '%s\n' "$blocking_live_output" | jq -r '.merge_permitted')"
 run_test "live_pr_ronda_blocker_risk" "blocked" "$(printf '%s\n' "$blocking_live_output" | jq -r '.risk')"
 printf 'review:\n  on_draft:\n    github: [custom-reviewer]\n  on_ready:\n    github: []\n' > "$TMP_ROOT/unknown-reviewer.yaml"
-run_fails_contains "live_pr_unknown_reviewer_rejected" "no configured reviewer logins" env AI_DEV_WORKFLOW_CONFIG_FILE="$TMP_ROOT/unknown-reviewer.yaml" "$CLASSIFIER" --pr 42 --json
+run_fails_contains "live_pr_unknown_reviewer_rejected" "reviewer configuration unavailable" env AI_DEV_WORKFLOW_CONFIG_FILE="$TMP_ROOT/unknown-reviewer.yaml" "$CLASSIFIER" --pr 42 --json
+printf 'review:\n  on_draft:\n    github: [bugbot, custom-reviewer]\n  on_ready:\n    github: []\n' > "$TMP_ROOT/mixed-reviewer.yaml"
+run_fails_contains "live_pr_mixed_unknown_reviewer_rejected" "reviewer configuration unavailable" env AI_DEV_WORKFLOW_CONFIG_FILE="$TMP_ROOT/mixed-reviewer.yaml" "$CLASSIFIER" --pr 42 --json
+printf 'review:\n  on_draft:\n    github: [bugbot, pr-agent]\n  on_ready:\n    github: []\n' > "$TMP_ROOT/known-reviewer.yaml"
+known_live_output="$(AI_DEV_WORKFLOW_CONFIG_FILE="$TMP_ROOT/known-reviewer.yaml" "$CLASSIFIER" --pr 42 --max-risk low --json)"
+run_test "live_pr_mixed_known_reviewers_accepted" "true" "$(printf '%s\n' "$known_live_output" | jq -r '.merge_permitted')"
 run_test "live_pr_path_head_sha_from_headrefoid" "4242424242424242424242424242424242424242" "$(printf '%s\n' "$live_output" | jq -r '.head_sha')"
 run_test "json_read_only_guarantee" "yes" "$(printf '%s\n' "$live_output" | jq -e '.read_only_guarantee | test("No tracker status")' >/dev/null && echo yes || echo no)"
 run_fails_contains "live_pr_thread_query_failure_errors" "thread evidence unavailable" env MOCK_GH_MODE=thread-fail "$CLASSIFIER" --pr 42 --json
