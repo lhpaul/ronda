@@ -107,7 +107,7 @@ def main():
                 database_id, body, author = comment.get('databaseId'), comment.get('body'), comment.get('author')
                 if type(database_id) is not int or database_id <= 0 or not isinstance(body, str):
                     raise ValueError('invalid opening comment for thread ' + tid)
-                if author is not None and (not isinstance(author, dict) or not isinstance(author.get('login'), str) or not isinstance(author.get('__typename'), str)):
+                if author is not None and (not isinstance(author, dict) or not isinstance(author.get('login'), str) or not author['login'] or not isinstance(author.get('__typename'), str) or not author['__typename']):
                     raise ValueError('invalid author for thread ' + tid)
                 ids.append(database_id)
                 if node['isResolved'] or node['isOutdated'] or author is None:
