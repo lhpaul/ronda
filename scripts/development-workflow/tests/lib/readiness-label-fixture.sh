@@ -65,7 +65,7 @@ labels_default='{"labels":[]}'
 # Same SHA as the test-scope BASE_SHA; duplicated here because the quoted
 # heredoc does not expand the test script's variables.
 _BASE_SHA_STUB='dddd444000000000000'
-pr_default='{"headRefOid":"aaaa111000000000000","headRefName":"fix/1408-demo","baseRefOid":"'"$_BASE_SHA_STUB"'","labels":[],"statusCheckRollup":[]}'
+pr_default='{"headRefOid":"aaaa111000000000000000000000000000000000","headRefName":"fix/1408-demo","baseRefOid":"'"$_BASE_SHA_STUB"'","labels":[],"statusCheckRollup":[]}'
 check_runs_default='{"check_runs":[]}'
 empty_array='[]'
 jq_filter=""
@@ -233,7 +233,7 @@ case "$*" in
     if [ -n "${MOCK_OCC_TIMELINE:-}" ]; then
       _nodes="$MOCK_OCC_TIMELINE"
     else
-      _nodes="$(jq -cn --arg h "${MOCK_OCC_HEAD_OID:-aaaa111000000000000}" --argjson ic "[${MOCK_ISSUE_COMMENTS:-[]}]" --argjson rv "[${MOCK_REVIEWS:-[]}]" '[{"__typename":"PullRequestCommit","commit":{"oid":$h}}] + [ $rv[][]? | {"__typename":"PullRequestReview","databaseId":(.id // 0)} ] + [ $ic[][]? | {"__typename":"IssueComment","databaseId":(.id // 0)} ]')"
+      _nodes="$(jq -cn --arg h "${MOCK_OCC_HEAD_OID:-aaaa111000000000000000000000000000000000}" --argjson ic "[${MOCK_ISSUE_COMMENTS:-[]}]" --argjson rv "[${MOCK_REVIEWS:-[]}]" '[{"__typename":"PullRequestCommit","commit":{"oid":$h}}] + [ $rv[][]? | {"__typename":"PullRequestReview","databaseId":(.id // 0)} ] + [ $ic[][]? | {"__typename":"IssueComment","databaseId":(.id // 0)} ]')"
     fi
     if [ -n "${MOCK_OCC_TIMELINE_PAGE2:-}" ]; then
       printf '%s\n' "[{\"data\":{\"repository\":{\"pullRequest\":{\"timelineItems\":{\"nodes\":${_nodes}}}}}},{\"data\":{\"repository\":{\"pullRequest\":{\"timelineItems\":{\"nodes\":${MOCK_OCC_TIMELINE_PAGE2}}}}}}]"
@@ -249,6 +249,23 @@ case "$*" in
     # array, the shape --paginate --slurp yields.
     printf '%s\n' "$*" >>"${MOCK_CALL_LOG:-/dev/null}" 2>/dev/null || true
     [ "${MOCK_REVIEW_THREADS_EXIT:-0}" = "0" ] || exit 1
+    if [[ "$*" == *headRefOid* ]]; then
+      [ "${MOCK_RONDA_ONLY_FAIL:-0}" = 0 ] || exit 1
+      _head="$(printf '%s' "${MOCK_PR_JSON:-$pr_default}" | jq -r '.headRefOid')"
+      _head="${MOCK_RONDA_ONLY_HEAD:-$_head}"
+      _nodes="${MOCK_REVIEW_THREADS:-[]}"
+      if [ -n "${MOCK_LATE_RONDA_THREADS:-}" ]; then
+        _count_file="$MOCK_TMP_ROOT/ronda-query-count"
+        _count=0
+        [ ! -f "$_count_file" ] || _count="$(cat "$_count_file")"
+        _count=$((_count + 1))
+        printf '%s\n' "$_count" > "$_count_file"
+        [ "$_count" -le 2 ] || _nodes="$MOCK_LATE_RONDA_THREADS"
+      fi
+      jq -cn --arg head "$_head" --argjson nodes "$_nodes" \
+        '{data:{repository:{pullRequest:{headRefOid:$head,reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:($nodes | to_entries | map(.key as $i | .value | .id=("id-"+($i|tostring)) | .path="file.ts" | .line=1 | .isOutdated=(.isOutdated // false) | .comments.nodes[0].body=(.comments.nodes[0].body // "") | .comments.nodes[0].databaseId=($i+1) | .comments.nodes[0].author.__typename="Bot"))}}}}}'
+      exit 0
+    fi
     printf '%s\n' "[{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{\"nodes\":${MOCK_REVIEW_THREADS:-[]}}}}}}]"
     exit 0
     ;;
@@ -432,7 +449,7 @@ review:
       - bugbot
 YAML
 
-HEAD='aaaa111000000000000'
+HEAD='aaaa111000000000000000000000000000000000'
 BASE_SHA='dddd444000000000000'
 _BRANCH='fix/1408-demo'
 _LABEL_LOG="$TMP_ROOT/gh-calls.log"
@@ -476,6 +493,7 @@ run_helper() {
   : >"$_LABEL_LOG"
   : >"$_LABEL_STATE"
   : >"$_CALL_LOG"
+  rm -f "$TMP_ROOT/ronda-query-count"
   set +e
   out="$(
     PATH="$_BIN:$PATH" \
@@ -515,6 +533,9 @@ run_helper() {
     MOCK_OCC_TIMELINE="${MOCK_OCC_TIMELINE:-}" \
     MOCK_OCC_TIMELINE_PAGE2="${MOCK_OCC_TIMELINE_PAGE2:-}" \
     MOCK_REVIEW_THREADS="${MOCK_REVIEW_THREADS:-}" \
+    MOCK_LATE_RONDA_THREADS="${MOCK_LATE_RONDA_THREADS:-}" \
+    MOCK_RONDA_ONLY_FAIL="${MOCK_RONDA_ONLY_FAIL:-0}" \
+    MOCK_RONDA_ONLY_HEAD="${MOCK_RONDA_ONLY_HEAD:-}" \
     MOCK_REVIEW_THREADS_EXIT="${MOCK_REVIEW_THREADS_EXIT:-0}" \
     MOCK_OCC_TIMELINE_EXIT="${MOCK_OCC_TIMELINE_EXIT:-0}" \
     MOCK_PERMS="${MOCK_PERMS:-}" \

@@ -384,6 +384,33 @@ case "$*" in
     fi
     exit "${MOCK_GH_EXIT:-0}"
     ;;
+  *"api graphql"*"firstComment:comments"*)
+    if [ -n "${MOCK_CONFIGURED_THREAD_GRAPHQL:-}" ]; then
+      printf '%s\n' "$MOCK_CONFIGURED_THREAD_GRAPHQL"
+    elif [ -n "${MOCK_GH_OUTPUT:-}" ]; then
+      printf '%s\n' "$MOCK_GH_OUTPUT"
+    else
+      printf '%s\n' '{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}'
+    fi
+    exit "${MOCK_CONFIGURED_THREAD_EXIT:-${MOCK_GH_EXIT:-0}}"
+    ;;
+  *"api graphql"*"headRefOid"*"reviewThreads"*)
+    if [ -n "${MOCK_RONDA_COUNTER_FILE:-}" ]; then
+      _ronda_count=0
+      [ ! -f "$MOCK_RONDA_COUNTER_FILE" ] || _ronda_count="$(cat "$MOCK_RONDA_COUNTER_FILE")"
+      _ronda_count=$((_ronda_count + 1))
+      printf '%s\n' "$_ronda_count" > "$MOCK_RONDA_COUNTER_FILE"
+    fi
+    if [ -n "${MOCK_RONDA_LATE_GRAPHQL:-}" ] && [ "${_ronda_count:-0}" -gt 2 ]; then
+      printf '%s\n' "$MOCK_RONDA_LATE_GRAPHQL"
+    elif [ -n "${MOCK_RONDA_GRAPHQL:-}" ]; then
+      printf '%s\n' "$MOCK_RONDA_GRAPHQL"
+    else
+      jq -cn --arg head "${MOCK_GH_HEAD_SHA:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" \
+        '{data:{repository:{pullRequest:{headRefOid:$head,reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[]}}}}}'
+    fi
+    exit "${MOCK_RONDA_GRAPHQL_EXIT:-0}"
+    ;;
   *"headRefOid"*)
     printf '%s\n' "${MOCK_GH_HEAD_SHA:-}"
     exit "${MOCK_GH_EXIT:-0}"

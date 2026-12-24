@@ -1008,7 +1008,8 @@ Outputs stable key=value lines including:
   RESULT=needs_fixes REASON=head_moved_during_run (the PR head changed while the reviewers ran, so
     the clean verdict describes a commit the PR has left; nothing to fix — re-run the loop for the
     current HEAD)
-  LATE_THREADS_FOUND=<N> (count of newly-found unresolved threads; -1 on audit failure; 0 when POST_CLEAN_RECHECK=0)
+  LATE_THREADS_FOUND=<N> (count of newly-found unresolved threads; -1 on audit failure; may be positive when POST_CLEAN_RECHECK=0 for platforms without thread posting)
+  RONDA_BLOCKING_THREADS_JSON=<array> (Ronda blocking thread IDs and available locations)
   RUN_ID=<id> (this invocation's resolved orchestration-run identifier — either PR_REVIEW_LOOP_RUN_ID
                   verbatim, or a freshly generated "auto-<epoch>-<pid>-<random>" id when unset. See
                   PR_REVIEW_LOOP_RUN_ID below for why callers should set this explicitly to make the
@@ -9663,6 +9664,12 @@ check_unresolved_threads() {
   # function would be silently ignored and the function would always return exit 0,
   # making the caller's error-handling code unreachable.
   set -e
+  local ids_file=""
+  if [ "${1:-}" = "--ids-file" ]; then
+    [ "$#" -ge 5 ] || return 2
+    ids_file="$2"
+    shift 2
+  fi
   local pr_number="$1"
   local repo="$2"
   local mode="$3"
@@ -9679,6 +9686,7 @@ check_unresolved_threads() {
   repo_name="$(printf '%s\n' "$repo" | cut -d/ -f2)"
 
   local unresolved_count=0
+  local -a unresolved_ids=()
   local cursor=""
   local has_next_page="true"
   local page=0
@@ -9725,6 +9733,27 @@ check_unresolved_threads() {
         -f owner="$owner" -f repo="$repo_name" -F pr="$pr_number" \
         --jq '.data.repository.pullRequest')" \
         || { workflow_diagnostic "WARN: check_unresolved_threads: GraphQL query failed for PR #$pr_number" >&2; return 3; }
+    fi
+
+    # A successful gh exit does not guarantee a complete GraphQL response.
+    # Validate every field used to decide whether a configured reviewer blocks.
+    if ! printf '%s\n' "$result" | jq -e '
+      (.reviewThreads | type == "object") and
+      (.reviewThreads.pageInfo.hasNextPage | type == "boolean") and
+      (.reviewThreads.pageInfo | has("endCursor")) and
+      (.reviewThreads.pageInfo.endCursor | . == null or type == "string") and
+      (.reviewThreads.nodes | type == "array") and
+      all(.reviewThreads.nodes[];
+        (.id | type == "string" and length > 0) and
+        (.isResolved | type == "boolean") and
+        (.isOutdated | type == "boolean") and
+        (.firstComment.nodes | type == "array" and length == 1) and
+        (.firstComment.nodes[0] | has("author")) and
+        (.firstComment.nodes[0].author | . == null or (type == "object" and (.login | type == "string" and length > 0))) and
+        (.firstComment.nodes[0].body | type == "string"))
+    ' >/dev/null 2>&1; then
+      workflow_diagnostic "WARN: check_unresolved_threads: incomplete GraphQL response for PR #$pr_number" >&2
+      return 3
     fi
 
     if [ "$mode" = "provisional" ]; then
@@ -9782,6 +9811,11 @@ check_unresolved_threads() {
       fi
 
       unresolved_count=$((unresolved_count + 1))
+      if [ -n "$ids_file" ]; then
+        thread_id="$(printf '%s\n' "$thread_json" | jq -r '.id // empty')"
+        [ -n "$thread_id" ] || return 2
+        unresolved_ids+=("$thread_id")
+      fi
     done < <(printf '%s\n' "$result" | jq -c '.reviewThreads.nodes[]')
 
     if [ "$has_next_page" = "true" ] && [ -z "$cursor" ]; then
@@ -9790,6 +9824,13 @@ check_unresolved_threads() {
     fi
   done
 
+  if [ -n "$ids_file" ]; then
+    if [ "${#unresolved_ids[@]}" -gt 0 ]; then
+      printf '%s\n' ${unresolved_ids[@]+"${unresolved_ids[@]}"} | jq -R . | jq -s . > "$ids_file"
+    else
+      printf '[]\n' > "$ids_file"
+    fi
+  fi
   printf '%d\n' "$unresolved_count"
 }
 
@@ -13521,7 +13562,7 @@ reviewer_loop_missed_finding_records() {
   fi
 
   local idx=0
-  for record in "${platform_result_records[@]}"; do
+  for record in ${platform_result_records[@]+"${platform_result_records[@]}"}; do
     platform_name="$(printf '%s' "$record" | jq -r '.platform // ""')"
     normalized="$(printf '%s' "$record" | jq -r '.result // ""')"
     [ -n "$platform_name" ] || continue
@@ -13540,7 +13581,7 @@ reviewer_loop_missed_finding_records() {
     # so late-thread append wins over an earlier clean pass (#1651).
     reviewed_head=""
     if declare -p platform_reviewed_heads >/dev/null 2>&1; then
-      for entry_name in "${platform_reviewed_heads[@]}"; do
+      for entry_name in ${platform_reviewed_heads[@]+"${platform_reviewed_heads[@]}"}; do
         if [ "${entry_name%%:*}" = "$platform_name" ]; then
           reviewed_head="${entry_name#*:}"
         fi
@@ -13558,7 +13599,7 @@ reviewer_loop_missed_finding_records() {
     blocking_count=0
     paths_text=""
     if declare -p platform_blocking_outputs >/dev/null 2>&1; then
-      for output_blob in "${platform_blocking_outputs[@]}"; do
+      for output_blob in ${platform_blocking_outputs[@]+"${platform_blocking_outputs[@]}"}; do
         if [ "${output_blob%%$'\036'*}" = "$platform_name" ]; then
           output_blob="${output_blob#*$'\036'}"
           blocking_count="$(kv_value_default BLOCKING_COUNT "$output_blob" 0)"
@@ -17683,7 +17724,7 @@ Protocol 91 Step 7b requires this label on all \`${branch_name%%/*}/*\` PRs afte
       && { [ "${#platform_reviewed_heads[@]}" -gt 0 ] || [ -n "${loop_head_sha:-}" ]; }; then
     head_evidence_section="
 
-$(reviewer_loop_head_evidence_render "${loop_head_sha:-}" "${platform_reviewed_heads[@]}")"
+$(reviewer_loop_head_evidence_render "${loop_head_sha:-}" ${platform_reviewed_heads[@]+"${platform_reviewed_heads[@]}"})"
   fi
 
   # #1789 (plan D12): per-platform budget, source, request time, and latency.
@@ -18080,6 +18121,61 @@ if [ -z "$last_platform" ]; then
     printf 'configuration: configuration validation error; key=review.on_draft.runner\n' >&2
     exit 2
   }
+  no_platform_thread_count=0
+  no_platform_late_count=0
+  ronda_blocking_threads_json='[]'
+  no_platform_attempt=0
+  no_platform_max_retries="$(thread_audit_max_retries_value)"
+  while :; do
+    no_platform_attempt=$((no_platform_attempt + 1))
+    if no_platform_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)"; then
+      if [ -z "$loop_head_sha" ]; then
+        aggregate_result=escalate
+        aggregate_reason=review_thread_audit_failed
+        no_platform_thread_count=-1
+      elif [ "$(printf '%s' "$no_platform_evidence" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+        aggregate_result=needs_fixes
+        aggregate_reason=head_moved_during_run
+      fi
+      break
+    fi
+    if [ "$no_platform_attempt" -gt "$no_platform_max_retries" ]; then
+      aggregate_result=escalate
+      aggregate_reason=review_thread_audit_failed
+      no_platform_thread_count=-1
+      break
+    fi
+    sleep 5
+  done
+  if [ "$aggregate_result" = skipped ]; then
+    ronda_blocking_threads_json="$(printf '%s' "$no_platform_evidence" | jq -c '[.threads[] | select(.classification == "ronda")]')"
+    no_platform_thread_count="$(printf '%s' "$ronda_blocking_threads_json" | jq 'map(.id) | unique | length')"
+    if [ "$no_platform_thread_count" -gt 0 ]; then
+      aggregate_result=needs_fixes
+      aggregate_reason=unresolved_review_threads
+      total_blocking_count="$no_platform_thread_count"
+    elif [ "$compare_mode" -eq 0 ] && [ "${SKIP_POST_CLEAN_RECHECK:-0}" != 1 ]; then
+      if ! no_platform_evidence="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)"; then
+        aggregate_result=escalate
+        aggregate_reason=post_clean_recheck_thread_audit_failed
+        no_platform_late_count=-1
+      elif [ "$(printf '%s' "$no_platform_evidence" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+        aggregate_result=needs_fixes
+        aggregate_reason=head_moved_during_run
+      else
+        ronda_blocking_threads_json="$(printf '%s' "$no_platform_evidence" | jq -c '[.threads[] | select(.classification == "ronda")]')"
+        no_platform_late_count="$(printf '%s' "$ronda_blocking_threads_json" | jq 'map(.id) | unique | length')"
+        if [ "$no_platform_late_count" -gt 0 ]; then
+          aggregate_result=needs_fixes
+          aggregate_reason=late_review_threads
+          total_blocking_count="$no_platform_late_count"
+        fi
+      fi
+    fi
+  fi
+  if [ "$aggregate_result" != skipped ]; then
+    read -r lifetime_cycle_count cycle_count < <(reviewer_loop_resolve_cycle_counts "$pr_number" "$current_run_id")
+  else
   print_kv LOCAL_SECOND_PASS 0
   print_kv LOCAL_SECOND_PASS_REASON not_required
   print_kv LOCAL_BLOCKER_CONFIRMATION 0
@@ -18092,10 +18188,22 @@ if [ -z "$last_platform" ]; then
   print_kv BLOCKING_COUNT 0
   print_kv SUGGESTION_COUNT 0
   print_kv UNRESOLVED_THREAD_COUNT 0
+  print_kv RONDA_BLOCKING_THREADS_JSON '[]'
+  print_kv POST_CLEAN_RECHECK 0
+  if [ "$compare_mode" -ne 0 ]; then
+    print_kv POST_CLEAN_RECHECK_SKIP_REASON compare_mode
+  elif [ "${SKIP_POST_CLEAN_RECHECK:-0}" = 1 ]; then
+    print_kv POST_CLEAN_RECHECK_SKIP_REASON skip_env
+  else
+    print_kv POST_CLEAN_RECHECK_SKIP_REASON no_thread_posting_platforms
+  fi
+  print_kv LATE_THREADS_FOUND 0
+  print_kv POST_CLEAN_HEAD_SHA "$loop_head_sha"
   _post_review_summary "skipped" "not_configured" "none" "0" "0" "" "" "0" "" "0" "0" "" "0"
   sync_reviewer_failed_label "$pr_number" 0
   printf '%s\n' "$local_ai_head_evidence_output"
   exit 0
+  fi
 fi
 
 # --- Compare mode: select the governing aggregate, emit output, write metrics ---
@@ -18132,7 +18240,7 @@ fi
 # unresolved_bot_logins is declared here (outside the if-block) so the
 # post-clean recheck below can safely reference it regardless of code path.
 declare -a unresolved_bot_logins=()
-for _platform in "${platforms[@]}"; do
+for _platform in ${platforms[@]+"${platforms[@]}"}; do
   _login="$(bot_login_for_platform "$_platform")"
   # REST API returns bot logins WITH the "[bot]" suffix; GraphQL API returns
   # them WITHOUT it. Strip it here so check_unresolved_threads, which queries
@@ -18164,6 +18272,8 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
     || [ "$small_findings_only" -eq 1 ]; then
 
   unresolved_thread_count=0
+  thread_check_output=0
+  thread_ids_file="$(mktemp)"
   if [ "${#unresolved_bot_logins[@]}" -gt 0 ]; then
     # Do NOT use 2>&1 — stderr (WARN/ERROR messages) must remain on stderr so that only
     # the integer count appears on stdout for clean capture into unresolved_thread_count.
@@ -18179,7 +18289,7 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
       set +e
       # mode=strict: this is the aggregate RESULT=clean gate and must never be
       # relaxed by a reply-without-resolve (see check_unresolved_threads).
-      thread_check_output="$(check_unresolved_threads "$pr_number" "$(repo_slug)" strict "${unresolved_bot_logins[@]}")"
+      thread_check_output="$(check_unresolved_threads --ids-file "$thread_ids_file" "$pr_number" "$(repo_slug)" strict ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
       thread_check_status=$?
       set -e
       if [ "$thread_check_status" -eq 3 ] && [ "$thread_audit_attempt" -le "$thread_audit_max_retries" ]; then
@@ -18209,7 +18319,49 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
     else
       unresolved_thread_count="$thread_check_output"
     fi
+  else
+    printf '[]\n' > "$thread_ids_file"
   fi
+  ronda_thread_json='{"threads":[],"ronda_blocking":0}'
+  if [ "$aggregate_result" != "escalate" ]; then
+    ronda_attempt=0
+    ronda_max_retries="$(thread_audit_max_retries_value)"
+    while :; do
+      ronda_attempt=$((ronda_attempt + 1))
+      if ronda_thread_json="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)"; then
+        break
+      fi
+      if [ "$ronda_attempt" -gt "$ronda_max_retries" ]; then
+        aggregate_result="escalate"
+        aggregate_reason="review_thread_audit_failed"
+        unresolved_thread_count=-1
+        ronda_thread_json='{"threads":[],"ronda_blocking":0}'
+        break
+      fi
+      sleep 5
+    done
+    if [ "$aggregate_result" != "escalate" ]; then
+      if [ -z "$loop_head_sha" ]; then
+        aggregate_result=escalate
+        aggregate_reason=review_thread_audit_failed
+        unresolved_thread_count=-1
+      elif [ "$(printf '%s' "$ronda_thread_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+        aggregate_result=needs_fixes
+        aggregate_reason=head_moved_during_run
+        unresolved_thread_count=0
+      elif ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' "$thread_ids_file" >/dev/null \
+        || ! [[ "${thread_check_output:-0}" =~ ^[0-9]+$ ]] \
+        || [ "$(jq 'length' "$thread_ids_file")" -ne "${thread_check_output:-0}" ]; then
+        aggregate_result="escalate"
+        aggregate_reason="review_thread_audit_failed"
+        unresolved_thread_count=-1
+      else
+        unresolved_thread_count="$(jq -nr --slurpfile prior "$thread_ids_file" --argjson current "$ronda_thread_json" '($prior[0] + [$current.threads[] | select(.classification == "ronda") | .id] | unique | length)')"
+      fi
+    fi
+  fi
+  rm -f "$thread_ids_file"
+  ronda_blocking_threads_json="$(printf '%s' "$ronda_thread_json" | jq -c '[.threads[] | select(.classification == "ronda")]')"
   print_kv UNRESOLVED_THREAD_COUNT "$unresolved_thread_count"
 
   if [ "$unresolved_thread_count" -gt 0 ]; then
@@ -18225,6 +18377,7 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
     # REASON=unresolved_review_threads and UNRESOLVED_THREAD_COUNT to handle this case.
     total_blocking_count=$((total_blocking_count + unresolved_thread_count))
   elif [ "$aggregate_result" = "needs_fixes" ] \
+      && [ "$aggregate_reason" != "head_moved_during_run" ] \
       && [ "$unresolved_thread_count" -eq 0 ] \
       && [ "$small_findings_only" -eq 1 ]; then
     reviewer_loop_latest_summary_body="$(reviewer_loop_fetch_latest_summary_body "$pr_number")"
@@ -18250,7 +18403,8 @@ if [ "$aggregate_result" = "clean" ] || [ "$aggregate_result" = "skipped" ] \
     unset reviewer_loop_latest_summary_body _sf_terminal_json
   fi
 else
-  print_kv UNRESOLVED_THREAD_COUNT 0
+  unresolved_thread_count="${no_platform_thread_count:-0}"
+  print_kv UNRESOLVED_THREAD_COUNT "$unresolved_thread_count"
 fi
 
 # --- Post-clean recheck ---
@@ -18279,7 +18433,7 @@ settle_window=0
 settle_quiet=0
 settle_poll=0
 settle_require_review=0
-for _sp in "${platforms[@]}"; do
+for _sp in ${platforms[@]+"${platforms[@]}"}; do
   read -r _sw _sq _spoll _srr <<<"$(_settle_config_for_platform "$_sp")"
   [ "${_sw:-0}" -gt "$settle_window" ] && settle_window="$_sw"
   [ "${_sq:-0}" -gt "$settle_quiet" ] && settle_quiet="$_sq"
@@ -18353,17 +18507,20 @@ if [ "$aggregate_result" = "clean" ] \
     set +e
     # mode=strict: this decides RESULT=clean and must never be relaxed by a
     # reply-without-resolve (see check_unresolved_threads).
-    late_thread_check_output="$(check_unresolved_threads "$pr_number" "$settle_repo" strict "${unresolved_bot_logins[@]}")"
+    late_thread_ids_file="$(mktemp)"
+    late_thread_check_output="$(check_unresolved_threads --ids-file "$late_thread_ids_file" "$pr_number" "$settle_repo" strict ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
     late_thread_check_status=$?
     set -e
 
     if [ "$late_thread_check_status" -eq 2 ]; then
+      rm -f "$late_thread_ids_file"
       workflow_diagnostic "WARN: post-clean settle: check_unresolved_threads exceeded page cap — escalating" >&2
       aggregate_result="escalate"
       aggregate_reason="post_clean_recheck_thread_check_incomplete"
       late_thread_count=-1
       break
     elif [ "$late_thread_check_status" -ne 0 ]; then
+      rm -f "$late_thread_ids_file"
       workflow_diagnostic "WARN: post-clean settle: check_unresolved_threads failed (exit $late_thread_check_status) — escalating" >&2
       aggregate_result="escalate"
       aggregate_reason="post_clean_recheck_thread_audit_failed"
@@ -18371,7 +18528,26 @@ if [ "$aggregate_result" = "clean" ] \
       break
     fi
 
-    late_thread_count="$late_thread_check_output"
+    late_ronda_json=""
+    if ! [[ "$late_thread_check_output" =~ ^[0-9]+$ ]] \
+      || ! late_ronda_json="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$settle_repo" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)" \
+      || ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0)' "$late_thread_ids_file" >/dev/null \
+      || [ "$(jq 'length' "$late_thread_ids_file")" -ne "$late_thread_check_output" ]; then
+      rm -f "$late_thread_ids_file"
+      aggregate_result="escalate"
+      aggregate_reason="post_clean_recheck_thread_audit_failed"
+      late_thread_count=-1
+      break
+    fi
+    if [ "$(printf '%s' "$late_ronda_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+      rm -f "$late_thread_ids_file"
+      aggregate_result=needs_fixes
+      aggregate_reason=head_moved_during_run
+      break
+    fi
+    ronda_blocking_threads_json="$(printf '%s' "$late_ronda_json" | jq -c '[.threads[] | select(.classification == "ronda")]')"
+    late_thread_count="$(jq -nr --slurpfile prior "$late_thread_ids_file" --argjson current "$late_ronda_json" '($prior[0] + [$current.threads[] | select(.classification == "ronda") | .id] | unique | length)')"
+    rm -f "$late_thread_ids_file"
     if [ "$late_thread_count" -gt 0 ]; then
       workflow_diagnostic "INFO: post-clean settle — found $late_thread_count late unresolved thread(s) after ${settle_elapsed}s; switching to needs_fixes" >&2
       aggregate_result="needs_fixes"
@@ -18389,7 +18565,7 @@ if [ "$aggregate_result" = "clean" ] \
     # comment posted without a review thread (or a walkthrough edited in place)
     # is exactly the signal that more is coming. Any activity resets the quiet
     # timer rather than merely being noted.
-    settle_activity="$(_bot_activity_since "$settle_repo" "$pr_number" "$settle_since" "${unresolved_bot_logins[@]}")"
+    settle_activity="$(_bot_activity_since "$settle_repo" "$pr_number" "$settle_since" ${unresolved_bot_logins[@]+"${unresolved_bot_logins[@]}"})"
     if [ "$settle_activity" = "-1" ]; then
       # A failed probe is not silence. Do not let it satisfy the quiet period.
       settle_probe_failed=1
@@ -18447,10 +18623,30 @@ if [ "$aggregate_result" = "clean" ] \
   print_kv POST_CLEAN_HEAD_SHA "$settle_head_sha"
   print_kv LATE_THREADS_FOUND "$late_thread_count"
 else
+  if [ "$aggregate_result" = clean ] && [ "$compare_mode" -eq 0 ] \
+    && [ "${SKIP_POST_CLEAN_RECHECK:-0}" != 1 ] \
+    && [ "${#unresolved_bot_logins[@]}" -eq 0 ] && [ -n "$pr_number" ]; then
+    if ! late_ronda_json="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$(repo_slug)" --pr "$pr_number" --configured-logins-json '[]' --match-mode configured_exact)"; then
+      aggregate_result=escalate
+      aggregate_reason=post_clean_recheck_thread_audit_failed
+      no_platform_late_count=-1
+    elif [ "$(printf '%s' "$late_ronda_json" | jq -r '.head_sha')" != "$loop_head_sha" ]; then
+      aggregate_result=needs_fixes
+      aggregate_reason=head_moved_during_run
+    else
+      ronda_blocking_threads_json="$(printf '%s' "$late_ronda_json" | jq -c '[.threads[] | select(.classification == "ronda")]')"
+      no_platform_late_count="$(printf '%s' "$ronda_blocking_threads_json" | jq 'map(.id) | unique | length')"
+      if [ "$no_platform_late_count" -gt 0 ]; then
+        aggregate_result=needs_fixes
+        aggregate_reason=late_review_threads
+        total_blocking_count=$((total_blocking_count + no_platform_late_count))
+      fi
+    fi
+  fi
   print_kv POST_CLEAN_RECHECK 0
   # Say WHY the recheck did not run (issue #1574). Protocol 91's readiness
-  # checklist treats no_thread_posting_platforms as "nothing could arrive late"
-  # and every other reason as "the verdict was never settled — re-run Step 7".
+  # checklist treats no_thread_posting_platforms as skipping only platform settle;
+  # Ronda threads still require a recheck. Other reasons require rerunning Step 7.
   if [ "$aggregate_result" != "clean" ]; then
     print_kv POST_CLEAN_RECHECK_SKIP_REASON not_clean
   elif [ "$compare_mode" -ne 0 ]; then
@@ -18464,11 +18660,14 @@ else
   fi
   # Emit LATE_THREADS_FOUND=0 on skipped paths so consumers can always rely on
   # the field being present, regardless of whether the recheck ran.
-  print_kv LATE_THREADS_FOUND 0
+  late_thread_count="${no_platform_late_count:-0}"
+  print_kv LATE_THREADS_FOUND "$late_thread_count"
   # The head binding applies to every clean verdict, not only settled ones:
   # a no-thread-platform run is just as stale once the PR moves.
   print_kv POST_CLEAN_HEAD_SHA "$loop_head_sha"
 fi
+
+print_kv RONDA_BLOCKING_THREADS_JSON "${ronda_blocking_threads_json:-[]}"
 
 # Head-move guard (#1574): a push that lands while the reviewers run leaves
 # the clean verdict describing a commit the PR no longer sits on. Refuse it

@@ -213,10 +213,15 @@ including `--operation merge --merge-session "$MERGE_SESSION"` and the frozen
 Before an authorized merge decision, run the delegated gate with the current
 candidate PR, resolver policy, reviewer, CI, risk, scope, and audit evidence:
 
+The gate input must contain `.repository` and `.pr.number` matching the target
+repository and PR before the assembler runs.
+
 <!-- workflow-shell-contract: bash-zsh -->
 ```bash
 set -euo pipefail
-./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input <file> [--policy <file>] [--repo-root <path>] [--product-repo <name>]
+./scripts/development-workflow/assemble-delegated-thread-evidence.sh \
+  --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --input "$GATE_FILE" --output "$THREAD_GATE_FILE"
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE" [--policy <file>] [--repo-root <path>] [--product-repo <name>]
 ```
 
 Bind each verdict to the head it was produced at: set `reviewer.headSha` to
@@ -808,7 +813,18 @@ Before merge:
     regardless of `mode`, `may_merge_pr`, or unrelated checkpoint state
     (BR5) — only a fixed commit or a verified human accept/reject decision
     resolves it.
-15. Run `run-epic-delegated-gate.sh` against the assembled evidence.
+15. Assemble current-head thread evidence and run the delegated gate against
+    its output. Follow the checked assembler-to-disposition transformation in
+    Protocol 94 for the pre-merge audit and reuse the same head-bound count in
+    the final disposition. Stop if assembly or validation fails.
+
+    <!-- workflow-shell-contract: bash -->
+    ```bash
+    bash scripts/development-workflow/assemble-delegated-thread-evidence.sh \
+      --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --input "$GATE_FILE" --output "$THREAD_GATE_FILE"
+    bash scripts/development-workflow/run-epic-delegated-gate.sh \
+      --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE" --json > "$GATE_RESULT"
+    ```
 
 Proceed to the normal repository merge protocol only when the delegated gate
 reports `merge_allowed`. If the gate reports `exceptional_bypass_authorized`,

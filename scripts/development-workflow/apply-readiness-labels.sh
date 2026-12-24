@@ -744,7 +744,7 @@ reviewer_waiver_platform=""
 reviewer_waiver_json='null'
 
 # configured_ready_reviewer_platforms — the platforms whose check run gates
-# readiness. Mirrors item-completion-self-check.sh's configured_review_platforms:
+# readiness. Mirrors workflow-lib.sh's completion_configured_review_platforms:
 # the repo-local override file wins when it declares the list.
 configured_ready_reviewer_platforms() {
   local config_file
@@ -2367,6 +2367,19 @@ if [ "$is_implementation_pr" = "true" ]; then
 else
   ready_platforms=""
 fi
+check_ronda_thread_evidence() {
+  [ "$label" = "ready-for-human-review" ] || return 0
+  if ! ronda_threads="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$repo" --pr "$pr_number" --configured-logins-json '[]' --match-mode suffix_equivalent)"; then
+    escalate ronda-thread-evidence-unavailable
+  fi
+  if [ "$(printf '%s' "$ronda_threads" | jq -r '.head_sha')" != "$head_sha" ]; then
+    escalate ronda-thread-head-mismatch
+  fi
+  if [ "$(printf '%s' "$ronda_threads" | jq -r '.ronda_blocking')" -gt 0 ]; then
+    printf '%s\n' "$ronda_threads" | jq -r '.threads[] | select(.classification == "ronda") | "Ronda blocking thread: \(.id) \(.path // "unknown"):\(.line // "?")"' >&2
+    refuse ronda-blocking-threads
+  fi
+}
 while IFS= read -r platform; do
   [ -n "$platform" ] || continue
   check_name="$(reviewer_check_name_for_platform "$platform")"
@@ -2574,6 +2587,8 @@ if [ "$reviewer_blocking" -gt 0 ] || [ "$verdict_blocking" -gt 0 ]; then
   [ "$blocking_count" -ge 1 ] || blocking_count=1
   refuse "blocking-findings"
 fi
+
+check_ronda_thread_evidence
 
 # readiness_check_exceptions_cover <baseline_json> — human check exceptions
 # (#197). Reads the failing check names from the CI baseline and the valid
@@ -2888,6 +2903,7 @@ fi
 if ! revalidate_ci_state; then
   refuse "reviewer-state-changed"
 fi
+check_ronda_thread_evidence
 current_head="$(gh pr view "$pr_number" --repo "$repo" --json headRefOid --jq '.headRefOid' 2>/dev/null)" || escalate head-revalidate-failed
 if [ -z "$current_head" ]; then
   escalate head-revalidate-failed

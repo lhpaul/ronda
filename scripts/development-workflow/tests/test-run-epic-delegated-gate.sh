@@ -303,6 +303,10 @@ cat > "$base_fixture" <<'JSON'
     "labels": ["ready-for-human-review", "ready-for-regression"],
     "inScope": true,
     "unresolvedBlockingThreads": 0,
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "threadEvidenceComplete": true,
+    "threadEvidenceHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "blockingThreads": [],
     "auditDispositionPresent": true
   },
   "reviewer": {
@@ -741,8 +745,22 @@ run_test "blank_mergeable_string_no_false_verdict" "false" "$(reason_match_for "
 whitespace_mergeable_fixture="$(write_fixture whitespace-mergeable '.pr.mergeable = "   "')"
 run_test "whitespace_only_mergeable_string_allows_merge" "merge_allowed" "$(decision_for "$whitespace_mergeable_fixture")"
 
-thread_fixture="$(write_fixture unresolved-thread '.pr.unresolvedBlockingThreads = 1')"
+thread_fixture="$(write_fixture unresolved-thread '.pr.unresolvedBlockingThreads = 1 | .pr.blockingThreads = [{id:"thread-1",classification:"ronda",path:"a.ts",line:1}]')"
 run_test "unresolved_thread_requires_fix" "fix_required" "$(decision_for "$thread_fixture")"
+missing_thread_evidence="$(write_fixture missing-thread-evidence 'del(.pr.threadEvidenceComplete)')"
+run_test "thread_evidence_missing_requires_human" "human_required" "$(decision_for "$missing_thread_evidence")"
+run_test "thread_evidence_missing_reason" "true" "$(reason_match_for "$missing_thread_evidence" 'thread_evidence_incomplete')"
+stale_thread_evidence="$(write_fixture stale-thread-evidence '.pr.threadEvidenceHeadSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"')"
+run_test "thread_evidence_stale_requires_fix" "fix_required" "$(decision_for "$stale_thread_evidence")"
+mixed_incomplete="$(write_fixture mixed-incomplete 'del(.pr.threadEvidenceComplete) | .reviewer.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .risk.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .reviewer.acceptedAdvisoriesWithoutRationale = 1')"
+_mixed_result="$("$GATE" --input "$mixed_incomplete" --json)"
+run_test "incomplete_with_stale_and_advisory_requires_human" "human_required" "$(printf '%s' "$_mixed_result" | jq -r '.decision')"
+run_test "incomplete_with_stale_and_advisory_retains_reasons" "true" "$(printf '%s' "$_mixed_result" | jq -r 'any(.reasons[]; contains("thread_evidence_incomplete")) and any(.reasons[]; contains("stale_verdict_head")) and any(.reasons[]; contains("advisories require rationale"))')"
+mixed_stale="$(write_fixture mixed-stale '.pr.threadEvidenceHeadSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .reviewer.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .risk.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"')"
+_mixed_result="$("$GATE" --input "$mixed_stale" --json)"
+run_test "stale_thread_and_verdict_requires_fix" "fix_required" "$(printf '%s' "$_mixed_result" | jq -r '.decision')"
+run_test "stale_thread_and_verdict_action" "true" "$(printf '%s' "$_mixed_result" | jq -r '.nextAction | contains("assembler") and contains("reviewer") and contains("risk")')"
+
 
 reviewer_fixture="$(write_fixture reviewer-blocker '.reviewer.blockingCount = 1')"
 run_test "reviewer_blocker_requires_fix" "fix_required" "$(decision_for "$reviewer_fixture")"
@@ -1361,6 +1379,22 @@ run_test "reviewer_access_blocking_finding_takes_precedence" "fix_required:revie
     jq -r '.decision + ":" + .reviewerAccess.classification'
 )"
 
+for _access_kind in ci review; do
+  if [ "$_access_kind" = ci ]; then _access_source="$access_with_ci_failure_fixture"; else _access_source="$access_with_review_blocker_fixture"; fi
+  for _thread_kind in incomplete stale; do
+    _mixed_fixture="$TMP_ROOT/thread-access-${_access_kind}-${_thread_kind}.json"
+    if [ "$_thread_kind" = incomplete ]; then
+      jq 'del(.pr.threadEvidenceComplete)' "$_access_source" > "$_mixed_fixture"
+    else
+      jq '.pr.threadEvidenceHeadSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' "$_access_source" > "$_mixed_fixture"
+    fi
+    _mixed_output="$("$GATE" --input "$_mixed_fixture" --json)"
+    run_test "thread_${_thread_kind}_${_access_kind}_decision" "fix_required:${_access_kind}_blocker" "$(printf '%s' "$_mixed_output" | jq -r '.decision + ":" + .reviewerAccess.classification')"
+    run_test "thread_${_thread_kind}_${_access_kind}_reason" "true" "$(printf '%s' "$_mixed_output" | jq -r --arg reason "thread_evidence_${_thread_kind}" 'any(.reasons[]; contains($reason))')"
+    run_test "thread_${_thread_kind}_${_access_kind}_action" "true" "$(printf '%s' "$_mixed_output" | jq -r '.nextAction | contains("thread evidence assembler") and contains("reviewer")')"
+  done
+done
+
 text_output="$("$GATE" --input "$risk_fixture")"
 run_test "text_output_includes_decision" "yes" "$(grep -q 'Decision: human_required' <<< "$text_output" && echo yes || echo no)"
 
@@ -1451,7 +1485,7 @@ security_advisory_fixed_fixture="$(write_fixture security-advisory-fixed "
 run_test "security_advisory_fixed_allows_merge" "merge_allowed" "$(decision_for "$security_advisory_fixed_fixture")"
 
 fixed_stale_head_fixture="$TMP_ROOT/security-advisory-fixed-stale-head.json"
-jq '.pr.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' \
+jq '.pr.headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .pr.threadEvidenceHeadSha = .pr.headSha' \
   "$security_advisory_fixed_fixture" > "$fixed_stale_head_fixture"
 run_test "fixed_status_stale_head_still_blocks" "human_required" "$(decision_for "$fixed_stale_head_fixture")"
 

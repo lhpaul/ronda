@@ -13,6 +13,7 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 PROTOCOL="$REPO_ROOT/docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md"
 CHECKLIST="$REPO_ROOT/scripts/development-workflow/pr-label-readiness-checklist.sh"
+THREAD_HELPER="$REPO_ROOT/scripts/development-workflow/ronda-readiness-threads.sh"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -35,7 +36,7 @@ run_test() {
 [ -f "$CHECKLIST" ] || { echo "FAIL: checklist script not found at $CHECKLIST"; exit 1; }
 
 # --- 1. Every embedded GraphQL query is brace-balanced -----------------------
-_balance_report="$(python3 - "$PROTOCOL" "$CHECKLIST" <<'PY'
+_balance_report="$(python3 - "$PROTOCOL" "$CHECKLIST" "$THREAD_HELPER" <<'PY'
 import re
 import sys
 
@@ -44,7 +45,8 @@ count = 0
 pattern = re.compile(r"gh api graphql -f query='(?P<query>[^']*)'")
 for path in sys.argv[1:]:
     text = open(path, encoding="utf-8").read()
-    for match in pattern.finditer(text):
+    helper_pattern = re.compile(r"QUERY = '''(?P<query>.*?)'''", re.DOTALL)
+    for match in list(pattern.finditer(text)) + list(helper_pattern.finditer(text)):
         count += 1
         query = match.group("query")
         line = text.count("\n", 0, match.start()) + 1
@@ -67,7 +69,7 @@ else:
     print(f"balanced:{count}")
 PY
 )"
-run_test "graphql_queries_brace_balanced" "balanced:3" "$_balance_report"
+run_test "graphql_queries_brace_balanced" "balanced:1" "$_balance_report"
 
 # --- 2. Protocol routes to script; checklist body not duplicated -------------
 _invoke_count="$(grep -c 'pr-label-readiness-checklist.sh' "$PROTOCOL" || true)"
@@ -92,9 +94,9 @@ fi
 run_test "step_8a_dedupes_check_runs_by_key" "yes" "$_dedupes_check_runs"
 
 # Runnable gates derive owner/repo from TARGET_REPO in the extracted script.
-_uses_derived_owner="$(grep -c -- '-f owner="\$GRAPHQL_OWNER" -f repo="\$GRAPHQL_REPO"' "$CHECKLIST" || true)"
+_uses_derived_owner="$(grep -c -- 'ronda-readiness-threads.sh" --repo "\$TARGET_REPO"' "$CHECKLIST" || true)"
 run_test "checklist_script_passes_derived_owner_repo" "1" "$_uses_derived_owner"
-_derives_repo="$(grep -c 'GRAPHQL_REPO="${TARGET_REPO#\*/}"' "$CHECKLIST" || true)"
+_derives_repo="$(grep -c "owner, repo = args.repo.split('/')" "$THREAD_HELPER" || true)"
 run_test "checklist_script_derives_repo_from_target_repo" "1" "$_derives_repo"
 
 if grep -q 'TARGET_REPO=$(repo_slug)' "$CHECKLIST"; then
@@ -109,21 +111,21 @@ _syntax_error="$(bash -n "$CHECKLIST" 2>&1 || true)"
 run_test "step_8a_checklist_parses_as_bash" "" "$_syntax_error"
 
 # --- 4. Planted-violation proof (REVIEW.md) ---------------------------------
-# An extra closing brace in a GraphQL query must fail check 1; the real protocol
+# An extra closing brace in a GraphQL query must fail check 1; the real helper
 # (checked above as graphql_queries_brace_balanced) is the pass direction.
 _PLANT_TMP="$(mktemp -d)"
 _PLANT_PROTOCOL="$_PLANT_TMP/protocol-91-planted.md"
-cp "$PROTOCOL" "$_PLANT_PROTOCOL"
+cp "$THREAD_HELPER" "$_PLANT_PROTOCOL"
 python3 - "$_PLANT_PROTOCOL" <<'PY'
 import re
 import sys
 
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-pattern = re.compile(r"(gh api graphql -f query='(?P<query>[^']*)')")
+pattern = re.compile(r"QUERY = '''(?P<query>.*?)'''", re.DOTALL)
 match = pattern.search(text)
 if not match:
-    raise SystemExit("planted-protocol: no graphql query found")
+    raise SystemExit("planted-helper: no graphql query found")
 broken = match.group("query") + "}"
 text = text[: match.start("query")] + broken + text[match.end("query") :]
 open(path, "w", encoding="utf-8").write(text)
@@ -134,7 +136,7 @@ import re
 import sys
 
 text = open(sys.argv[1], encoding="utf-8").read()
-pattern = re.compile(r"gh api graphql -f query='(?P<query>[^']*)'")
+pattern = re.compile(r"QUERY = '''(?P<query>.*?)'''", re.DOTALL)
 bad = []
 count = 0
 for match in pattern.finditer(text):
@@ -416,6 +418,58 @@ print("verified:4")
 PYTEST
 )"
 run_test "nested_helper_single_result_and_failure_diagnostics" "verified:4" "$_nested_report"
+
+# Run the documented late-thread snippet with fake helper, guard, and GitHub.
+_late_thread_report="$(python3 - "$PROTOCOL" <<'PYTEST'
+from pathlib import Path
+import os, re, subprocess, sys, tempfile
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+section = text.split("### 8a.1:", 1)[1].split("**Interpretation**:", 1)[0]
+code = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    scripts = root / "scripts/development-workflow"
+    scripts.mkdir(parents=True)
+    (root / "bin").mkdir()
+    (scripts / "ronda-readiness-threads.sh").write_text("""#!/bin/bash
+[ "${CASE:-}" != helper_fail ] || exit 2
+printf '{"head_sha":"%s","distinct_blocking":%s,"threads":[{"id":"thread-1","path":"x","line":1}]}' "${EVIDENCE_HEAD:-aaa}" "${EVIDENCE_BLOCKING:-0}"
+""")
+    (scripts / "pr-ownership-guard.sh").write_text("""#!/bin/bash
+[ "${CASE:-}" != guard_fail ]
+""")
+    gh = root / "bin/gh"
+    gh.write_text("""#!/bin/bash
+if [ "$1" = pr ] && [ "$2" = view ]; then
+  [ "${CASE:-}" != head_fail ] || exit 1
+  printf '%s' "${LIVE_HEAD:-aaa}"
+elif [ "$1" = pr ] && [ "$2" = edit ]; then
+  case " $* " in
+    *" --remove-label "*) printf removed >> "$REMOVAL_LOG" ;;
+    *" --add-label "*) printf added >> "$REMOVAL_LOG" ;;
+    *) exit 9 ;;
+  esac
+else exit 9
+fi
+""")
+    gh.chmod(0o755)
+    for case, evidence, expected, actions, blocking in [
+        ("clean", "aaa", 0, "", "0"), ("helper_fail", "aaa", 4, "removed", "0"),
+        ("stale", "bbb", 4, "removed", "0"), ("head_fail", "aaa", 4, "removed", "0"),
+        ("guard_fail", "bbb", 14, "", "0"), ("blocker", "aaa", 6, "removedadded", "1"),
+    ]:
+        log = root / "removal.log"
+        log.unlink(missing_ok=True)
+        env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+                   TARGET_REPO="owner/repo", PR_NUMBER="42", BRANCH="feature/42-test",
+                   CASE=case, EVIDENCE_HEAD=evidence, EVIDENCE_BLOCKING=blocking, REMOVAL_LOG=str(log))
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", code], cwd=root, env=env, capture_output=True, text=True)
+        assert result.returncode == expected, (case, result.returncode, result.stderr)
+        assert (log.read_text() if log.exists() else "") == actions, (case, result.stderr)
+print("verified:6")
+PYTEST
+)"
+run_test "late_thread_evidence_removes_readiness_guarded" "verified:6" "$_late_thread_report"
 
 echo "${PASS_COUNT} passed, ${FAIL_COUNT} failed"
 

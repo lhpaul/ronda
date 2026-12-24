@@ -1220,9 +1220,9 @@ unset _1877_padding _1877_large_help
 # of its own (AC-2), and Protocols 91/92 must describe one contract (AC-3).
 run_test "p91_has_no_fixed_recheck_sleep" "0" \
   "$(grep_count_or_zero 'sleep 10' "$_1574_p91")"
-# Both clean paths — settled and no-thread-platforms — emit the head binding,
+# Settled, no-thread-platforms, and no-platform skip paths emit the head binding,
 # and the head is read before any reviewer is dispatched, then compared after.
-run_test "loop_emits_head_sha_on_both_clean_paths" "2" \
+run_test "loop_emits_head_sha_on_all_clean_paths" "3" \
   "$(grep_count_or_zero 'print_kv POST_CLEAN_HEAD_SHA' "$_1574_loop")"
 run_test "loop_reads_head_before_dispatch" "yes" \
   "$(awk '/^loop_head_sha=""/{h=NR} /^aggregate_result="skipped"/{a=NR} END{exit !(h>0 && a>0 && h>a)}' "$_1574_loop" && echo yes || echo no)"

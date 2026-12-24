@@ -191,9 +191,17 @@ set -euo pipefail
   --pr <pr-number> --why-safe-file <why-safe-file> \
   --max-risk <stages.<stage>.max_merge_risk>
 
-# 2. Run the delegated gate with the assembled evidence
-./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input <evidence-file>
+# 2. Bind complete thread evidence to the current head, then run the gate.
+./scripts/development-workflow/assemble-delegated-thread-evidence.sh \
+  --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --input "$GATE_FILE" --output "$THREAD_GATE_FILE"
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE"
 ```
+
+Missing or invalid thread evidence produces `thread_evidence_incomplete` and
+requires human attention after reviewer-access checks; a stale head produces
+`thread_evidence_stale_head` and requires fresh evidence. Retain all other
+blocking reasons. Protocol 94 specifies the checked copy into merge audit
+dispositions and reuse of the pre-merge evidence in the final disposition.
 
 **These two helpers use different, independently documented evidence
 schemas** — see `--help` on each script for the exact shape and a worked
@@ -324,7 +332,7 @@ condition rather than marking the item complete.
 ## 4. Named Stop Conditions
 
 The following stop condition names are recognized by this enforcement. They are
-sourced from the `stop_conditions` list in `guardrails.md` plus the two
+sourced from the `stop_conditions` list in `guardrails.md` plus the
 enforcement-specific conditions added here. Using the exact strings from this
 table is required for consistent stop reporting.
 
@@ -333,7 +341,9 @@ table is required for consistent stop reporting.
 | `unclear_requirements` | A requirement or acceptance criterion is ambiguous, or an established access refusal cannot be classified as a tool/path or credential denial, and needs a human decision. |
 | `architecture_decision` | An architectural choice requires human input before the agent can safely proceed. |
 | `failing_ci` | One or more required CI checks are red or in a persistent-failure state. |
-| `unresolved_blocking_review` | A blocking review thread from a configured automated reviewer or a human reviewer remains unresolved. |
+| `thread_evidence_incomplete` | Complete current-head review-thread evidence is unavailable or invalid; stop and investigate. |
+| `thread_evidence_stale_head` | Thread evidence is bound to a different PR head; collect fresh evidence. |
+| `unresolved_blocking_review` | A blocking review thread from a configured automated reviewer, a human reviewer, or Ronda dogfood remains unresolved. |
 | `high_risk_change` | The PR is classified above the configured `max_merge_risk` for the stage. |
 | `destructive_action` | The next action would delete branches, data, releases, or other non-recoverable artifacts. |
 | `human_checkpoint_required` | A declared stage-scoped human checkpoint for the PR's work item is still pending, or the PR still carries `human-checkpoint-required`. |

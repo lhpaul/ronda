@@ -255,155 +255,6 @@ json_field() {
   printf '%s\n' "$output"
 }
 
-bot_login_for_platform() {
-  case "$1" in
-    coderabbit) printf 'coderabbitai\n' ;;
-    devin) printf 'devin-ai-integration\n' ;;
-    greptile) printf 'greptile-apps\n' ;;
-    codex-github) printf '%s\n' "${CODEX_GITHUB_BOT_LOGIN:-chatgpt-codex-connector[bot]}" ;;
-    claude-code-action) printf '%s\n' "${CLAUDE_CODE_ACTION_BOT_LOGIN:-claude[bot]}" ;;
-    copilot) printf '%s\n' "${COPILOT_BOT_LOGIN:-copilot-pull-request-reviewer[bot]}" ;;
-    bugbot) printf '%s\n' "${BUGBOT_BOT_LOGIN:-cursor[bot]}" ;;
-    ronda) printf '%s\n' "${RONDA_BOT_LOGIN:-ronda[bot]}" ;;
-    *) printf '\n' ;;
-  esac
-}
-
-# Platforms that never post GitHub review threads (local runtime / CLI only).
-platform_has_no_review_threads() {
-  case "$1" in
-    local-ai-reviewer|coderabbit-cli|pr-agent|haystack) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-# True when at least one review platform is configured and every configured
-# platform is a no-thread platform, so the review-threads row cannot apply.
-configured_platforms_all_no_thread() {
-  local config_file=""
-  local platform=""
-  local seen=0
-
-  local resolved_platforms
-  config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
-  resolved_platforms="$(configured_review_platforms "$config_file")" || return 2
-  while IFS= read -r platform; do
-    [ -n "$platform" ] || continue
-    platform_has_no_review_threads "$platform" || return 1
-    seen=1
-  done <<< "$resolved_platforms"
-  [ "$seen" -eq 1 ]
-}
-
-thread_bot_login_variants() {
-  local bot_login="$1"
-  [ -n "$bot_login" ] || return 0
-
-  printf '%s\n' "$bot_login"
-  case "$bot_login" in
-    *"[bot]") printf '%s\n' "${bot_login%"[bot]"}" ;;
-    *) printf '%s[bot]\n' "$bot_login" ;;
-  esac
-}
-
-configured_review_platforms() {
-  local config_file="$1"
-
-  if [ "$config_file" = "$(workflow_config_file)" ]; then
-    WORKFLOW_APPLY_LOCAL_REVIEW_OVERRIDES=1 workflow_config_review_platforms "$config_file"
-  else
-    workflow_config_review_platforms "$config_file"
-  fi
-}
-
-configured_thread_bot_logins_json() {
-  local config_file=""
-  local platform=""
-  local bot_login=""
-  local -a bot_logins=()
-
-  local resolved_platforms
-  config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
-  resolved_platforms="$(configured_review_platforms "$config_file")" || return 2
-  while IFS= read -r platform; do
-    [ -n "$platform" ] || continue
-    bot_login="$(bot_login_for_platform "$platform")"
-    [ -n "$bot_login" ] || continue
-    while IFS= read -r bot_login_variant; do
-      [ -n "$bot_login_variant" ] || continue
-      bot_logins+=("$bot_login_variant")
-    done < <(thread_bot_login_variants "$bot_login")
-  done <<< "$resolved_platforms"
-
-  if [ "${#bot_logins[@]}" -eq 0 ]; then
-    printf '[]\n'
-    return 0
-  fi
-
-  printf '%s\n' "${bot_logins[@]}" | jq -R . | jq -s 'unique'
-}
-
-fetch_review_threads_json() {
-  local owner="$1"
-  local name="$2"
-  local number="$3"
-  local cursor=""
-  local response=""
-  local combined="[]"
-  local nodes=""
-  local has_next=""
-  local end_cursor=""
-  local query='
-    query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
-      repository(owner: $owner, name: $name) {
-        pullRequest(number: $number) {
-          reviewThreads(first: 100, after: $cursor) {
-            nodes { isResolved isOutdated comments(first: 1) { nodes { databaseId author { login } body } } }
-            pageInfo { hasNextPage endCursor }
-          }
-        }
-      }
-    }'
-
-  while :; do
-    if [ -n "$cursor" ]; then
-      response="$(gh api graphql -F owner="$owner" -F name="$name" -F number="$number" -F cursor="$cursor" -f query="$query" 2>&1)" || {
-        printf '%s\n' "$response"
-        return 1
-      }
-    else
-      response="$(gh api graphql -F owner="$owner" -F name="$name" -F number="$number" -f query="$query" 2>&1)" || {
-        printf '%s\n' "$response"
-        return 1
-      }
-    fi
-
-    nodes="$(printf '%s\n' "$response" | jq -c '.data.repository.pullRequest.reviewThreads.nodes // []' 2>&1)" || {
-      printf '%s\n' "$nodes"
-      return 1
-    }
-    combined="$(jq -c --argjson existing "$combined" --argjson nodes "$nodes" '$existing + $nodes' <<< '{}')" || return 1
-
-    has_next="$(printf '%s\n' "$response" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage // false' 2>&1)" || {
-      printf '%s\n' "$has_next"
-      return 1
-    }
-    [ "$has_next" = "true" ] || break
-
-    end_cursor="$(printf '%s\n' "$response" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""' 2>&1)" || {
-      printf '%s\n' "$end_cursor"
-      return 1
-    }
-    if [ -z "$end_cursor" ] || [ "$end_cursor" = "null" ]; then
-      printf 'reviewThreads pagination reported hasNextPage=true without endCursor\n'
-      return 1
-    fi
-    cursor="$end_cursor"
-  done
-
-  printf '%s\n' "$combined"
-}
-
 fetch_latest_review_summary() {
   local repo="$1"
   local number="$2"
@@ -461,7 +312,7 @@ local_ai_reviewer_configured() {
 
   local resolved_platforms
   config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
-  resolved_platforms="$(configured_review_platforms "$config_file")" || return 2
+  resolved_platforms="$(completion_configured_review_platforms "$config_file")" || return 2
   while IFS= read -r platform; do
     [ "$platform" = "local-ai-reviewer" ] && return 0
   done <<< "$resolved_platforms"
@@ -526,7 +377,7 @@ reviewer_check_names_json() {
 
   local resolved_platforms
   config_file="$(workflow_effective_config_file 2>/dev/null || workflow_config_file)"
-  resolved_platforms="$(configured_review_platforms "$config_file")" || return 2
+  resolved_platforms="$(completion_configured_review_platforms "$config_file")" || return 2
   while IFS= read -r platform; do
     [ -n "$platform" ] || continue
     check_name="$(reviewer_check_name_for_platform "$platform")"
@@ -872,7 +723,7 @@ if [ -n "$pr_number" ]; then
 
       if ! is_true "$require_review_summary"; then
         add_row "pull_request.local_reviewer_head" "unavailable_optional" "not claimed" "--require-review-summary not set"
-      elif ! configured_review_platforms "$(workflow_effective_config_file 2>/dev/null || workflow_config_file)" >/dev/null; then
+      elif ! completion_configured_review_platforms "$(workflow_effective_config_file 2>/dev/null || workflow_config_file)" >/dev/null; then
         add_row "pull_request.local_reviewer_head" "unavailable_required" "source resolution failed" "configured review platforms"
       elif local_ai_configured_status=0
         local_ai_reviewer_configured || local_ai_configured_status=$?
@@ -981,38 +832,27 @@ if [ -n "$pr_number" ]; then
       fi
 
       if is_true "$require_review_threads"; then
-        owner="${pr_repo%%/*}"
-        name="${pr_repo#*/}"
-        if ! thread_bot_logins_json="$(configured_thread_bot_logins_json)"; then
+        if ! thread_bot_logins_json="$(completion_configured_thread_bot_logins_json)"; then
           add_row "pull_request.reviewer_configuration" "unavailable_required" "source resolution failed" "configured review platforms"
           thread_bot_logins_json='[]'
         fi
         threads_json=""
-        thread_count=""
-        graph_thread_comment_ids="[]"
-        if [ "$(printf '%s\n' "$thread_bot_logins_json" | jq -r 'length')" = "0" ]; then
-          if configured_platforms_all_no_thread; then
-            add_row "pull_request.review_threads" "not_applicable" "configured review platforms post no review threads" "configured review platforms"
+        if ! threads_json="$("$SCRIPT_DIR/ronda-readiness-threads.sh" --repo "$pr_repo" --pr "$pr_number" --configured-logins-json "$thread_bot_logins_json" --match-mode configured_exact 2>&1)"; then
+          add_row "pull_request.review_threads" "unavailable_required" "$threads_json" "complete GraphQL thread evidence"
+        elif [ "$(printf '%s' "$threads_json" | jq -r '.head_sha')" != "$pr_head_oid" ]; then
+          add_row "pull_request.review_threads" "unavailable_required" "thread evidence head differs from PR" "complete GraphQL thread evidence"
+        elif [ "$(printf '%s' "$threads_json" | jq -r '.ronda_blocking')" -gt 0 ]; then
+          details="$(printf '%s' "$threads_json" | jq -r '[.threads[] | select(.classification == "ronda") | "\(.id) \(.path // "unknown"):\(.line // "?")"] | join(", ")')"
+          add_row "pull_request.review_threads" "discrepancy" "Ronda blocking threads: $details" "complete GraphQL thread evidence"
+        elif [ "$(printf '%s' "$thread_bot_logins_json" | jq -r 'length')" = "0" ]; then
+          if completion_configured_platforms_all_no_thread; then
+            add_row "pull_request.review_threads" "not_applicable" "configured platforms post no review threads; Ronda evidence clean" "configured review platforms; GraphQL"
           else
             add_row "pull_request.review_threads" "unavailable_required" "no configured bot logins" "configured review platforms"
           fi
-        elif threads_json="$(fetch_review_threads_json "$owner" "$name" "$pr_number" 2>&1)" \
-          && thread_count="$(printf '%s\n' "$threads_json" | jq -r --argjson botLogins "$thread_bot_logins_json" '
-            [
-              .[]
-              | select(.isResolved == false)
-              | select((.isOutdated // false) == false)
-              | select((.comments.nodes[0].body // "") | contains("✅ Addressed") | not)
-              | select(.comments.nodes[0].author.login as $author | ($botLogins | index($author)) != null)
-            ]
-            | length
-          ' 2>&1)" \
-          && graph_thread_comment_ids="$(printf '%s\n' "$threads_json" | jq -c '
-            [
-              .[]
-              | .comments.nodes[0].databaseId // empty
-            ]
-          ' 2>&1)"; then
+        else
+          thread_count="$(printf '%s' "$threads_json" | jq -r '.configured_bot')"
+          graph_thread_comment_ids="$(printf '%s' "$threads_json" | jq -c '.opening_comment_ids')"
           if rest_comment_count="$(fetch_unreplied_rest_review_comments_count "$pr_repo" "$pr_number" "$thread_bot_logins_json" "$graph_thread_comment_ids" 2>&1)"; then
             review_thread_total=$((thread_count + rest_comment_count))
             if [ "$review_thread_total" = "0" ]; then
@@ -1023,8 +863,6 @@ if [ -n "$pr_number" ]; then
           else
             add_row "pull_request.review_threads" "unavailable_required" "$rest_comment_count" "gh api pulls comments"
           fi
-        else
-          add_row "pull_request.review_threads" "unavailable_required" "$thread_count" "gh api graphql reviewThreads"
         fi
       else
         add_row "pull_request.review_threads" "unavailable_optional" "not claimed" "review thread check not required for this terminal claim"

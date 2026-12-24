@@ -36,6 +36,8 @@ Renders or applies stable /run-epic audit comments. Apply mode updates an
 existing marker comment or creates one when no marker exists.
 
 Merge-operation apply calls require --operation merge --merge-session <path>.
+They also require .verification.thread_evidence_required=true and a valid
+nonnegative integer .verification.unresolved_thread_count in the input.
 Use --merge-step <id> when pre/final writes share a marker. The frozen session
 must declare the exact destination and marker; intent precedes the write and
 independent read-back verifies its body. Non-merge pre-stage calls retain their
@@ -790,6 +792,17 @@ apply_comment_unjournaled() {
   fi
 }
 
+validate_pr_thread_evidence() {
+  if ! printf '%s' "$input_json" | jq -e '
+    .verification.thread_evidence_required == true and
+    (.verification.unresolved_thread_count | type == "number") and
+    (.verification.unresolved_thread_count >= 0) and
+    ((.verification.unresolved_thread_count | floor) == .verification.unresolved_thread_count)
+  ' >/dev/null 2>&1; then
+    return 1
+  fi
+}
+
 apply_comment() {
   local target="$1" marker="$2" body="$3"
   local destination binding body_file selected_repo selected_pr selected_step status
@@ -815,6 +828,9 @@ apply_comment() {
   if ! printf '%s\n' "$binding" | jq -e '.admissionValid == true' >/dev/null; then
     rm -f "$body_file"
     error_exit "merge-operation audit requires durable admitted session"
+  fi
+  if [ "$marker" = "$PR_MARKER" ]; then
+    validate_pr_thread_evidence || { rm -f "$body_file"; error_exit "complete thread evidence count is required for PR merge disposition"; }
   fi
   selected_repo="$(printf '%s\n' "$binding" | jq -er '.selectedRepo')" || { rm -f "$body_file"; error_exit "selected audit repository missing"; }
   selected_pr="$(printf '%s\n' "$binding" | jq -er '.selectedPR')" || { rm -f "$body_file"; error_exit "selected audit PR missing"; }
@@ -905,6 +921,9 @@ input_json="$(load_input_json "$input_file")"
 
 case "$command" in
   render-pr-disposition)
+    if [ "$(printf '%s' "$input_json" | jq -r '.verification.thread_evidence_required // false')" = "true" ]; then
+      validate_pr_thread_evidence || error_exit "complete thread evidence count is required for PR merge disposition"
+    fi
     validate_advisories "$input_json"
     validate_security_advisories "$input_json"
     warn_per_finding_advisories "$input_json"

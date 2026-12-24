@@ -106,7 +106,9 @@ Use the final delegated gate before merge:
 <!-- workflow-shell-contract: bash-zsh -->
 ```bash
 set -euo pipefail
-./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input <file> [--policy <file>]
+./scripts/development-workflow/assemble-delegated-thread-evidence.sh \
+  --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --input "$GATE_FILE" --output "$THREAD_GATE_FILE"
+./scripts/development-workflow/run-epic-delegated-gate.sh --merge-session "$MERGE_SESSION" --input "$THREAD_GATE_FILE" [--policy <file>]
 ```
 
 Use the audit helper for pre-stage delegated decisions:

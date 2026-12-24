@@ -73,6 +73,10 @@ This protocol is entered from two paths:
   (Steps 4–5). When guardrails permit delegated merge, `/run-items` may continue
   after `ready-for-human-review` through Guardrails Enforcement Gate 5 and scoped
   Protocol 94 batch merge per `.agents/skills/run-items/SKILL.md` rule 10. The
+  gate input must contain `.repository` and `.pr.number` matching the target
+  repository and PR. It must first pass through
+  `assemble-delegated-thread-evidence.sh` at its current head; Protocol 94
+  specifies the checked copy of that evidence into merge dispositions. The
   bounded-prelude confirmation recorded for that invocation is the merge gate;
   Step 5.5 below applies to batches proposed by `/run-work`, not to this
   explicit-list execution path.
@@ -1769,8 +1773,9 @@ one is running.
 
 Before reporting any PR as ready for human review, independently query the actual PR state via `gh pr view`. Run this check for every PR that a Work Item Runner reports as ready:
 
+<!-- workflow-shell-contract: bash-zsh -->
 ```bash
-gh pr view <pr_number> --json baseRefName,isDraft,labels,statusCheckRollup,comments,files
+gh pr view <pr_number> --json baseRefName,headRefOid,isDraft,labels,statusCheckRollup,comments,files
 ```
 
 The `files` field is required to verify changelog artifact presence independently (see table below). Do not skip it.
@@ -1781,19 +1786,31 @@ before accepting the PR as `ready-for-human-review`. A `RESULT=block` or
 `RESULT=escalate` keeps the item in progress; the batch summary must report the
 residual gate outcome instead of counting the item as terminal.
 
-For the `reviewThreads` resolution check, `gh pr view --json` does not expose `reviewThreads`; use the GraphQL API directly:
+For independent thread verification on every PR, including when no review platform
+is configured, use the shared read-only paginated helper. Resolve the configured
+reviewer login list using the same policy as the completion check; reject missing
+configuration. Compare the returned `head_sha` to the live `gh pr view` head and
+require complete evidence with `distinct_blocking == 0`. Any helper failure or
+head mismatch prevents readiness. The helper includes current unresolved Ronda
+Blocking findings and preserves configured-reviewer semantics; see Protocol 91.
 
+<!-- workflow-shell-contract: bash -->
 ```bash
-gh api graphql -f query='
-  query($owner:String!, $repo:String!, $number:Int!) {
-    repository(owner:$owner, name:$repo) {
-      pullRequest(number:$number) {
-        reviewThreads(first: 100) {
-          nodes { isResolved comments(first: 1) { nodes { author { login } } } }
-        }
-      }
-    }
-  }' -F owner=<owner> -F repo=<repo> -F number=<pr_number>
+bash -s -- "$PR_REPOSITORY" "$PR_NUMBER" "$PR_HEAD_SHA" <<'BASH'
+set -euo pipefail
+PR_REPOSITORY="$1" PR_NUMBER="$2" PR_HEAD_SHA="$3"
+source ./scripts/development-workflow/workflow-lib.sh
+THREAD_LOGINS="$(completion_configured_thread_bot_logins_json)"
+if [ "$(printf '%s' "$THREAD_LOGINS" | jq 'length')" -eq 0 ]; then
+  completion_configured_platforms_all_no_thread --allow-empty
+fi
+THREAD_EVIDENCE="$(./scripts/development-workflow/ronda-readiness-threads.sh --repo "$PR_REPOSITORY" --pr "$PR_NUMBER" --configured-logins-json "$THREAD_LOGINS" --match-mode configured_exact)"
+test "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.head_sha')" = "$PR_HEAD_SHA"
+if [ "$(printf '%s' "$THREAD_EVIDENCE" | jq -r '.distinct_blocking')" != 0 ]; then
+  printf '%s\n' "$THREAD_EVIDENCE" | jq '.threads[]' >&2
+  exit 1
+fi
+BASH
 ```
 
 Verify all of the following by querying artifact state directly. If any check fails, apply the remediation action in the table below — **do not redispatch the agent for label-only gaps**:
@@ -1806,7 +1823,7 @@ Verify all of the following by querying artifact state directly. If any check fa
 | `ready-for-regression` label                    | Present in the `labels` array on `feature/*`, `fix/*`, `refactor/*`, `hotfix/*`, and `backport/hotfix/*` PRs; not required for `spec/*`, `implementation-plan/*`, or graduation PRs (head branch `develop-<slug>`, base branch `develop`)                                                                                                                                                                                 | **Apply through the helper** (primary enforcement point, issue #1408): `./scripts/development-workflow/apply-readiness-labels.sh --pr <pr_number> --label ready-for-regression`. Never `gh pr edit --add-label ready-*` directly. Log as protocol deviation: `PROTOCOL_DEVIATION: ready-for-regression was missing on PR #<N> — applied by orchestrator Step 5.1`. **Do not redispatch the agent for this gap alone.** Do not apply this remediation to graduation PRs (`develop-<slug>` → `develop`) — they are explicitly exempt (BR-6 of the graduation spec). |
 | No `needs-fixes` label                          | Absent from the `labels` array                                                                                                                                                                                                                                                                                                                                                                                            | Remove: `gh pr edit <pr_number> --remove-label "needs-fixes"` (only after CI and reviews are confirmed clean)                                                                                                                                                                                     |
 | Changelog artifact presence                     | A top-level path matching `changelog.d/<item>.<kind>.<slug>.md` appears in the `files` array for `feature/*`, `fix/*`, and `refactor/*` PRs, where `<kind>` is `added`, `changed`, `deprecated`, `removed`, `fixed`, or `security`; `changelog.d/README.md`, nested paths, and malformed names do not satisfy the gate. Exception: if the PR fixes or adjusts unreleased work and intentionally leaves an existing fragment unchanged because that fragment already describes the corrected behavior, the PR body or reviewer-loop summary must name that existing top-level fragment and the fragment must exist on the base branch. `bash scripts/development-workflow/changelog-fragments.sh validate` must also pass. `CHANGELOG.md` appears for `hotfix/*` PRs; neither is required for `spec/*`, `implementation-plan/*`, or `backport/hotfix/*` (the versioned CHANGELOG entry already exists in `main` and flows to `develop` via the merge)                              | Redispatch agent to add the required changelog fragment or hotfix CHANGELOG entry and push, or to document the unchanged-existing-fragment exception with the fragment path and evidence that it exists on the base branch. Do not accept the PR as ready until the appropriate changelog artifact appears in the PR's file set, or the exception evidence is present, and fragment validation is clean.                                                                                                                                                              |
-| All automated-reviewer `reviewThreads` resolved | GraphQL `reviewThreads.nodes[].isResolved=true` (or `✅ Addressed` in body) for every thread authored by a configured bot login (skip this check only when Step 7 was `skipped` because no review platforms are configured)                                                                                                                                                                                               | Redispatch agent to address unresolved threads                                                                                                                                                                                                                                                    |
+| Complete current-head review-thread evidence | The shared helper succeeds, its head matches the live PR head, and `distinct_blocking` is zero, including Ronda findings even with no platforms configured. | Redispatch the agent for blocking threads; retry or escalate incomplete or stale evidence. |
 | Automated reviewer loop summary comment         | At least one latest PR comment containing "Automated Reviewer Loop Summary", "Reviewer Loop Summary", or "No blocking PR feedback" whose result is `clean` or `skipped` (skip this check only when Step 7 was `skipped` because no review platforms are configured). **`pr-review-loop.sh` posts this comment automatically on clean, needs-fixes, and escalate exits** — a missing comment, stale comment, or comment whose latest result is `needs_fixes`, `escalate`, `timeout`, `pending_timeout`, or any other non-clean terminal state means Step 7 is not complete | Redispatch agent to run Step 7 to completion or escalate the non-clean reviewer-loop result                                                                                                                                                                                                        |
 | CI checks                                       | The latest run of every required status check is green (`state: SUCCESS` or `conclusion: success`), after `normalize_status_check_rollup` (`workflow-lib.sh`) collapses superseded runs; a raw-rollup count of non-green entries is not readiness evidence (Protocol 91 Step 8, "Superseded runs")                                                                                                                                                                                                                                                                                                                                          | Redispatch agent to fix failing checks                                                                                                                                                                                                                                                            |
 

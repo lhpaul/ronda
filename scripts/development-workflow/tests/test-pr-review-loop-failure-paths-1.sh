@@ -213,14 +213,16 @@ _docs_is_outdated_field_count="$(grep -h 'nodes { isResolved isOutdated comments
   "$REPO_ROOT/docs/workflow/development-workflow/protocols/03-implement-development-protocol.md" \
   "$REPO_ROOT/docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md" \
   | wc -l | tr -d ' ')"
-run_test "manual_readiness_audit_docs_request_is_outdated" "5" "$_docs_is_outdated_field_count"
+run_test "manual_readiness_audit_docs_request_is_outdated" "2" "$_docs_is_outdated_field_count"
 
 _docs_is_outdated_filter_count="$(grep -h 'select((.isOutdated // false) == false)' \
   "$REPO_ROOT/scripts/development-workflow/pr-label-readiness-checklist.sh" \
   "$REPO_ROOT/docs/workflow/development-workflow/protocols/03-implement-development-protocol.md" \
   "$REPO_ROOT/docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md" \
   | wc -l | tr -d ' ')"
-run_test "manual_readiness_audit_docs_filter_outdated" "5" "$_docs_is_outdated_filter_count"
+run_test "manual_readiness_audit_docs_filter_outdated" "2" "$_docs_is_outdated_filter_count"
+run_test "shared_thread_helper_requests_outdated" "yes" "$(grep -Fq 'nodes { id path line isResolved isOutdated' "$REPO_ROOT/scripts/development-workflow/ronda-readiness-threads.sh" && echo yes || echo no)"
+run_test "shared_thread_helper_excludes_outdated" "yes" "$(grep -Fq "node['isResolved'] or node['isOutdated']" "$REPO_ROOT/scripts/development-workflow/ronda-readiness-threads.sh" && echo yes || echo no)"
 unset _manual_audit_fixture _manual_audit_fixture_outdated_only _docs_is_outdated_field_count _docs_is_outdated_filter_count
 
 if grep -q "Codex acknowledgement detected; waiting for current-head review or inline review comments" \

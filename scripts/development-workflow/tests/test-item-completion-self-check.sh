@@ -370,10 +370,15 @@ JSON
 fi
 
 if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
-  case "${MOCK_GH_THREAD_MODE:-clean}" in
+  payload="$(case "${MOCK_GH_THREAD_MODE:-clean}" in
     fetch_failed)
       printf 'graphql unavailable\n' >&2
       exit 3
+      ;;
+    ronda)
+      cat <<'JSON'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"databaseId":901,"author":{"login":"github-actions"},"body":"**Blocking** — finding\n<!-- ronda:finding v1 claim=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa code=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -->"} ]}}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}
+JSON
       ;;
     unresolved)
       cat <<'JSON'
@@ -409,7 +414,14 @@ JSON
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}
 JSON
       ;;
-  esac
+  esac)"
+  if [ "${MOCK_RONDA_RESOLVED:-0}" = 1 ]; then
+    payload="$(printf '%s' "$payload" | jq -c '.data.repository.pullRequest.reviewThreads.nodes[0].isResolved=true')"
+  fi
+  _thread_head="${MOCK_THREAD_HEAD:-${MOCK_GH_HEAD_OID:-0000000000000000000000000000000000000000}}"
+  if [ "${MOCK_GH_PR_MODE:-}" = "local_head_live" ]; then _thread_head='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'; fi
+  printf '%s' "$payload" | jq -c --arg head "$_thread_head" '.data.repository.pullRequest.headRefOid=$head | .data.repository.pullRequest.reviewThreads.nodes |= (to_entries | map(.key as $i | .value | .id=("thread-"+($i|tostring)) | .path="file.ts" | .line=1 | .comments.nodes[0].databaseId=(.comments.nodes[0].databaseId // ($i+1)) | .comments.nodes[0].author.__typename="Bot"))'
+
   exit 0
 fi
 
@@ -462,7 +474,16 @@ run_test() {
 self_check_output() {
   local status output
   set +e
-  output="$("$HELPER" "$@" 2>&1)"
+  if [[ " $* " == *" --require-review-threads true "* ]] && [ -z "${MOCK_GH_PR_MODE:-}" ]; then
+    local root_arg="" previous="" arg
+    for arg in "$@"; do
+      [ "$previous" = "--repo-root" ] && root_arg="$arg"
+      previous="$arg"
+    done
+    output="$(MOCK_GH_PR_MODE=local_head_dynamic MOCK_GH_HEAD_OID="$(git -C "$root_arg" rev-parse HEAD)" "$HELPER" "$@" 2>&1)"
+  else
+    output="$("$HELPER" "$@" 2>&1)"
+  fi
   status=$?
   set -e
   printf '%s\n%s\n' "$status" "$output"
@@ -1427,6 +1448,15 @@ out="$(self_check_output \
 unset AI_DEV_WORKFLOW_CONFIG_FILE
 run_test "non_thread_platform_logins_exit_zero" "0" "$(status_code "$out")"
 run_contains "non_thread_platform_logins_not_applicable" "| pull_request.review_threads | not_applicable |" "$(body "$out")"
+# Same configuration and Ronda thread: only its resolution state changes.
+export AI_DEV_WORKFLOW_CONFIG_FILE="$non_thread_platforms_config" MOCK_GH_THREAD_MODE=ronda
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_test "non_thread_platform_ronda_blocked_exit" "1" "$(status_code "$out")"
+run_contains "non_thread_platform_ronda_blocked" "| pull_request.review_threads | discrepancy | Ronda blocking" "$(body "$out")"
+export MOCK_RONDA_RESOLVED=1
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_contains "non_thread_platform_ronda_resolved" "| pull_request.review_threads | not_applicable |" "$(body "$out")"
+unset AI_DEV_WORKFLOW_CONFIG_FILE MOCK_GH_THREAD_MODE MOCK_RONDA_RESOLVED
 
 repo="$(make_repo no-thread-bot-logins)"
 no_thread_bots_config="$TMP_ROOT/no-thread-bots-workflow.yaml"
@@ -1536,6 +1566,20 @@ unset AI_DEV_WORKFLOW_CONFIG_FILE
 run_test "local_reviewer_custom_mixed_exit" "1" "$(status_code "$out")"
 run_contains "local_reviewer_custom_mixed_row" "| pull_request.review_threads | unavailable_required | no configured bot logins |" "$(body "$out")"
 
+# A known bot must not mask a second platform with unknown thread ownership.
+cat > "$local_reviewer_custom_mixed_config" <<'YAML'
+review:
+  on_draft:
+    github: [bugbot, custom-reviewer]
+  on_ready:
+    github: []
+YAML
+export AI_DEV_WORKFLOW_CONFIG_FILE="$local_reviewer_custom_mixed_config"
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+unset AI_DEV_WORKFLOW_CONFIG_FILE
+run_test "known_and_unknown_reviewer_exit" "1" "$(status_code "$out")"
+run_contains "known_and_unknown_reviewer_unavailable" "| pull_request.reviewer_configuration | unavailable_required |" "$(body "$out")"
+
 repo="$(make_repo graphql-thread-fetch-failed)"
 export MOCK_GH_THREAD_MODE=fetch_failed
 export AI_DEV_WORKFLOW_CONFIG_FILE="$bugbot_configured_config"
@@ -1553,6 +1597,24 @@ unset MOCK_GH_THREAD_MODE AI_DEV_WORKFLOW_CONFIG_FILE
 run_test "graphql_thread_fetch_failed_exit_one" "1" "$(status_code "$out")"
 run_contains "graphql_thread_fetch_failed_unavailable" "| pull_request.review_threads | unavailable_required |" "$(body "$out")"
 run_contains "graphql_thread_fetch_failed_overall" "- Result: unavailable_required" "$(body "$out")"
+
+repo="$(make_repo ronda-thread)"
+export MOCK_GH_THREAD_MODE=ronda AI_DEV_WORKFLOW_CONFIG_FILE="$bugbot_configured_config" WORKFLOW_SELF_CHECK_TRACKER_STATUS="Development in Review"
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_test "ronda_thread_exit_one" "1" "$(status_code "$out")"
+run_contains "ronda_thread_discrepancy" "| pull_request.review_threads | discrepancy | Ronda blocking" "$(body "$out")"
+export MOCK_RONDA_RESOLVED=1
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_contains "ronda_thread_resolved_verified" "| pull_request.review_threads | verified | unresolved=0 |" "$(body "$out")"
+unset MOCK_RONDA_RESOLVED
+export MOCK_GH_THREAD_MODE=clean MOCK_THREAD_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_test "ronda_head_mismatch_exit_one" "1" "$(status_code "$out")"
+run_contains "ronda_head_mismatch_unavailable" "| pull_request.review_threads | unavailable_required |" "$(body "$out")"
+unset MOCK_THREAD_HEAD
+out="$(self_check_output --repo-root "$repo" --issue 1202 --branch feature/1202-self-check --stage implementation --worktree-path "$repo" --pr 17 --expected-base develop --require-review-threads true)"
+run_contains "ronda_current_head_verified" "| pull_request.review_threads | verified | unresolved=0 |" "$(body "$out")"
+unset MOCK_GH_THREAD_MODE AI_DEV_WORKFLOW_CONFIG_FILE
 
 repo="$(make_repo unresolved-thread)"
 export MOCK_GH_THREAD_MODE=unresolved
@@ -1638,10 +1700,10 @@ cat > "$alt_bugbot_config" <<'YAML'
 review:
   on_draft:
     github:
-      - some-unrelated-platform
+      - local-ai-reviewer
   on_ready:
     github:
-      - another-unrelated-platform
+      - pr-agent
       - bugbot
 YAML
 

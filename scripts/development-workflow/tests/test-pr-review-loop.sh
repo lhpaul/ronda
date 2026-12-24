@@ -1046,35 +1046,68 @@ export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCur
 actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
 run_test "unresolved_threads_none" "0" "$actual"
 
+# Successful but incomplete API responses must never become a zero count.
+for malformed in \
+  '{"reviewThreads":{"nodes":[],"pageInfo":{}}}' \
+  '{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null}}}' \
+  '{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[]}}]}}'; do
+  export MOCK_GH_OUTPUT="$malformed"
+  actual_exit=0
+  check_unresolved_threads "1" "owner/repo" strict "coderabbitai" > /dev/null 2>&1 || actual_exit=$?
+  run_test "unresolved_threads_incomplete_response_exit3" "3" "$actual_exit"
+done
+
+# A deleted author is represented by explicit null, not a missing author field.
+for state in unresolved resolved outdated; do
+  case "$state" in
+    unresolved) _resolved=false; _outdated=false ;;
+    resolved) _resolved=true; _outdated=false ;;
+    outdated) _resolved=false; _outdated=true ;;
+  esac
+  MOCK_GH_OUTPUT="$(jq -nc --argjson resolved "$_resolved" --argjson outdated "$_outdated" \
+    '{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{id:"RT1",isResolved:$resolved,isOutdated:$outdated,firstComment:{nodes:[{author:null,body:"finding"}]}}]}}')"
+  actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
+  run_test "unresolved_threads_deleted_author_${state}" "0" "$actual"
+done
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"body":"finding"}]}}]}}'
+actual_exit=0
+check_unresolved_threads "1" "owner/repo" strict "coderabbitai" > /dev/null 2>&1 || actual_exit=$?
+run_test "unresolved_threads_missing_author_exit3" "3" "$actual_exit"
+
 # test: one unresolved bot thread — count should be 1
 # GraphQL author.login is "coderabbitai" (no "[bot]" suffix — stripped by caller)
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
 run_test "unresolved_threads_one_bot" "1" "$actual"
+_thread_ids_file="$(mktemp)"
+actual="$(check_unresolved_threads --ids-file "$_thread_ids_file" "1" "owner/repo" strict "coderabbitai")"
+run_test "unresolved_threads_ids_keep_integer_stdout" "1" "$actual"
+run_test "unresolved_threads_ids_are_stable" '["RT1"]' "$(jq -c . "$_thread_ids_file")"
+rm -f "$_thread_ids_file"
 
 # test: one resolved bot thread — count should be 0
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":true,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":true,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
 run_test "unresolved_threads_resolved_skipped" "0" "$actual"
 
 # test: bot thread with "✅ Addressed" in body — count should be 0
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"✅ Addressed — fixed in latest commit"}]}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"✅ Addressed — fixed in latest commit"}]}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
 run_test "unresolved_threads_addressed_body_skipped" "0" "$actual"
 
 # test: human-authored thread unresolved — count should be 0 (bot-only filter)
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"humanreview"},"body":"Please change this"}]}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"humanreview"},"body":"Please change this"}]}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
 run_test "unresolved_threads_human_ignored" "0" "$actual"
 
 # test: two bot threads, one resolved, one not — count should be 1
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":true,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"First finding"}]}},{"id":"RT2","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Second finding"}]}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":true,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"First finding"}]}},{"id":"RT2","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Second finding"}]}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai")"
 run_test "unresolved_threads_mixed_resolved" "1" "$actual"
 
 # test: [bot]-suffix login NOT matched (gate strips suffix; bare login is required)
 # Passing "coderabbitai[bot]" should NOT match GraphQL "coderabbitai" — returns 0.
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"coderabbitai"},"body":"Blocking issue"}]}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" strict "coderabbitai[bot]")"
 run_test "unresolved_threads_bot_suffix_no_match" "0" "$actual"
 
@@ -1087,7 +1120,7 @@ unset MOCK_GH_EXIT
 
 # test: unrecognized mode value fails safe to strict — a reply-after-head-commit
 # must NOT be treated as provisionally addressed when mode is misspelled/garbage.
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]},"lastComment":{"nodes":[{"author":{"login":"humanreview"},"body":"fixed","createdAt":"2026-08-21T02:00:00Z"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]},"lastComment":{"nodes":[{"author":{"login":"humanreview"},"body":"fixed","createdAt":"2026-08-21T02:00:00Z"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" bogus-mode "chatgpt-codex-connector")"
 run_test "unresolved_threads_unrecognized_mode_fails_safe_to_strict" "1" "$actual"
 
@@ -1113,7 +1146,7 @@ echo "=== Area 6b: check_unresolved_threads mode=provisional (#1508) ==="
 # head commit was pushed must NOT block re-review in provisional mode — count
 # should be 0, even though isResolved is still false (no resolveReviewThread
 # call was made).
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]},"lastComment":{"nodes":[{"author":{"login":"humanreview"},"body":"Fixed in the latest push, see commit abc123","createdAt":"2026-08-21T02:00:00Z"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]},"lastComment":{"nodes":[{"author":{"login":"humanreview"},"body":"Fixed in the latest push, see commit abc123","createdAt":"2026-08-21T02:00:00Z"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" provisional "chatgpt-codex-connector")"
 run_test "unresolved_threads_provisional_reply_after_head_not_blocking" "0" "$actual"
 
@@ -1129,28 +1162,28 @@ run_test "unresolved_threads_strict_still_blocks_same_replied_thread" "1" "$actu
 # reply predates the fix entirely) must still count as unresolved even in
 # provisional mode — an old reply is not evidence the current HEAD was
 # addressed.
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]},"lastComment":{"nodes":[{"author":{"login":"humanreview"},"body":"looking into it","createdAt":"2026-08-20T23:00:00Z"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]},"lastComment":{"nodes":[{"author":{"login":"humanreview"},"body":"looking into it","createdAt":"2026-08-20T23:00:00Z"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" provisional "chatgpt-codex-connector")"
 run_test "unresolved_threads_provisional_reply_before_head_still_blocks" "1" "$actual"
 
 # Direction 2 (continued): a reply from the bot ITSELF (e.g. a second bot
 # comment in the thread) must not count as a "human/agent reply" — still
 # unresolved even in provisional mode.
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]},"lastComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"still an issue","createdAt":"2026-08-21T02:00:00Z"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]},"lastComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"still an issue","createdAt":"2026-08-21T02:00:00Z"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" provisional "chatgpt-codex-connector")"
 run_test "unresolved_threads_provisional_bot_last_comment_still_blocks" "1" "$actual"
 
 # Direction 2 (continued): with no lastComment data at all (e.g. thread has
 # exactly one comment — the bot's own finding, never replied to), provisional
 # mode must behave exactly like strict — still unresolved.
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":false,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" provisional "chatgpt-codex-connector")"
 run_test "unresolved_threads_provisional_no_reply_still_blocks" "1" "$actual"
 
 # Sanity: true resolution (isResolved=true) still counts as resolved under
 # provisional mode exactly as under strict — provisional mode only ADDS a
 # relaxation, it never removes the existing strict checks.
-export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":true,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
+export MOCK_GH_OUTPUT='{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"RT1","isResolved":true,"isOutdated":false,"firstComment":{"nodes":[{"author":{"login":"chatgpt-codex-connector"},"body":"Blocking issue"}]}}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-08-21T01:00:00Z"}}]}}'
 actual="$(check_unresolved_threads "1" "owner/repo" provisional "chatgpt-codex-connector")"
 run_test "unresolved_threads_provisional_true_resolution_still_clean" "0" "$actual"
 unset MOCK_GH_OUTPUT

@@ -149,10 +149,12 @@ Result: clean"
     ;;
   *graphql*)
     if [[ "$*" == *reviewThreads* ]]; then
+      [ "${MOCK_THREAD_FAILURE:-0}" = 0 ] || exit 1
       # Default kept outside ${...:-...}: braces in that word would leave
       # stray "}" after a non-empty MOCK_THREADS_GRAPHQL.
       payload="${MOCK_THREADS_GRAPHQL:-}"
       [ -n "$payload" ] || payload='{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'
+      payload="$(printf '%s' "$payload" | jq -c --arg head "${MOCK_THREAD_HEAD:-$MOCK_HEAD_SHA}" '.data.repository.pullRequest.headRefOid=$head | .data.repository.pullRequest.reviewThreads.pageInfo={hasNextPage:false,endCursor:null} | .data.repository.pullRequest.reviewThreads.nodes |= (to_entries | map(.key as $i | .value | .id=("id-"+($i|tostring)) | .path="file.ts" | .line=1 | .comments.nodes[0].databaseId=($i+1) | .comments.nodes[0].author.__typename="Bot"))')"
       if [ -n "$jq_filter" ]; then
         emit_jq "$payload"
       else
@@ -338,11 +340,11 @@ run_expect_status "unconfigured_author_thread_not_gated_exit_0" 0 \
   env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
   MOCK_THREADS_GRAPHQL="$(threads_payload "$(thread_node github-actions)")" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
-thread_gate_ok="$(grep -F '✅ GraphQL verification:' <<<"$LAST_RUN_OUTPUT" || true)"
+thread_gate_ok="$(grep -F '✅ Complete GraphQL thread evidence' <<<"$LAST_RUN_OUTPUT" || true)"
 run_test "thread_gate_success_names_configured_bots" "true" \
-  "$(grep -Fq 'no blocking review threads from the configured reviewer bots (coderabbitai, devin-ai-integration, greptile-apps, chatgpt-codex-connector)' <<<"$thread_gate_ok" && echo true || echo false)"
+  "$(grep -Fq 'coderabbitai, devin-ai-integration, greptile-apps, and chatgpt-codex-connector' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_states_exclusions" "true" \
-  "$(grep -Fq 'Outdated threads and threads marked ✅ Addressed are not counted, and threads from other authors were not checked.' <<<"$thread_gate_ok" && echo true || echo false)"
+  "$(grep -Fq 'other bot authors are not checked' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_no_resolved_claim" "false" \
   "$(grep -Fq 'resolved. ' <<<"$thread_gate_ok" && echo true || echo false)"
 run_test "thread_gate_success_no_all_threads_claim" "false" \
@@ -355,7 +357,57 @@ run_expect_status "configured_bot_thread_blocks_exit_4" 4 \
   MOCK_THREADS_GRAPHQL="$(threads_payload "$(thread_node coderabbitai),$(thread_node github-actions)")" \
   bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
 run_test "thread_gate_error_counts_only_configured_bots" "true" \
-  "$(grep -Fq '1 unresolved, current review thread(s) from the configured reviewer bots (coderabbitai, devin-ai-integration, greptile-apps, chatgpt-codex-connector) found.' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
+  "$(grep -Fq 'configured_bot: id-0 file.ts:1' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
+
+# A Ronda finding stays blocking even when its opening comment says Addressed.
+marker_claim="$(printf 'a%.0s' {1..64})"
+marker_code="$(printf 'b%.0s' {1..64})"
+ronda_node="$(jq -nc --arg claim "$marker_claim" --arg code "$marker_code" '{isResolved:false,isOutdated:false,comments:{nodes:[{author:{login:"github-actions"},body:("**Blocking** — finding\n\n<!-- ronda:finding v1 claim="+$claim+" code="+$code+" -->\n✅ Addressed")}]}}')"
+run_expect_status "ronda_addressed_still_blocks" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
+  MOCK_THREADS_GRAPHQL="$(threads_payload "$ronda_node")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+run_test "ronda_blocker_identified" "true" \
+  "$(grep -Fq 'ronda: id-0 file.ts:1' <<<"$LAST_RUN_OUTPUT" && echo true || echo false)"
+for state in isResolved isOutdated; do
+  cleared_node="$(printf '%s' "$ronda_node" | jq -c --arg state "$state" '.[$state]=true')"
+  run_expect_status "ronda_${state}_clears" 0 \
+    env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
+    MOCK_THREADS_GRAPHQL="$(threads_payload "$cleared_node")" \
+    bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+done
+edit_log="$TMP_ROOT/ronda-edit.log"
+: > "$edit_log"
+run_expect_status "ronda_stale_label_refused" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS=$'ready-for-regression\nready-for-human-review' MOCK_EDIT_LOG="$edit_log" \
+  MOCK_THREADS_GRAPHQL="$(threads_payload "$ronda_node")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --repo-root "$REPO_ROOT" >/dev/null
+run_test "ronda_stale_label_removed" "true" "$(grep -Fq -- '--remove-label ready-for-human-review' "$edit_log" && echo true || echo false)"
+edit_log="$TMP_ROOT/ronda-error-edit.log"
+: > "$edit_log"
+run_expect_status "ronda_missing_evidence_stale_label_refused" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_THREAD_FAILURE=1 MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS=$'ready-for-regression\nready-for-human-review' MOCK_EDIT_LOG="$edit_log" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --repo-root "$REPO_ROOT" >/dev/null
+run_test "ronda_missing_evidence_stale_label_removed" "true" "$(grep -Fq -- '--remove-label ready-for-human-review' "$edit_log" && echo true || echo false)"
+# Even when Step 7 was skipped, a current Ronda finding remains blocking.
+NO_PLATFORM_EVIDENCE="$TMP_ROOT/no-platform.env"
+cat > "$NO_PLATFORM_EVIDENCE" <<EOF
+POST_CLEAN_RECHECK=0
+POST_CLEAN_RECHECK_SKIP_REASON=no_thread_posting_platforms
+POST_CLEAN_HEAD_SHA=$HEAD_SHA
+LOCAL_AI_CONFIGURED=0
+REVIEWER_LOOP_SKIPPED_NO_PLATFORMS=true
+EOF
+run_expect_status "no_platform_ronda_blocks" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" MOCK_THREADS_GRAPHQL="$(threads_payload "$ronda_node")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$NO_PLATFORM_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+cleared_node="$(printf '%s' "$ronda_node" | jq -c '.isResolved=true')"
+run_expect_status "no_platform_ronda_resolved_passes" 0 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" MOCK_THREADS_GRAPHQL="$(threads_payload "$cleared_node")" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$NO_PLATFORM_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
+run_expect_status "thread_evidence_other_head_fails_closed" 4 \
+  env MOCK_HEAD_SHA="$HEAD_SHA" MOCK_THREAD_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" MOCK_CHECK_RUN_PAGES="$GREEN_CHECKS_PAGE" MOCK_COMMENTS_JSON="$CLEAN_COMMENTS" MOCK_LABELS="ready-for-regression" \
+  bash "$HELPER" 42 --branch feature/test --repo owner/repo --evidence-file "$SUCCESS_EVIDENCE" --no-label-mutation --repo-root "$REPO_ROOT" >/dev/null
 
 echo ""
 echo "${PASS_COUNT} passed, ${FAIL_COUNT} failed"
