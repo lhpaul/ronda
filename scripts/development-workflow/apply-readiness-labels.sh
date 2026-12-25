@@ -612,16 +612,24 @@ unreadable>, EXCEPTED_CHECK_COUNT, EXCEPTED_CHECKS and CHECK_EXCEPTIONS_JSON
 (who, head, checks, reason, comment) — with --json: checkExceptionStatus,
 exceptedCheckCount, checkExceptions. Agents never post this marker.
 
-Human reviewer waiver (#193): a codex-github reviewer that never ran for the
-head (reviewer-check-absent) does not refuse when a PR conversation comment
-whose FIRST line is
+Human reviewer waiver (#2276): a codex-github reviewer that never ran for the
+head (no review and no verdict comment: reviewer-check-absent) does not refuse
+when a PR conversation comment whose FIRST line is
   <!-- reviewer-waiver:v1 {"platform":"codex-github","head":"<40-hex head>","reason":"<why>"} -->
-is for the CURRENT head and its author is a GitHub User with live admin,
+(only spaces or tabs before it) is for the CURRENT head, was posted during the
+head's current occupancy, and its author is a GitHub User with live admin,
 maintain or write permission (optional "by" must equal the author). A blocking
-verdict, an unavailability notice, another head or platform, a bot author, an
-author without that permission, or an unreadable comment/permission read keeps
-the refusal (fail closed; a 404 permission read only drops that author). The
-waiver is re-read in the pre-apply revalidation. The verdict then reports
+verdict, an open codex finding (blocking-findings), an unavailability notice in
+the current occupancy (reviewer-unavailable), another head or platform, an
+earlier occupancy of the head, a head with no recorded transition, a bot
+author, an author without that permission, or an unreadable comment/permission
+read keeps the refusal (fail closed; a 404 permission read only drops that
+author). The occupancy timeline read escalates
+codex-occupancy-timeline-fetch-failed (failed or empty read) or
+codex-occupancy-timeline-parse-failed (GraphQL errors, no pull request,
+non-list nodes, no pages, a comment or review node without an id) for every
+comment-only reviewer. The waiver is re-read in the pre-apply revalidation and
+grants no merge authority. The verdict then reports
 REVIEWER_REPORT=codex-github:waived plus REVIEWER_WAIVER_PLATFORM and
 REVIEWER_WAIVER_JSON (who, head, reason, comment) — with --json:
 reviewerWaiverPlatform, reviewerWaiver. Agents never post this marker.
@@ -738,7 +746,7 @@ check_exception_status=""
 check_exception_json='[]'
 excepted_checks=""
 excepted_count=0
-# Human reviewer waiver state (#193). Empty means no ready-phase reviewer was
+# Human reviewer waiver state (#2276). Empty means no ready-phase reviewer was
 # waived on this run; emit_verdict then prints nothing extra.
 reviewer_waiver_platform=""
 reviewer_waiver_json='null'
@@ -820,12 +828,11 @@ reviewer_check_name_for_platform() {
 # is not. Returns 0 when such a notice exists; an unreadable comment surface
 # escalates (fail closed).
 #
-# The optional 4th argument <occupancy_json>
-# bounds the scan to a JSON array of issue-comment database ids GitHub recorded
-# after the current head last became the PR head
-# (codex_current_occupancy_comment_ids). A notice from an earlier head then no
-# longer blocks a waiver for the current head forever. "null" (or no argument)
-# keeps the unbounded scan that the other callers rely on.
+# The optional 4th argument <occupancy_json> bounds the scan to a JSON array
+# of issue-comment database ids GitHub recorded after the current head last
+# became the PR head (codex_current_occupancy_comment_ids), so a notice from
+# an earlier head does not block a waiver for the current head. "null" (or no
+# argument) keeps the unbounded scan that the other callers rely on.
 codex_unavailability_notice_present() {
   local bot_arg="$1" since_arg="$2" clean_arg="${3:-}" occ_arg="${4:-null}" comments_json count
   if ! comments_json="$(gh api "repos/$repo/issues/$pr_number/comments" --paginate --slurp 2>/dev/null)"; then
@@ -848,11 +855,11 @@ codex_unavailability_notice_present() {
   [ "${count:-0}" -gt 0 ]
 }
 
-# waiver_in_current_occupancy <waiver_json>. True only
-# when GitHub recorded a head transition for head_sha (_occupancy_boundary_found
-# is 1, set by the caller's codex_current_occupancy_comment_ids call) and the
-# waiver's comment id is one of the current occupancy's issue-comment ids. Any
-# missing boundary or unreadable waiver json is false (fail closed).
+# waiver_in_current_occupancy <waiver_json> — true only when GitHub recorded a
+# head transition for head_sha (_occupancy_boundary_found is 1, set by the
+# caller's codex_current_occupancy_comment_ids call) and the waiver's comment
+# id is one of the current occupancy's issue-comment ids. A missing boundary,
+# a missing comment id or unreadable JSON is false (fail closed).
 waiver_in_current_occupancy() {
   [ "${_occupancy_boundary_found:-0}" = 1 ] || return 1
   printf '%s\n' "$1" | jq -e --argjson occ "${_occupancy_out:-[]}" '
@@ -900,10 +907,10 @@ comment_only_reviewer_verdict() {
   local platform_arg="$1" bot_login_arg="$2"
   local reviews_json latest_review
   # A waiver is decided afresh on every call (main gate and revalidation):
-  # never carry one over from an earlier call for the SAME platform (#193).
-  # A waiver recorded for codex-github is
-  # kept when a later comment-only platform in the same run runs this function,
-  # so the verdict still reports its waiver author, reason and comment.
+  # never carry one over from an earlier call for the SAME platform (#2276).
+  # A waiver recorded for codex-github is kept when a later comment-only
+  # platform in the same run enters this function, so the verdict still
+  # reports its author, reason and comment.
   if [ "${reviewer_waiver_platform:-}" = "$platform_arg" ]; then
     reviewer_waiver_platform=""
     reviewer_waiver_json='null'
@@ -985,16 +992,14 @@ comment_only_reviewer_verdict() {
       blocking_count=1
       refuse "blocking-findings"
     fi
-    # Human waiver (#193): codex-github never ran for this head (no review,
-    # no clean root verdict; a blocking verdict was refused above). A valid,
-    # head-bound waiver from a human with write access stands in for it. It
-    # is re-read here on every call, including the pre-apply revalidation.
-    # An unavailability notice (usage limit, no environment) is never waived:
-    # the reviewer is currently unavailable, which the waiver does not cover.
-    # Only a notice posted on the CURRENT head's
-    # occupancy counts. An old notice from an earlier head must not block this
-    # head forever. When GitHub recorded no head transition for head_sha the
-    # scan stays unbounded (fail closed).
+    # Human waiver (#2276): codex-github left no review and no verdict
+    # comment on this head (a blocking verdict was refused above, a clean one
+    # returned). An unavailability notice is never waived: the reviewer is
+    # currently unavailable, which the waiver does not cover. Only a notice
+    # posted during the CURRENT head's occupancy counts, so an old notice
+    # from an earlier head does not block this head forever; when GitHub
+    # recorded no head transition for head_sha the scan stays unbounded
+    # (fail closed).
     if [ "$platform_arg" = "codex-github" ]; then
       _occupancy_out="[]"
       _occupancy_reviews_out="[]"
@@ -1011,18 +1016,20 @@ comment_only_reviewer_verdict() {
         refuse "reviewer-unavailable"
       fi
     fi
-    # A waiver is bound to the head SHA AND
-    # to the current head occupancy. After A -> B -> A, a waiver recorded during
-    # A's first occupancy must not become valid again, so its comment must sit in
-    # the server-ordered occupancy set. No recorded head transition fails closed.
+    # A waiver is bound to the head SHA AND to the current head occupancy:
+    # after A -> B -> A, a waiver recorded during A's first occupancy must
+    # not become valid again, so its comment must sit in the server-ordered
+    # occupancy set. No recorded head transition accepts no waiver. A failed
+    # comment or permission read inside the lookup grants no waiver.
     if [ "$platform_arg" = "codex-github" ] &&
         reviewer_waiver_json="$(workflow_reviewer_waiver_json "$repo" "$pr_number" "$head_sha" codex-github)"; then
       if waiver_in_current_occupancy "$reviewer_waiver_json"; then
-        # A waiver covers a reviewer that never ran, not
-        # findings it already left. Count the bot's inline findings, reviews and
-        # unresolved non-outdated threads on this head exactly as every other
-        # evidence path does (persist=1, no time bound), and refuse on any, so a
-        # dismissed review cannot hide an open finding behind a waiver.
+        # A waiver covers a reviewer that never ran, not findings it already
+        # left. Count the bot's inline findings, reviews and unresolved
+        # non-outdated threads on this head exactly as every other evidence
+        # path does (persist=1, no time bound), and refuse on any, so a
+        # dismissed review cannot hide an open finding behind a waiver. A
+        # failed read escalates inside the scan.
         count_reviewer_blocking_findings "$bot_login_arg" "" "" "$platform_arg" 1
         if [ "$scan_blocking_count" -gt 0 ]; then
           reviewer_waiver_json='null'
@@ -1039,9 +1046,9 @@ comment_only_reviewer_verdict() {
       fi
       reviewer_waiver_json='null'
     fi
-    # Clear only this platform's own waiver. A
-    # later comment-only platform refusing here must not erase codex-github's
-    # waiver fields from the same run's verdict.
+    # Clear only this platform's own waiver: a later comment-only platform
+    # refusing here must not erase codex-github's waiver fields from the same
+    # run's verdict.
     if [ "${reviewer_waiver_platform:-}" = "$platform_arg" ]; then
       reviewer_waiver_platform=""
       reviewer_waiver_json='null'
@@ -1200,11 +1207,12 @@ codex_response_is_blocking() {
 }
 
 # Must stay byte-identical to codex-github-reviewer.sh's
-# CODEX_APPROVED_TEMPLATES (flavor-slot cap 60 since issue #1878; see that
-# script's comment block for the bound derivation). A parity test in
-# test-pr-review-loop.sh fails if the two copies drift.
+# CODEX_APPROVED_TEMPLATES (flavor-slot cap 60 since issue #1878, optional
+# closing footer paragraph since issue #2354; see that script's comment block
+# for both). A parity test in test-pr-review-loop-failure-paths-4.sh fails if
+# the two copies drift.
 CODEX_APPROVED_TEMPLATES=(
-  '^Codex Review: Didn'"'"'t find any major issues\. [^*`[:cntrl:]]{1,60} \*\*Reviewed commit:\*\* `[0-9a-f]{7,40}` <details> <summary>ℹ️ About Codex in GitHub</summary> <br/> \[Your team has set up Codex to review pull requests in this repo\]\(https://chatgpt\.com/codex/cloud/settings/general\)\. Reviews are triggered when you - Open a pull request for review - Mark a draft as ready - Comment "@codex review"\. If Codex has suggestions, it will comment; otherwise it will react with 👍\. Codex can also answer questions or update the PR\. Try commenting "@codex address that feedback"\. </details>$'
+  '^Codex Review: Didn'"'"'t find any major issues\. [^*`[:cntrl:]]{1,60} \*\*Reviewed commit:\*\* `[0-9a-f]{7,40}` <details> <summary>ℹ️ About Codex in GitHub</summary> <br/> \[Your team has set up Codex to review pull requests in this repo\]\(https://chatgpt\.com/codex/cloud/settings/general\)\. Reviews are triggered when you - Open a pull request for review - Mark a draft as ready - Comment "@codex review"\. If Codex has suggestions, it will comment; otherwise it will react with 👍\.( Codex can also answer questions or update the PR\. Try commenting "@codex address that feedback"\.)? </details>$'
 )
 
 codex_response_is_approved() {
@@ -1472,11 +1480,16 @@ coderabbit_cli_local_ai_ledger_verdict() {
 # an occupancy boundary; this mirrors it with the server-ordered timeline: the
 # boundary is the LAST PullRequestCommit for the head oid or
 # HeadRefForcePushedEvent whose afterCommit is the head oid, and only
-# IssueComment nodes after it qualify. An unreadable or unparseable timeline,
-# or an IssueComment node without a databaseId, escalates. When no boundary is
-# found, the set is empty and _occupancy_boundary_found is 0; the waiver path
-# then falls back to the unbounded notice scan, while
-# the greptile path treats an empty set as no current-occupancy evidence.
+# IssueComment nodes after it qualify. A failed or empty fetch escalates
+# codex-occupancy-timeline-fetch-failed. A response with GraphQL errors, no
+# pull request, timeline nodes that are not a list, no pages, or an
+# IssueComment / PullRequestReview node after the boundary without a
+# databaseId escalates codex-occupancy-timeline-parse-failed: an unreadable
+# timeline is never read as an empty one. When no boundary is found, the
+# sets are empty and _occupancy_boundary_found is 0; the codex-github waiver
+# path then accepts no waiver and falls back to the unbounded notice scan,
+# while the greptile path treats an empty set as no current-occupancy
+# evidence.
 codex_current_occupancy_comment_ids() {
   local _o_owner="${repo%%/*}" _o_name="${repo#*/}" _o_json
   if ! _o_json="$(gh api graphql --paginate --slurp \
@@ -1485,10 +1498,9 @@ codex_current_occupancy_comment_ids() {
       || [ -z "$_o_json" ]; then
     escalate codex-occupancy-timeline-fetch-failed
   fi
-  # A GraphQL error, a null pullRequest, or
-  # a page without an array of timeline nodes is an UNREADABLE timeline, never an
-  # empty one. Treating it as empty would hand the waiver path the unbounded
-  # notice scan with no proof of head occupancy. Fail closed by erroring here.
+  # A GraphQL error, a null pullRequest, or a page without an array of
+  # timeline nodes is an UNREADABLE timeline, never an empty one, so the shape
+  # guard errors before any node is read.
   if ! _occupancy_out="$(printf '%s\n' "$_o_json" | jq -c --arg sha "$head_sha" '
         . as $pages
         | if ($pages | length) == 0
@@ -1512,9 +1524,8 @@ codex_current_occupancy_comment_ids() {
       ' 2>/dev/null)"; then
     escalate codex-occupancy-timeline-parse-failed
   fi
-  # _occupancy_boundary_found is 1 when GitHub recorded a
-  # head transition for head_sha, 0 when none was found. Callers that need a
-  # bounded set use it to fail closed to the unbounded scan when it is 0.
+  # _occupancy_boundary_found is 1 when GitHub recorded a head transition for
+  # head_sha and 0 when none was found.
   _occupancy_boundary_found="$(printf '%s\n' "$_occupancy_out" | jq -r 'if .b then 1 else 0 end' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
   _occupancy_reviews_out="$(printf '%s\n' "$_occupancy_out" | jq -c '.r' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed
   _occupancy_out="$(printf '%s\n' "$_occupancy_out" | jq -c '.c' 2>/dev/null)" || escalate codex-occupancy-timeline-parse-failed

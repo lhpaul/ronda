@@ -436,6 +436,11 @@ unreadable snapshot maps to `local_pass_unavailable`; a mismatch maps to
 `head_moved_during_pass` with aggregate `REASON=head_moved_during_run`.
 
 Telemetry: `LOCAL_SECOND_PASS=0|1` and `LOCAL_SECOND_PASS_REASON=<reason>`.
+When the pass records a result (it ran, or a human override stood in for it),
+its block is printed under
+`LOCAL_SECOND_PASS_PLATFORM_NAME`, `LOCAL_SECOND_PASS_PLATFORM_RESULT`, and the
+matching `LOCAL_SECOND_PASS_PLATFORM_*` keys. The pass is not a `PLATFORM_LIST`
+entry, so it never adds a `PLATFORM_<n>` block past `PLATFORM_COUNT` (#2293).
 When a pass fails on an unchanged head, the ledger entry records
 `local_second_pass_failed_head`. The summary comment includes
 `**Second local pass:** second local pass: <reason> → <result>` when a pass ran.
@@ -474,7 +479,10 @@ reviewer's context bundle carries) that the failing review saw.
 
 An explicit `--retry-local-review-head <full-lowercase-sha>` can request a fresh
 configured local review after infrastructure repair or publication of relevant
-proof for recorded findings. It never supplies a clean verdict itself.
+proof for recorded findings. A recorded `local_finding_unconfirmed` escalation
+(written by copies of the loop that run a local-blocker confirmation pass the
+finding did not survive; this loop does not emit it) does not block the retry.
+It never supplies a clean verdict itself.
 
 Each explicit retry reserves `local_review_retry_attempt: {id, head_sha, run_id}`
 in the existing v1 history before any platform dispatch. The UUID is new for
@@ -535,6 +543,11 @@ record only when it names the current head **and** a valid live marker still
 exists for that head. A removed marker, a revoked permission or a new head
 refuses as before. Any other `skipped` reason, such as
 `LOCAL_AI_REVIEWER_DISABLED=1` (`disabled_by_config`), still refuses readiness.
+
+The expensive-reviewer gate (`expensive_reviewer_gate`) treats a current-head
+`skipped` / `human_override` record for `local-ai-reviewer` as a clean local
+verdict, and accepts it as peer evidence only for that platform. Other skip
+reasons and other platforms are refused as before (#2166).
 
 If PR-Agent verification needs a local-ai-reviewer pass and cannot get one,
 because the reviewer is not configured, is disabled, or already failed on the
@@ -604,14 +617,14 @@ The exception only affects readiness labels. It does not grant merge
 authority, and it does not change the checks themselves, so branch protection
 and the delegated merge gates still decide on their own evidence.
 
-### Human waiver of a codex-github reviewer that never ran (#193)
+### Human waiver of a codex-github reviewer that never ran (#2276)
 
 A machine-local `.ai-dev-workflow.local.yaml` may narrow the reviewers that run
-on that machine, for example `review.on_draft.runner: [claude]`. The CI
-Reviewer-loop completion guard still reads the base branch policy and expects
-`codex-github`, so `apply-readiness-labels.sh` refuses
-`REASON=reviewer-check-absent` and the readiness labels have to be added by
-hand. A human with write access records the waiver for one head as a PR
+on that machine, so `codex-github` never runs on a pull request while the base
+branch policy still requires it. `apply-readiness-labels.sh` then refuses
+`REASON=reviewer-check-absent`, and without a recorded exit a human adds the
+readiness labels by hand with no record of who accepted the missing review.
+A human with write access records the waiver for one head as a PR
 conversation comment whose **first line** is the marker:
 
 ```text
@@ -622,63 +635,88 @@ Free text may follow on later lines. The waiver counts only when all of these
 hold when readiness reads it:
 
 - `platform` is `codex-github`. No other platform can be waived.
-- `head` equals the current PR head. A new push voids the waiver, because the
-  marker names another head.
+- `head` equals the current PR head (lowercase, 40 characters). A new push
+  voids the waiver, because the marker names another head.
 - `reason` is a non-empty string. An optional `by` field must equal the comment
   author.
 - The author is a GitHub user (not a bot or app) whose live repository
-  permission is `admin`, `maintain` or `write`.
+  permission is `admin`, `maintain` or `write`. A permission read that returns
+  HTTP 404 (not a collaborator) drops only that author; any other failed
+  permission read, or an unreadable comment read, grants no waiver.
 
 The marker must be on the comment's first line, with nothing but spaces or tabs
-before it. Agents never post it.
+before it (no leading blank lines), so a summary or document that quotes it
+does not count. When several valid waivers name the head, the newest wins.
+These are the same shared marker rules as the #2116 override
+(`workflow_human_marker_*` in `workflow-lib.sh`), except for two stricter
+waiver outcomes: the override also accepts leading blank lines, and a failed
+permission read other than 404 only skips that override author.
 
-The waiver comment itself must also sit in the current head occupancy: its
-GitHub comment id must be one of the issue comments the server-ordered timeline
-records after the head last became the PR head. A waiver written during an
-earlier occupancy of the same SHA (a force-push A -> B -> A) does not count
-again, and a head with no recorded transition accepts no waiver at all (the
-refusal stays `reviewer-check-absent`). The same occupancy set bounds the
-unavailability notice below.
+Agents never post this marker, even when they run on the owner's token. It is
+the human's decision, and readiness reads it without ever writing it.
 
-The waiver stands in only for a reviewer that never ran: no codex-github review
-and no clean root verdict on the head. It never overrides a blocking verdict,
-an unavailability notice, an open finding, or any other reviewer. A valid waiver still
-runs the same finding scan as every other evidence path: Codex inline comments,
-reviews and unresolved, non-outdated review threads on the head keep
-`REASON=blocking-findings` (a dismissed review does not hide them), and a
-failed thread read escalates instead of granting the waiver. An unavailability notice
-counts only when GitHub recorded it during the current head's occupancy (after
-the server-ordered timeline shows the head became the PR head). A notice from
-an earlier head does not block the current head. When the timeline records no
-head transition for the head, every notice counts (fail closed). A permission read that returns
-HTTP 404 drops only that author; any other failed read, an unreadable comment
-read, another head or another platform keeps `reviewer-check-absent`. The
-pre-apply revalidation reads the waiver again.
+**Current occupancy.** The waiver comment must sit in the current head
+occupancy: its comment id must be one of the issue comments the server-ordered
+timeline records after the head last became the PR head (the last
+`PullRequestCommit` for the head, or `HeadRefForcePushedEvent` to it). A waiver
+written during an earlier occupancy of the same SHA (a force-push A, then B,
+then A) does not count again, and a head with no recorded transition accepts
+no waiver at all.
 
-The occupancy timeline is read from GitHub GraphQL and fails closed. These
-conditions escalate (no label, exit 2) and never read as an empty timeline:
+**Scope.** The waiver stands in only for a reviewer that never ran: no
+counted codex-github review and no codex-github verdict comment on the head. A
+counted review keeps the existing review path, a blocking verdict keeps
+`REASON=blocking-findings`, and a clean verdict keeps the existing clean path;
+the waiver is not consulted in any of them. With a valid waiver the same
+finding scan as every other evidence path still runs: a Codex inline comment,
+an unresolved non-outdated review thread, or a finding left under a dismissed
+review refuses `REASON=blocking-findings` with no waiver reported, and a
+failed thread read escalates instead of granting the waiver. A Codex
+unavailability notice (usage limit, missing environment or account) posted
+during the current occupancy refuses `REASON=reviewer-unavailable` with or
+without a waiver; a notice from an earlier head does not block, and when the
+timeline records no head transition every notice counts. Every other reviewer
+platform keeps its existing behavior.
+
+**Timeline reads fail closed.** The occupancy timeline is read from GitHub
+GraphQL, and these conditions escalate (no label, exit 2) instead of reading
+as an empty timeline:
 
 - `codex-occupancy-timeline-fetch-failed`: the GraphQL call fails or returns
   nothing.
 - `codex-occupancy-timeline-parse-failed`: the response carries GraphQL
   `errors`, a null `pullRequest`, a page whose timeline nodes are not an array,
-  no pages at all, or an `IssueComment` / `PullRequestReview` node without a
-  `databaseId`. A missing id is never defaulted to 0, so it cannot match a
-  comment id.
+  no pages at all, or an `IssueComment` / `PullRequestReview` node after the
+  head's last transition without a `databaseId`. A missing id is never
+  defaulted to 0.
 
-The same read backs the other occupancy-bounded paths in
-`apply-readiness-labels.sh`: the codex-github completion-evidence check and the
-greptile trigger check (`@greptile review` must sit in the current occupancy).
-The shape guard therefore applies to them too: an unreadable timeline now
-escalates there with the same two codes instead of being treated as an empty
-occupancy set and refused as absent evidence.
+The same read backs every other occupancy-bounded check in
+`apply-readiness-labels.sh`: the current-head review binding of every
+comment-only reviewer platform, the codex-github completion evidence, and the
+greptile trigger. An unreadable timeline escalates there with the same two
+codes.
 
-With a valid waiver the verdict reports `REVIEWER_REPORT=codex-github:waived`
-plus `REVIEWER_WAIVER_PLATFORM` and `REVIEWER_WAIVER_JSON` (who, head, reason
-and comment). With `--json` the same data is in `reviewerWaiverPlatform` and
-`reviewerWaiver`. The waiver only affects readiness labels: it grants no merge
-authority, and branch protection and the delegated merge gates still decide on
-their own evidence.
+**Changes without any marker.** A repository that never posts the marker sees
+two verdict changes: an unreadable or malformed occupancy timeline now
+escalates with the codes above for every comment-only reviewer that reads it,
+and a `codex-github` reviewer with no review and no verdict comment but an
+unavailability notice in the current occupancy now refuses
+`reviewer-unavailable` instead of `reviewer-check-absent`. Both still apply no
+label.
+
+**Output.** With a valid waiver the verdict reports
+`REVIEWER_REPORT=codex-github:waived` (instead of `codex-github:review`) plus
+`REVIEWER_WAIVER_PLATFORM` and `REVIEWER_WAIVER_JSON` (who, head, reason and
+comment). With `--json` the same data is in `reviewerWaiverPlatform` and
+`reviewerWaiver`. Nothing is added when no waiver was used. A later
+comment-only platform in the same run neither inherits nor erases the
+`codex-github` waiver.
+
+The pre-apply revalidation reads the waiver again, so a waiver removed or
+invalidated before the label write does not count. The waiver only affects
+readiness labels: it grants no merge authority, satisfies no human checkpoint,
+and branch protection and the delegated merge gates still decide on their own
+evidence.
 
 ### Published evidence and verification
 
@@ -1263,6 +1301,8 @@ Before dispatching a fixer sub-agent, check whether ALL blocking findings are **
 
    If verification fails after one retry, report a BLOCKED state, do not resolve any threads, and do not apply any readiness labels. This is a hard stop — do not proceed past this point until the push is confirmed.
 
+   - On an implementation PR, once the push is verified, add this runner's Model Used entry with `model-used-section.py add` (see [`model-used-section.md`](../model-used-section.md) and Protocol 91 Step 3, "Model Used entry after pushing to an open implementation PR"). A non-zero exit is reported, never a reason to stop.
+
 5. Reply to each finding's review thread with the fix description and commit SHA.
 6. Resolve each addressed thread via the GraphQL `resolveReviewThread` mutation.
 7. **Increment `cycle`** (the same counter used in the sub-agent loop). Inline fix retries are bounded by `max_cycles` exactly like sub-agent retries — the inline path is a faster lane, not an unbounded one.
@@ -1370,6 +1410,8 @@ Reviewer bots (e.g. Devin) start a new review cycle within 5–8 minutes of each
    ```
 
    If verification fails after one retry, report a BLOCKED state, do not resolve any threads, and do not apply any readiness labels. This is a hard stop — do not proceed past this point until the push is confirmed.
+
+6. **Record your model** — on an implementation PR, once the push is verified, add your own Model Used entry with `model-used-section.py add --pr <pr_number> --expected-branch <branch>` (stage `Review fix`), choosing the values per [`model-used-section.md`](../model-used-section.md). A non-zero exit is reported, never a reason to stop.
 
 Findings that cannot be addressed in this dispatch (e.g. require a human decision, are out of scope, or are genuinely contradictory) should be noted. Do not withhold the push for unresolvable findings — push all the fixes you can, then document what remains.
 
@@ -2248,11 +2290,66 @@ After the review loop script returns `clean` for all platforms and before declar
 
 This prevents declaring a PR "clean" while substantive reviewer findings remain unresolved in the code changes view.
 
+### Terminal-state checklist before any report (#1377)
+
+A reviewer-loop run ends only in one of these outcomes. The runner observes
+each one itself, in the same turn, from the scripts' own output and the live
+PR state:
+
+| Outcome | Required evidence |
+| --- | --- |
+| **Ready for human review** | The latest `pr-review-loop.sh` result for the current head is `clean`, or a `skipped` result Protocol 91 accepts for readiness (no platform configured, or `REASON=release_pr` on a `release/*` PR, which follows Protocol 05's release path); when reviewers ran, every configured reviewer (`review.on_draft.github` and `review.on_ready.github`) is `clean` or `skipped`; the review comments audit above finds nothing unaddressed; `pr-ci-loop.sh` returned green; Step 8a and Step 8c passed |
+| **Needs fixes, fixer dispatched** | The loop returned `needs_fixes`, the inline fix or fixer dispatch ran, and the loop runs again on the new head. This is not where the run ends: continue the loop |
+| **Escalated** | `RESULT=escalate` with its named `REASON=`, a stuck-loop or cycle-cap rule from this protocol, or a checklist read that failed twice in a row, reported with that name |
+| **Waiting on reviewer** | `RESULT=waiting_on_reviewer`, only once Protocol 91 Step 7 stops the runner after the automatic re-wait (`NO_VERDICT_REWAIT` is anything other than `available`: `used`, `untracked`, absent, or an unrecognized value), reported with `PENDING_REVIEWER` and `PENDING_REVIEW_HEAD_SHA` |
+
+Before the runner writes any report, to the user or as a PR comment of its
+own, confirm the checks below. Comments `pr-review-loop.sh` posts itself
+(its per-run summary and history ledger) are script output, not runner
+reports, and are outside this checklist. Check 1 applies to every report. Checks 2, 3 and 4 apply to a
+**Ready for human review** report only. An **Escalated** or **Waiting on
+reviewer** outcome stops the run and is reported under its own name even when
+another configured reviewer is still pending, and it never claims completion.
+It names the head its result binds to (`PENDING_REVIEW_HEAD_SHA` for
+**Waiting on reviewer**). When the PR's current head cannot be read, report
+the outcome anyway and state that the current head could not be verified; do
+not re-run the loop or keep retrying the read.
+
+1. The latest `pr-review-loop.sh` invocation for the PR has exited and the
+   runner read its `RESULT=` line itself. A run that was backgrounded and not
+   yet observed is not a result, and neither is a `REASON=lock_contention`
+   exit: poll the earlier run per Protocol 91 Step 7 instead. When an
+   interrupted run's output is lost, the runner may instead confirm the
+   earlier process is gone and read its outcome from PR state, as Protocol
+   91 Step 7 allows (the reviewer-loop summary comment for the current head),
+   and must say the outcome was recovered that way.
+2. No configured reviewer is pending or in progress on the current head
+   (a reviewer check run still queued or in progress, or a recorded review
+   request still unanswered).
+3. The review threads were re-queried after the last push (see
+   "Re-query reviewThreads after each push" above) and none that Protocol 91
+   Step 8c counts as blocking remains. Step 8c's eligibility and clearance
+   rules decide which threads count (for example, outdated threads and
+   threads marked `✅ Addressed` do not).
+4. The head every result binds to equals the PR's current head
+   (`gh pr view <number> --json headRefOid`). A push after the last result
+   means the run has not ended.
+
+If a check that applies to a **Ready for human review** report fails, or
+cannot be confirmed because a read failed, keep polling and re-run the loop
+as Protocol 91 Step 7 directs; do not report a Ready outcome. This is
+bounded: re-runs count toward `max_cycles` and `max_total_cycles`, and a
+read that fails on two consecutive attempts stops the run as **Escalated**
+(name the failed read; check 1 alone applies). A report or summary comment
+that presents the run as done, complete, or ready while any configured
+reviewer is pending is forbidden.
+
 ---
 
 ## Summary to the user
 
-After processing the requested PR(s), report:
+Complete the terminal-state checklist above first. After processing the
+requested PR(s), report:
 
 - **Ready for human review**: PR link, branch, and that the internal review gate, every configured automated reviewer, and CI are all clean (or skipped). For spec and plan PRs, mention that the `Document Quality Gate` log is present. Confirm that Protocol 91’s ready-transition preflight passed after Step 7a APPROVED and that the full loop owned conversion when ready-phase reviewers were configured.
 - **Escalated**: PR link, reason (no progress over consecutive cycles, finding reappeared after fix, max cycles, or a review platform escalate such as Reviewer failed).

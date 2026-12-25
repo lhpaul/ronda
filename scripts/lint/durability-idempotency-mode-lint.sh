@@ -63,13 +63,13 @@ while IFS= read -r line || [ -n "$line" ]; do
   if [ "$line_num" -eq 1 ]; then
     continue
   fi
-  if printf '%s\n' "$line" | grep -Eq '#[0-9]+'; then
+  if grep -Eq '#[0-9]+' <<< "$line"; then
     report_fail "durability-mode incident-reference FAILED: line $line_num contains hash-number reference"
   fi
-  if printf '%s\n' "$line" | grep -Eq 'github\.com/[^[:space:]]+'; then
+  if grep -Eq 'github\.com/[^[:space:]]+' <<< "$line"; then
     report_fail "durability-mode incident-reference FAILED: line $line_num contains forge URL"
   fi
-  if printf '%s\n' "$line" | grep -Fq 'docs/specs/developments/'; then
+  if grep -Fq 'docs/specs/developments/' <<< "$line"; then
     report_fail "durability-mode incident-reference FAILED: line $line_num contains development-folder path"
   fi
 done <"$FILE"

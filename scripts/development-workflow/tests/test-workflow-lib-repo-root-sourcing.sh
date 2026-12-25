@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # test-workflow-lib-repo-root-sourcing.sh — repo-root resolution when sourcing workflow-lib.
 #
-# Covers issue #66: workflow_repo_root must fail closed when sourced from zsh
-# (BASH_SOURCE unavailable) instead of resolving to the filesystem root.
+# Covers #66 and upstream #2249: resolve correctly under zsh and fail closed
+# when no library source is available.
 #
 # Usage: bash scripts/development-workflow/tests/test-workflow-lib-repo-root-sourcing.sh
 # covers: scripts/development-workflow/workflow-lib.sh
@@ -109,29 +109,28 @@ bash_repo_root() {
   bash -c "source '$LIB_PATH'; workflow_repo_root"
 }
 
-run_stderr_contains \
-  "zsh sourcing surfaces BASH_SOURCE guidance" \
-  "BASH_SOURCE[0] is unset" \
-  zsh_repo_root
+run_test \
+  "zsh sourcing resolves repo root to checkout" \
+  "$(CDPATH='' cd -- "$REPO_ROOT" && pwd -P)" \
+  "$(zsh_repo_root)"
 
-run_stdout_empty_on_failure \
-  "zsh workflow_repo_root fails closed without printing a path" \
-  zsh_repo_root
+run_test \
+  "zsh sourcing resolves repo root from another directory" \
+  "$(CDPATH='' cd -- "$REPO_ROOT" && pwd -P)" \
+  "$(cd / && zsh_repo_root)"
 
 run_test \
   "zsh workflow_repo_root must not return filesystem root" \
   "not-slash" \
-  "$(
-    set +e
-    out="$(zsh_repo_root 2>/dev/null)"
-    set -e
-    if [ "$out" = "/" ]; then printf '%s' "slash"; else printf '%s' "not-slash"; fi
-  )"
+  "$(if [ "$(zsh_repo_root)" = "/" ]; then printf '%s' slash; else printf '%s' not-slash; fi)"
 
-run_exit \
-  "zsh workflow_config_exists is false when root resolution failed" \
-  1 \
-  zsh_config_exists
+run_exit "zsh workflow_config_exists finds configuration" 0 zsh_config_exists
+
+zsh_unresolvable_root() {
+  zsh -c "source '$LIB_PATH'; unset _WORKFLOW_LIB_DIR; workflow_repo_root"
+}
+run_stderr_contains "zsh missing source provides guidance" "BASH_SOURCE[0] is unset" zsh_unresolvable_root
+run_stdout_empty_on_failure "zsh missing source fails closed without a path" zsh_unresolvable_root
 
 resolved="$(bash_repo_root)"
 run_test \
