@@ -1140,7 +1140,6 @@ is_bugbot_explicit_skip_message() {
 is_bugbot_usage_limit_message() {
   local body="$1"
 
-  grep -Eiq 'usage or spend limit|usage[/-]spend[ -]?limit|usage[ -]?limit|spend[ -]?limit' <<< "$body"
   # Here-string, not `printf | grep -q`: under `set -o pipefail` grep -q exits
   # on the first match, the producer gets SIGPIPE on large bodies (>64 KB) and
   # the pipeline returns 141, a false "no match" (#2144, same class as #1877).
