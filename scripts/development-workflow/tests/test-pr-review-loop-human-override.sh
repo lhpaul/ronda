@@ -16,6 +16,7 @@
 #   Area 2116b: loop dispatch honors a current-head override
 #   Area 2116c: ledger record and summary audit
 #   Area 2116d: second local pass before the ready gate
+#   Area 2116e: expensive-reviewer gate accepts a current-head override (#2166)
 #
 # Every case is synthetic: a fake gh on PATH serves fabricated comments and
 # permissions. Readiness and completion-check cases live in
@@ -296,13 +297,28 @@ _ho_second_pass_case() (
     printf '[[]]' >"$HO_COMMENTS_FILE"
   fi
   : >"$_ho_dir/dispatch"
-  run_local_ai_reviewer_review() { printf 'dispatch\n' >>"$_ho_dir/dispatch"; printf 'RESULT=needs_fixes\n'; return 1; }
-  reviewer_loop_prior_history_payload_from_pr() {
-    jq -cn --arg head "$_ho_head" '{schema:"reviewer_loop_history.v1",entries:[{iteration:1,result:"needs_fixes",
-      local_second_pass_failed_head:$head,classification_head:$head,
-      platform_results:[{platform:"local-ai-reviewer",result:"needs_fixes",raw_result:"needs_fixes",raw_reason:"findings"}],
-      reviewed_heads:[{platform:"local-ai-reviewer",reviewed_head:$head}]}]}'
-  }
+  if [ "$1" = fresh ]; then
+    # #2293: the local reviewer last ran on an older head, so the pass
+    # dispatches it again and it comes back clean on the current head.
+    run_local_ai_reviewer_review() {
+      printf 'dispatch\n' >>"$_ho_dir/dispatch"
+      printf 'RESULT=clean\nREVIEWED_HEAD=%s\nCOMMENT_COUNT=0\nBLOCKING_COUNT=0\nSUGGESTION_COUNT=0\n' "$_ho_head"
+    }
+    reviewer_loop_prior_history_payload_from_pr() {
+      jq -cn --arg head "$_ho_old" '{schema:"reviewer_loop_history.v1",entries:[{iteration:1,result:"needs_fixes",
+        classification_head:$head,
+        platform_results:[{platform:"local-ai-reviewer",result:"needs_fixes",raw_result:"needs_fixes",raw_reason:"findings"}],
+        reviewed_heads:[{platform:"local-ai-reviewer",reviewed_head:$head}]}]}'
+    }
+  else
+    run_local_ai_reviewer_review() { printf 'dispatch\n' >>"$_ho_dir/dispatch"; printf 'RESULT=needs_fixes\n'; return 1; }
+    reviewer_loop_prior_history_payload_from_pr() {
+      jq -cn --arg head "$_ho_head" '{schema:"reviewer_loop_history.v1",entries:[{iteration:1,result:"needs_fixes",
+        local_second_pass_failed_head:$head,classification_head:$head,
+        platform_results:[{platform:"local-ai-reviewer",result:"needs_fixes",raw_result:"needs_fixes",raw_reason:"findings"}],
+        reviewed_heads:[{platform:"local-ai-reviewer",reviewed_head:$head}]}]}'
+    }
+  fi
   reviewer_loop_repo_configured_platforms() { printf 'pr-agent\nlocal-ai-reviewer\n'; }
   loop_head_sha="$_ho_head"
   retry_local_review_head=""
@@ -335,11 +351,16 @@ _ho_second_pass_case() (
   # The gate re-enables errexit internally, so capture its status the way
   # production does (in a conditional), not with a set +e window.
   status=0
-  PATH="$_ho_dir:$PATH" reviewer_loop_second_local_pass_before_ready_gate 42 >/dev/null 2>&1 || status=$?
+  PATH="$_ho_dir:$PATH" reviewer_loop_second_local_pass_before_ready_gate 42 >"$_ho_dir/gate-stdout" 2>/dev/null || status=$?
+  # #2293: the pass is not a PLATFORM_LIST entry, so its stdout must not add
+  # a PLATFORM_<n> block past PLATFORM_COUNT; it has its own keys.
   # shellcheck disable=SC2154 # Set by the sourced production gate.
-  printf 'STATUS=%s\nREASON=%s\nAGGREGATE=%s\nAGGREGATE_REASON=%s\nDISPATCHES=%s\nRECORDS=%s\n' \
+  printf 'STATUS=%s\nREASON=%s\nAGGREGATE=%s\nAGGREGATE_REASON=%s\nDISPATCHES=%s\nRECORDS=%s\nPLATFORM_KEYS=%s\nPASS_NAME=%s\nPASS_RESULT=%s\n' \
     "$status" "$local_second_pass_reason" "$aggregate_result" "$aggregate_reason" \
-    "$(wc -l <"$_ho_dir/dispatch" | tr -d ' ')" "${#human_override_records[@]}"
+    "$(wc -l <"$_ho_dir/dispatch" | tr -d ' ')" "${#human_override_records[@]}" \
+    "$(grep -c '^PLATFORM_' "$_ho_dir/gate-stdout" || true)" \
+    "$(kv_value_default LOCAL_SECOND_PASS_PLATFORM_NAME "$(cat "$_ho_dir/gate-stdout")" missing)" \
+    "$(kv_value_default LOCAL_SECOND_PASS_PLATFORM_RESULT "$(cat "$_ho_dir/gate-stdout")" missing)"
 )
 _ho_out="$(_ho_second_pass_case override)"
 run_test "2116d_override_proceeds_to_ready_gate" 0 "$(kv_value_default STATUS "$_ho_out" missing)"
@@ -347,6 +368,16 @@ run_test "2116d_override_pass_reason" human_override "$(kv_value_default REASON 
 run_test "2116d_override_keeps_clean" clean "$(kv_value_default AGGREGATE "$_ho_out" missing)"
 run_test "2116d_override_reviewer_not_run" 0 "$(kv_value_default DISPATCHES "$_ho_out" missing)"
 run_test "2116d_override_recorded_for_summary" 1 "$(kv_value_default RECORDS "$_ho_out" missing)"
+run_test "2293_override_adds_no_platform_block" 0 "$(kv_value_default PLATFORM_KEYS "$_ho_out" missing)"
+run_test "2293_override_reported_under_own_keys" local-ai-reviewer "$(kv_value_default PASS_NAME "$_ho_out" missing)"
+run_test "2293_override_own_result_key" skipped "$(kv_value_default PASS_RESULT "$_ho_out" missing)"
+# #2293: the pass that dispatches the reviewer is reported the same way.
+_ho_out="$(_ho_second_pass_case fresh)"
+run_test "2293_fresh_pass_proceeds" 0 "$(kv_value_default STATUS "$_ho_out" missing)"
+run_test "2293_fresh_pass_dispatched_once" 1 "$(kv_value_default DISPATCHES "$_ho_out" missing)"
+run_test "2293_fresh_pass_adds_no_platform_block" 0 "$(kv_value_default PLATFORM_KEYS "$_ho_out" missing)"
+run_test "2293_fresh_pass_reported_under_own_keys" local-ai-reviewer "$(kv_value_default PASS_NAME "$_ho_out" missing)"
+run_test "2293_fresh_pass_own_result_key" clean "$(kv_value_default PASS_RESULT "$_ho_out" missing)"
 _ho_out="$(_ho_second_pass_case absent)"
 run_test "2116d_absent_override_refused" 1 "$(kv_value_default STATUS "$_ho_out" missing)"
 run_test "2116d_absent_override_failed_for_head" failed_for_head "$(kv_value_default AGGREGATE_REASON "$_ho_out" missing)"
@@ -363,6 +394,74 @@ run_test "2116_fixture_has_no_unexpected_gh_calls" absent "$([ -e "$HO_UNEXPECTE
 [ ! -e "$HO_UNEXPECTED_LOG" ] || cat "$HO_UNEXPECTED_LOG" >&2
 
 echo "=== Area 2116d complete ==="
+
+# ---------------------------------------------------------------------------
+# Area 2116e: expensive-reviewer gate accepts a current-head override (#2166)
+# ---------------------------------------------------------------------------
+echo ""
+echo "=== Area 2116e: expensive-reviewer gate accepts a current-head override ==="
+
+# Feed the real override output through the real platform processor, then ask
+# the expensive-reviewer gate predicates about the recorded evidence.
+# shellcheck disable=SC2034 # Production processor consumes the initialized globals.
+_ho_gate_case() (
+  export HO_PERMS='maint=write'
+  _ho_set_comments "$(_ho_marker_comment 1 maint User "$(_ho_payload "$_ho_head")")"
+  loop_head_sha="$_ho_head"
+  phase_after_clean_enabled=0
+  compare_mode=0
+  aggregate_result=clean
+  aggregate_reason=""
+  aggregate_output=""
+  aggregate_status=0
+  total_comment_count=0
+  total_blocking_count=0
+  total_suggestion_count=0
+  reviewer_failed_required=0
+  aggregate_advisory_labels=""
+  platform_result_records=()
+  platform_reviewed_heads=()
+  platform_peer_evidence=()
+  platform_result_tokens=()
+  platform_blocking_outputs=()
+  aggregate_blocking_paths=()
+  aggregate_blocking_findings=()
+  platform_policy_status_notes=()
+  compare_verdicts=()
+  human_override_records=()
+  local out
+  out="$(PATH="$_ho_dir:$PATH" reviewer_loop_local_ai_human_override_output 42 fix/2116-test 2>/dev/null)"
+  PATH="$_ho_dir:$PATH" reviewer_loop_process_platform_output local-ai-reviewer 2 "$out" 0 1 >/dev/null
+  platforms=(local-ai-reviewer codex-github)
+  printf 'CLEAN=%s\nHEAD_CURRENT=%s\nPEER_REASON=%s\n' \
+    "$(expensive_gate_local_ai_result_clean)" \
+    "$(expensive_gate_local_ai_head_current "$_ho_head")" \
+    "$(expensive_gate_check_peers codex-github)"
+  if expensive_gate_peer_evidence_acceptable skipped human_override local-ai-reviewer; then
+    printf 'PEER_ACCEPTABLE=1\n'
+  else
+    printf 'PEER_ACCEPTABLE=0\n'
+  fi
+)
+_ho_out="$(_ho_gate_case)"
+run_test "2116e_override_counts_as_clean" 1 "$(kv_value_default CLEAN "$_ho_out" missing)"
+run_test "2116e_override_head_current" 1 "$(kv_value_default HEAD_CURRENT "$_ho_out" missing)"
+run_test "2116e_override_peer_acceptable" 1 "$(kv_value_default PEER_ACCEPTABLE "$_ho_out" missing)"
+run_test "2116e_override_peer_check_passes" "" "$(kv_value_default PEER_REASON "$_ho_out" "")"
+unset -f _ho_gate_case
+unset _ho_out
+
+# Ordinary skips stay refused, and human_override is honored only for the
+# local-ai-reviewer platform.
+_ho_peer() { expensive_gate_peer_evidence_acceptable "$@" && echo acceptable || echo refused; }
+run_test "2116e_unavailable_skip_refused" refused "$(_ho_peer skipped unavailable local-ai-reviewer)"
+run_test "2116e_disabled_by_config_skip_refused" refused "$(_ho_peer skipped disabled_by_config local-ai-reviewer)"
+run_test "2116e_override_other_platform_refused" refused "$(_ho_peer skipped human_override pr-agent)"
+run_test "2116e_override_no_platform_refused" refused "$(_ho_peer skipped human_override)"
+run_test "2116e_clean_still_acceptable" acceptable "$(_ho_peer clean "")"
+unset -f _ho_peer
+
+echo "=== Area 2116e complete ==="
 
 rm -rf "$_ho_dir"
 unset -f _ho_marker_comment _ho_payload _ho_set_comments

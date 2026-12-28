@@ -19,9 +19,9 @@ the shared bounded prelude, and then executes through Protocol 90 in
 | ---------- | ----------- | ------ |
 | No target | `no_target_scan` | **Stop** — use `/run-work` for scan-only discovery |
 | One non-epic target | `redirect_item` | **Stop** — use `/run-item <target>` |
-| One epic target / `--epic` | `redirect_epic` | **Stop** — use `/run-epic --epic <n>` |
-| Two or more non-epic targets | `redirect_items` | Continue to bounded prelude, then Protocol 90 `explicit_list` |
-| Ambiguous target | `ambiguous` | **Stop** — report `stopReason`; do not mutate |
+| One epic target / `--epic` (a single Linear identifier is not checked and gets `redirect_item`) | `redirect_epic` | **Stop** — use `/run-epic --epic <n>` |
+| Two or more non-epic targets, none a Linear identifier | `redirect_items` | Continue to bounded prelude, then Protocol 90 `explicit_list` |
+| Ambiguous target, or a list containing a Linear identifier (run each one with `/run-item`) | `ambiguous` | **Stop** — report `stopReason`; do not mutate |
 
 ## Bounded prelude and Protocol 90
 
@@ -124,6 +124,7 @@ Key responsibilities:
   `merge_blocked`, `policy_inconsistent`, or `out_of_scope`. A
   `merge_granted` PR that stops at readiness without a named blocker is
   `policy_inconsistent`; a `merge_denied` PR stops at `ready_human_merge`.
+- When Fleet started this session, the run also sends one Fleet report at its terminal condition; see Protocol 90 Step 6, Fleet report for the batch.
 
 For single-item advancement use `/run-item`. For epic-scoped runs use `/run-epic`.
 For read-only portfolio scan and proposal use `/run-work`.

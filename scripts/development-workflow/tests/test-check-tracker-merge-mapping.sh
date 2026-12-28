@@ -129,7 +129,7 @@ jobs:
             TARGET_STATUS="Spec Ready"
           elif [[ "$BRANCH" == implementation-plan/* ]]; then
             TARGET_STATUS="Plan Ready"
-          elif [[ "$BRANCH" == feature/* || "$BRANCH" == fix/* || "$BRANCH" == refactor/* || "$BRANCH" == hotfix/* ]]; then
+          elif [[ "$BRANCH" == feature/* || "$BRANCH" == feat/* || "$BRANCH" == fix/* || "$BRANCH" == refactor/* || "$BRANCH" == hotfix/* ]]; then
             TARGET_STATUS="Merged"
           elif [[ "$BRANCH" == develop-* ]]; then
             BRANCH_TYPE="graduation"
@@ -203,7 +203,7 @@ jobs:
             TARGET_STATUS="Spec Ready"
           elif [[ "$BRANCH" == implementation-plan/* ]]; then
             TARGET_STATUS="Plan Ready"
-          elif [[ "$BRANCH" == feature/* || "$BRANCH" == fix/* || "$BRANCH" == refactor/* || "$BRANCH" == hotfix/* ]]; then
+          elif [[ "$BRANCH" == feature/* || "$BRANCH" == feat/* || "$BRANCH" == fix/* || "$BRANCH" == refactor/* || "$BRANCH" == hotfix/* ]]; then
             TARGET_STATUS="Merged"
           elif [[ "$BRANCH" == develop-* ]]; then
             BRANCH_TYPE="graduation"
@@ -240,7 +240,7 @@ jobs:
             TARGET_STATUS="Spec Ready"
           elif [[ "$BRANCH" == implementation-plan/* ]]; then
             TARGET_STATUS="Plan Ready"
-          elif [[ "$BRANCH" == feature/* || "$BRANCH" == fix/* || "$BRANCH" == refactor/* || "$BRANCH" == hotfix/* ]]; then
+          elif [[ "$BRANCH" == feature/* || "$BRANCH" == feat/* || "$BRANCH" == fix/* || "$BRANCH" == refactor/* || "$BRANCH" == hotfix/* ]]; then
             TARGET_STATUS="Merged"
           fi
 YAML
@@ -304,7 +304,7 @@ jobs:
             TARGET_STATUS="Spec Ready"
           elif [[ "\$BRANCH" == implementation-plan/* ]]; then
             TARGET_STATUS="Plan Ready"
-          elif [[ "\$BRANCH" == feature/* || "\$BRANCH" == fix/* || "\$BRANCH" == refactor/* || "\$BRANCH" == hotfix/* ]]; then
+          elif [[ "\$BRANCH" == feature/* || "\$BRANCH" == feat/* || "\$BRANCH" == fix/* || "\$BRANCH" == refactor/* || "\$BRANCH" == hotfix/* ]]; then
             TARGET_STATUS="Merged"
           elif [[ "\$BRANCH" == develop-* ]]; then
             BRANCH_TYPE="graduation"

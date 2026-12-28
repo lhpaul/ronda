@@ -61,5 +61,339 @@
   ],
   "schema_version": 1,
   "template_id": "lhpaul/ai-dev-framework-template",
-  "template_version": "v0.48.4"
+  "template_version": "v0.48.4",
+  "sync_batches": [
+    {
+      "incoming_commit": "9fa93537c4ccf815edf69513a8fb5f6d36832c7e",
+      "paths": [
+        {
+          "path": ".agents/skills/run-item/agents/openai.yaml",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "9d1635649dbdced6435940a875b2fa1339c1ffe3",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": ".agents/skills/run-items/agents/openai.yaml",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "e35d672bf44ab8f5ef17e87d166d3eb913102416",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": ".codex/skills/workflow-item-orchestrator/agents/openai.yaml",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "fe629a91c4a34d287968be4b532ad38988c16286",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "REVIEW.md",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "95006b968f8e61cf6d929e13e5fa5ec22e4156f1",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "docs/best-practices/3-testing.md",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "38fa8ee2136dc843b35581078e9fcfddac37d0c3",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "docs/workflow/development-workflow/protocols/91-orchestrate-work-protocol.md",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "9a13a588e6a5f4aae87621e8bab66311c4621b25",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "docs/workflow/development-workflow/protocols/93-automated-reviewer-loop-protocol.md",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "6987d2695cf9c392923af5b110e68c656782b7d2",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/apply-readiness-labels.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "99045bea8304e40bc744a8c6651eae7f3659658b",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/changelog-fragments.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "4d56dd5da9c733a5376898c5c36f87b4d8619322",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/claude-code-action-reviewer.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "8a337ce4bd3577d4ad9e6c053d318c0c225bff2a",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/coderabbit-cli-reviewer.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "ad3c36f5581d36b974a7b7623bec51490f62a38d",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/item-completion-self-check.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "08b5be0080bf032300ea3c4e951a66a02defd45b",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/local-ai-reviewer.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "894549bedb523154535f245c2f999dec539ac888",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/local-codex-review-command.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "4faffd44deecfbb09e6cd9719e186db8b0f47a39",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/local-http-review-command.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "9336907f25b5972a20f9f516f5e5556491f1de7b",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/post-merge-cleanup.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "3836cb474c73652159bb17e174e568049c98f9aa",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/post-merge-qa-scope.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "81673698fb59d6f171eda4b92a833d9b32e9c0d7",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/pr-ci-loop.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "5da7b869ee309733014f6eb12f610c19992789a4",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/pr-ownership-guard.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "f827f2c8ed0a06db34439add3166e7881565b758",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/pr-review-loop.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "dc2aadbb603ef79b0e3876a17cec292e4a565d8a",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/prepare-release-post-merge-cleanup.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "3b55a55a34088a63f800bcdaccff6a1d25f27cc4",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/run-epic-audit-trail.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "fdac5a2fc651ddd293fadf629921fd2f2e0f296d",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/scope-residual-gate.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "084046d395eedfedd33293cd24514acc161325d2",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/security-advisory-classifier.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "f1cdf9776f408fc0424994e9833c0e0898d4592d",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/select-test-suites.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "6ebfc7b7bb68d2995a1dd469338dacd115920bce",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/spec-dispatch-context.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "df6ec653d65c40362d47ca0eff34ad55b4800d64",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/tests/lib/readiness-label-fixture.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "7110619e979b90a6ac1ed530c4559c9f92e53f61",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/tests/test-local-ai-reviewer.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "27a36a1fe39957f81e1c0e0659672bb3aaa3569b",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/tests/test-pr-review-loop-failure-paths-4.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "97a6b36f6131a2d00f7e213b20801cf8ea77f1dd",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/tests/test-pr-review-loop-staged-gates.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "c586f451c2a115fa01627da188b329098b88c0aa",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/tests/test-reviewer-waiver.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "absent (empty base)",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/tests/test_runner_diagnostic_emitters.py",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "6e21cfe1d1001938838f209cf741582c2f6a424b",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/validate-closing-keyword-scope.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "378cda476e12759091cb94c43c3a3e9d695a98d6",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/workflow-batch-plan.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "ab541cadb53f6d5935db774e568b040f8ab20c74",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/workflow-branch-push-guard.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "605a96e6ae1cdca0e03b7d14d8f14504f67f44fe",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/workflow-lib.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "ddc1b1832f19d36d79fe8a227324d5a2535f7b11",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/workflow-next-action.sh",
+          "status": "manual_merge",
+          "baseline_advanced": false,
+          "effective_base_blob": "097ce1c7ad65534d05bf55dc740fa7681f80018f",
+          "effective_base_commit": "92d58fa31597e7abd34d4a99a1eae2ebcffcdf94"
+        },
+        {
+          "path": "scripts/development-workflow/tests/test_pr_agent_runtime.py",
+          "status": "partially_declined",
+          "reason": "Declined upstream workflow concurrency test and its helper together with pr-agent.yml, omitted by LH on 2026-12-25; reconsider if that workflow is adopted. Other test changes retained.",
+          "baseline_advanced": false
+        },
+        {
+          "path": "scripts/development-workflow/tests/test-protocol-91-readiness-checklist.sh",
+          "status": "manual_merge",
+          "reason": "Adapt upstream #2242/#2229 SIGPIPE regression test to Ronda Step 8a extracted in #65; the extracted script already contains the #167/#116 fix. All behavioral and planted-violation checks retained.",
+          "baseline_advanced": false
+        },
+        {
+          "path": "scripts/development-workflow/run-epic-risk-classifier.sh",
+          "status": "manual_merge",
+          "reason": "Combine upstream #2307/#1449 advisory paths-only classification with Ronda #206: skip only thread validation for paths-only, preserving the gate for --pr and --input.",
+          "baseline_advanced": false
+        },
+        {
+          "path": "scripts/development-workflow/tests/test-run-epic-risk-classifier.sh",
+          "status": "manual_merge",
+          "reason": "Adapt default-output assertion head_sha null to fixture SHA for #206 thread gate; preserve output contract and compare with and without files.",
+          "baseline_advanced": false
+        },
+        {
+          "path": "scripts/development-workflow/tests/test-workflow-lib-repo-root-sourcing.sh",
+          "status": "manual_merge",
+          "reason": "LH approved adopting upstream zsh support #2249/#1860 on 2026-12-28; retain fail-closed behavior when no source is resolvable.",
+          "baseline_advanced": false
+        }
+      ],
+      "special_handling": [
+        {
+          "path": ".github/workflows/closing-keyword-scope.yml",
+          "status": "manual_merge",
+          "approved_by": "LH",
+          "approved_date": "2026-12-25",
+          "baseline_advanced": false
+        },
+        {
+          "path": ".github/workflows/pr-policy.yml",
+          "status": "manual_merge",
+          "approved_by": "LH",
+          "approved_date": "2026-12-25",
+          "baseline_advanced": false
+        },
+        {
+          "path": ".github/workflows/update-tracker-on-merge.yml",
+          "status": "manual_merge",
+          "approved_by": "LH",
+          "approved_date": "2026-12-25",
+          "baseline_advanced": false
+        },
+        {
+          "path": ".github/workflows/workflow-tests.yml",
+          "status": "manual_merge",
+          "approved_by": "LH",
+          "approved_date": "2026-12-25",
+          "baseline_advanced": false
+        },
+        {
+          "path": ".github/workflows/pr-agent.yml",
+          "status": "not_adopted",
+          "reason": "PR-Agent is not configured in the shared review policy.",
+          "approved_by": "LH",
+          "approved_date": "2026-12-25",
+          "baseline_advanced": false
+        }
+      ]
+    }
+  ]
 }

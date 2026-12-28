@@ -55,7 +55,8 @@ def main():
         except subprocess.TimeoutExpired:
             fail('GraphQL request timed out')
         if result.returncode:
-            fail('GraphQL request failed')
+            detail = result.stderr.strip()
+            fail('GraphQL request failed' + (': ' + detail if detail else ''))
         try:
             data = json.loads(result.stdout)
             if not isinstance(data, dict) or data.get('errors'):
