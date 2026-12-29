@@ -163,9 +163,9 @@ one condition is present.
 | Pass timeout or other model failure | No | Existing timeout or model-failure reason | Escalate |
 | Model identity mismatch | No | Failure: `Model identity mismatch` | Escalate |
 | Remainder does not fit check output | No | Failure: `Finding remainder too large` | Escalate |
-| Omitted finding is blocking | Yes | Failure: `Omitted blocking findings`, with complete remainder and counts | Escalate |
-| No omitted blocking findings | Yes | Success, with any remainder and all retained counts | Existing review-loop behavior |
-| Other existing failures | No | Existing failure reason | Escalate |
+| Other existing failure before review publication | No | Existing failure reason | Escalate |
+| No other failure; an omitted finding is blocking | Yes | Failure: `Omitted blocking findings`, with complete remainder and counts | Escalate |
+| No other failure or omitted blocking finding | Yes | Success, with any remainder and all retained counts | Existing review-loop behavior |
 
 ## Operational Visibility
 
