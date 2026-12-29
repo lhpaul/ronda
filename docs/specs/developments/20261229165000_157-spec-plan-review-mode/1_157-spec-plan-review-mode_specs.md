@@ -102,7 +102,8 @@ confirm, without treating the second judge's labels as LH's decisions.
 - If the remaining findings cannot fit in the check output, Ronda fails the
   check with `Finding remainder too large` before publishing the review rather
   than silently dropping or truncating findings. The check output has exactly
-  one parseable severity-count line; finding text must not introduce another.
+  one parseable severity-count line after findings have been parsed; finding
+  text must not introduce another.
 - Plan context is the unique approved spec in the same development-item folder
   on `develop`, identified by the plan's item and folder. No match is the
   missing-spec case and is reported as a warning while review continues.
@@ -115,6 +116,8 @@ confirm, without treating the second judge's labels as LH's decisions.
   an unverified model identity fails with `Model identity mismatch`.
 - The implementation updates the adoption guide and business-domain rules to
   explain the capped review, check outcomes and consumer escalation behavior.
+  It also updates software architecture, the built-in webhook default and
+  the local webhook guide example to reflect the approved timing and cap.
 - This replaces the existing requirement to publish every finding in the review
   for spec and plan passes only. The one-review-per-head and comment-only
   contracts continue to apply.
@@ -125,8 +128,9 @@ confirm, without treating the second judge's labels as LH's decisions.
   deadlines remain effective, while longer values are capped at 15 minutes.
   Built-in and workflow defaults are not explicit operator choices; both
   ingress paths distinguish an unset value from an explicitly chosen shorter
-  value. An outer limit too short to report a timeout is a configuration
-  failure and must not be presented as a completed clean pass. This does
+  value. An outer limit too short to report a timeout fails before a model
+  call and before review publication with `Outer time limit too short`; the
+  check directs consumers to escalate. This does
   not change implementation or default-stage timeouts. Workflow edits are
   limited to changes needed to implement this approved timing behavior; Action
   changes and unrelated workflow changes require a separate LH decision.
@@ -151,6 +155,7 @@ one condition is present.
 
 | Condition | Review published | Check outcome and visible reason | Consumer action |
 | --- | --- | --- | --- |
+| Outer time limit too short | No | Failure: `Outer time limit too short` before the model call | Escalate |
 | Checklist missing | No | Failure: `Checklist unavailable` | Escalate |
 | Plan spec lookup ambiguous or unreadable | No | Failure: `Approved spec ambiguous` or `Approved spec unavailable` | Escalate |
 | Plan spec exceeds its budget | No | Failure: `Approved spec too large` | Escalate |
@@ -160,6 +165,7 @@ one condition is present.
 | Remainder does not fit check output | No | Failure: `Finding remainder too large` | Escalate |
 | Omitted finding is blocking | Yes | Failure: `Omitted blocking findings`, with complete remainder and counts | Escalate |
 | No omitted blocking findings | Yes | Success, with any remainder and all retained counts | Existing review-loop behavior |
+| Other existing failures | No | Existing failure reason | Escalate |
 
 ## Operational Visibility
 
@@ -206,7 +212,11 @@ one condition is present.
       explicitly shorter value is honored, and a longer one is capped at 15.
       Defaults are distinguishable from explicit choices. Both paths allow
       the pass to finish or report timeout failure without an outer deadline
-      preempting it; an inadequate outer limit is a configuration failure.
+      preempting it; an inadequate outer limit fails with `Outer time limit too
+      short` before a model call and before review publication.
+- [ ] The implementation updates the adoption and local-webhook guides,
+      business-domain rules, software architecture and webhook default to
+      describe and support the revised outcomes and timing.
 - [ ] Implementation- and default-stage model selection, prompt, timeout and
       publication behavior remain unchanged.
 - [ ] The campaign evidence records actual reported token usage including
