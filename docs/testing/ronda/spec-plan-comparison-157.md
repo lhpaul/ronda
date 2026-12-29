@@ -10,7 +10,7 @@ Each new prompt hash matches the #143 arm C prompt for the same head.
 | Qwen 3.6 Plus | 1 of 29 (3.4%) | One usable pass on each head; one empty-result retry on `a244cabd` | Below the 50% selection threshold. |
 | Qwen 3.8 Max, historical #143 | 15 of 29 (51.7%) across any of three runs per head | Three runs per head | Historical single-run recoveries were 8, 14 and 12; unequal repetition means the aggregate is not an equal-effort comparison. |
 
-The intermedium match is finding 1 (zero-based) on `8c28ba8c`, “Define
+The intermediate match is finding 1 (zero-based) on `8c28ba8c`, “Define
 adjudication outcome code for human-only defects”, matching miss
 `15abc9766ee4` (the human-only terminal miss record). This is a single
 adjudicator's match and should not be mistaken for an independently verified

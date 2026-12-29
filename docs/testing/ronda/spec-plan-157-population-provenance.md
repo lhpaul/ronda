@@ -33,6 +33,9 @@ identifiers, not the unmatched verdict mapping. Repository history inspected
 for #143 does not contain an individual scoring artifact. Consequently the
 331 members cannot be identified from these sources, and a fixed-seed sample
 of 15 original real plus 15 original plausible findings cannot be reproduced.
-Selecting 30 from the 423 would include unknown false findings and would not
-satisfy the requested stratification. No sample or second-judge result has
-been fabricated.
+The original stratified request therefore could not be reproduced. LH then
+approved a uniform sample of 30 from all 423, without stratification or
+reclassifying the population. The fixed seed, sample identities and
+second-judge classifications are recorded in
+[the second-judge report](spec-plan-157-second-judge.md). Its categories are
+new assessments, not recovered original labels.

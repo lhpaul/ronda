@@ -42,13 +42,13 @@ not limited by a five-minute response-header wait.
 **Actor**: Pull-request author and Ronda.
 
 **Preconditions**: The existing stage resolution classifies the pull request
-as an implementation review.
+as an implementation review or as the default stage.
 
-**Steps**: Ronda performs the existing implementation review with its existing
+**Steps**: Ronda performs the existing review for that stage with its existing
 model selection, prompt, timeout and publication behavior.
 
-**Postconditions**: The spec/plan mode does not change implementation review
-behavior.
+**Postconditions**: The spec/plan mode does not change implementation or
+default-stage review behavior.
 
 ### Use Case 3: Evaluate the evidence before release
 
@@ -66,12 +66,15 @@ confirm, without treating the second judge's labels as LH's decisions.
 ## Business Rules
 
 - Stage classification uses the existing review-stage rules. The new mode is
-  limited to specification and implementation-plan pull requests.
+  limited to specification and implementation-plan pull requests; default and
+  implementation stages retain their existing behavior.
 - The comparison recovered one of 29 recorded misses on the intermediate
   model, below the approved 50% threshold. The selected stronger model is
   Qwen 3.8 Max. The requested dated model is `qwen3.8-max-2026-09-02` and the
   sole accepted service-reported identity is `qwen3.8-max-0902`; missing or
-  different identities fail the pass.
+  different identities fail the pass. For these stages the selected model
+  overrides the configured model name; the configured endpoint is retained,
+  and an endpoint that cannot provide the selected model fails the pass.
 - Specification reviews use the specification checklist; plan reviews use
   the plan checklist. The selected checklist is applied to the changed
   material and any context admitted under existing rules.
@@ -89,6 +92,10 @@ confirm, without treating the second judge's labels as LH's decisions.
 - The #157 comparison and validation campaign is limited to USD 0.50 per
   paid request, USD 8 total and 16 paid requests. The 16-request limit has
   been reached; no further paid request is part of this campaign.
+- The valid #143 rerun reported about 3.8 clearly false findings per Max pass,
+  above its limit of one. The approved selection rule selects Max, while this
+  precision risk remains for human review; the cap does not establish that
+  published findings are correct.
 - The second judge's sampled labels are evidence, not ground truth. The ten
   selected cases remain pending LH's manual decisions.
 
@@ -114,8 +121,8 @@ confirm, without treating the second judge's labels as LH's decisions.
       check output contains every remaining finding.
 - [ ] Given ten or fewer findings, all findings are present in the review and
       none are lost due to the cap.
-- [ ] Implementation-stage model selection, prompt, timeout and publication
-      behavior remain unchanged.
+- [ ] Implementation- and default-stage model selection, prompt, timeout and
+      publication behavior remain unchanged.
 - [ ] The campaign evidence records actual reported token usage including
       reasoning, calculates cost at disclosed prices, and identifies incomplete
       or unusable results without treating them as clean.
