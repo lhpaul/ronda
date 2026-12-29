@@ -20,12 +20,18 @@ review stage and a review pass is admitted under the existing rules.
 **Steps**:
 
 1. Ronda reviews the changed material against the applicable specification or
-   implementation-plan checklist. A plan review includes its approved spec as
-   context when available under the existing context rules.
+   implementation-plan checklist. A plan review uses the approved spec for the
+   same item from `develop` as context when it exists. If it is missing, the
+   review continues and the check says so; if it exceeds the context budget,
+   the check fails before a model call.
 2. Ronda uses the selected stronger model and verifies the identity reported
    by the model service.
-3. Ronda publishes findings in severity order, with up to ten in the review and
-   the remaining findings in check output.
+3. After applying existing suppression and refutation rules, Ronda orders
+   findings by severity and prepares up to ten for the review, with the
+   remaining findings in check output.
+4. If the remaining findings do not fit in the check output, Ronda fails the
+   check before publishing a review. Otherwise it publishes the review and
+   records the remainder; a blocking finding outside the ten fails the check.
 
 **Postconditions**: The author can inspect the selected review findings and
 any remaining findings for the same head SHA. The check accurately reports the
@@ -76,19 +82,30 @@ confirm, without treating the second judge's labels as LH's decisions.
   overrides the configured model name; the configured endpoint is retained,
   and an endpoint that cannot provide the selected model fails the pass.
 - Specification reviews use the specification checklist; plan reviews use
-  the plan checklist. The selected checklist is applied to the changed
-  material and any context admitted under existing rules.
-- For spec and plan passes, findings are ordered by severity, highest first.
-  Equal-severity findings retain their original order. At most ten findings
-  appear in the published review; all remaining findings appear in the check
-  output for the same pass. A finding must not disappear solely because the
-  review cap is reached.
+  the plan checklist. The checklist comes from the Ronda version running the
+  pass, not from untrusted reviewed-repository content. A missing checklist or
+  required section fails the pass before a model call.
+- For spec and plan passes, existing suppression and refutation rules run
+  before the cap. Retained findings are ordered by severity, highest first;
+  ties retain their original order. At most ten appear in the published review.
+  Every remaining finding appears in check output with its severity, location,
+  title and body. Severity counts cover all retained findings. The review
+  states how many were omitted and where to find them.
+- An omitted blocking finding makes the check fail, so it cannot be mistaken
+  for a clean pass. If the remaining findings cannot fit in the check output,
+  Ronda fails the check before publishing the review rather than silently
+  dropping or truncating them.
 - This replaces the existing requirement to publish every finding in the review
   for spec and plan passes only. The one-review-per-head and comment-only
   contracts continue to apply.
-- The 15-minute maximum applies only to spec and plan passes. It includes the
-  review work needed to reach a terminal outcome; it is not a new timeout for
-  implementation passes.
+- The 15-minute maximum applies only to spec and plan passes. Both supported
+  ingress paths must allow the pass to complete or report failure, including
+  a timeout, without an outer job deadline preempting that outcome. An
+  explicitly shorter operator-configured pass deadline remains effective;
+  no deadline may make a spec/plan pass run longer than 15 minutes. This does
+  not change implementation or default-stage timeouts. Workflow edits are
+  limited to changes needed to implement this approved timing behavior; Action
+  changes and unrelated workflow changes require a separate LH decision.
 - The #157 comparison and validation campaign is limited to USD 0.50 per
   paid request, USD 8 total and 16 paid requests. The 16-request limit has
   been reached; no further paid request is part of this campaign.
@@ -112,6 +129,8 @@ confirm, without treating the second judge's labels as LH's decisions.
 
 - [ ] A spec-stage pass uses the spec checklist and selected stronger model;
       a plan-stage pass uses the plan checklist and selected stronger model.
+- [ ] The applicable checklist comes from the running Ronda version; a missing
+      required checklist section fails the pass before a model call.
 - [ ] A successful spec/plan pass accepts exactly the service-reported model
       identity `qwen3.8-max-0902`; missing or any other identity fails.
 - [ ] A spec/plan pass uses streaming and ends within 15 minutes, with a
@@ -121,6 +140,18 @@ confirm, without treating the second judge's labels as LH's decisions.
       check output contains every remaining finding.
 - [ ] Given ten or fewer findings, all findings are present in the review and
       none are lost due to the cap.
+- [ ] Suppressed and refuted findings are removed before ranking. The review
+      states the omitted count and check location; severity counts include all
+      retained findings, and each omitted entry shows severity, location,
+      title and body.
+- [ ] An omitted blocking finding fails the check. If the complete remainder
+      cannot fit in check output, the check fails before review publication.
+- [ ] A plan review uses the same-item approved spec from `develop` when
+      present. If absent, the review proceeds and the check reports its
+      absence. If too large, the check fails before the model is called.
+- [ ] An explicitly shorter operator pass timeout remains effective; both
+      ingress paths allow the pass to finish or publish its timeout failure
+      without an outer deadline preempting it.
 - [ ] Implementation- and default-stage model selection, prompt, timeout and
       publication behavior remain unchanged.
 - [ ] The campaign evidence records actual reported token usage including
