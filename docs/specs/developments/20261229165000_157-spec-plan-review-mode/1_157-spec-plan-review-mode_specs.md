@@ -22,8 +22,8 @@ review stage and a review pass is admitted under the existing rules.
 1. Ronda reviews the changed material against the applicable specification or
    implementation-plan checklist. A plan review uses the approved spec for the
    same item from `develop` as context when it exists. If it is missing, the
-   review continues and the check says so; if it exceeds the context budget,
-   the check fails before a model call.
+   review continues and the check says so; if it exceeds the approved-spec
+   budget, the check fails before a model call.
 2. Ronda uses the selected stronger model and verifies the identity reported
    by the model service.
 3. After applying existing suppression and refutation rules, Ronda orders
@@ -91,30 +91,75 @@ confirm, without treating the second judge's labels as LH's decisions.
   Every remaining finding appears in check output with its severity, location,
   title and body. Severity counts cover all retained findings. The review
   states how many were omitted and where to find them.
-- An omitted blocking finding makes the check fail, so it cannot be mistaken
-  for a clean pass. If the remaining findings cannot fit in the check output,
-  Ronda fails the check before publishing the review rather than silently
-  dropping or truncating them.
+- An omitted blocking finding makes the check fail with the distinct visible
+  reason `Omitted blocking findings`; the review has already been published and
+  the check retains all omitted findings and the complete severity counts.
+  Existing consumers treat this failed check as an escalation, not as an
+  ordinary fixer-loop finding. A blocking finding within the published ten
+  alone does not fail an otherwise successful check. This is a spec/plan-only
+  exception to the existing convention that a failed check means no review was
+  published and that severity does not affect check outcome.
+- If the remaining findings cannot fit in the check output, Ronda fails the
+  check with `Finding remainder too large` before publishing the review rather
+  than silently dropping or truncating findings. The check output has exactly
+  one parseable severity-count line; finding text must not introduce another.
+- Plan context is the unique approved spec in the same development-item folder
+  on `develop`, identified by the plan's item and folder. No match is the
+  missing-spec case and is reported as a warning while review continues.
+  Multiple matches fail with `Approved spec ambiguous`; an unreadable or
+  failed lookup fails with `Approved spec unavailable`. Both fail before the
+  model call and are not reported as absence. The approved-spec budget is
+  200,000 characters, independent of the existing general documentation budget;
+  exceeding it fails the check before the model call with `Approved spec too
+  large`. A missing required checklist fails with `Checklist unavailable` and
+  an unverified model identity fails with `Model identity mismatch`.
+- The implementation updates the adoption guide and business-domain rules to
+  explain the capped review, check outcomes and consumer escalation behavior.
 - This replaces the existing requirement to publish every finding in the review
   for spec and plan passes only. The one-review-per-head and comment-only
   contracts continue to apply.
 - The 15-minute maximum applies only to spec and plan passes. Both supported
   ingress paths must allow the pass to complete or report failure, including
   a timeout, without an outer job deadline preempting that outcome. An
-  explicitly shorter operator-configured pass deadline remains effective;
-  no deadline may make a spec/plan pass run longer than 15 minutes. This does
+  unset spec/plan pass deadline is 15 minutes; explicitly shorter operator
+  deadlines remain effective, while longer values are capped at 15 minutes.
+  Built-in and workflow defaults are not explicit operator choices; both
+  ingress paths distinguish an unset value from an explicitly chosen shorter
+  value. An outer limit too short to report a timeout is a configuration
+  failure and must not be presented as a completed clean pass. This does
   not change implementation or default-stage timeouts. Workflow edits are
   limited to changes needed to implement this approved timing behavior; Action
   changes and unrelated workflow changes require a separate LH decision.
 - The #157 comparison and validation campaign is limited to USD 0.50 per
   paid request, USD 8 total and 16 paid requests. The 16-request limit has
   been reached; no further paid request is part of this campaign.
+- Five of the 24 successful historical Max passes lasted longer than 15
+  minutes. Streaming does not establish faster inference, so the approved
+  deadline may cause timeouts; one additional historical attempt errored.
 - The valid #143 rerun reported about 3.8 clearly false findings per Max pass,
   above its limit of one. The approved selection rule selects Max, while this
   precision risk remains for human review; the cap does not establish that
   published findings are correct.
 - The second judge's sampled labels are evidence, not ground truth. The ten
   selected cases remain pending LH's manual decisions.
+
+## Pass outcomes
+
+The table applies to spec and plan stages; normal current-head and publication
+rules still apply. Earlier rows take precedence over later rows when more than
+one condition is present.
+
+| Condition | Review published | Check outcome and visible reason | Consumer action |
+| --- | --- | --- | --- |
+| Checklist missing | No | Failure: `Checklist unavailable` | Escalate |
+| Plan spec lookup ambiguous or unreadable | No | Failure: `Approved spec ambiguous` or `Approved spec unavailable` | Escalate |
+| Plan spec exceeds its budget | No | Failure: `Approved spec too large` | Escalate |
+| Plan spec absent | Determined by later rows | Warning: approved spec missing | Continue review |
+| Pass timeout or other model failure | No | Existing timeout or model-failure reason | Escalate |
+| Model identity mismatch | No | Failure: `Model identity mismatch` | Escalate |
+| Remainder does not fit check output | No | Failure: `Finding remainder too large` | Escalate |
+| Omitted finding is blocking | Yes | Failure: `Omitted blocking findings`, with complete remainder and counts | Escalate |
+| No omitted blocking findings | Yes | Success, with any remainder and all retained counts | Existing review-loop behavior |
 
 ## Operational Visibility
 
@@ -144,14 +189,24 @@ confirm, without treating the second judge's labels as LH's decisions.
       states the omitted count and check location; severity counts include all
       retained findings, and each omitted entry shows severity, location,
       title and body.
-- [ ] An omitted blocking finding fails the check. If the complete remainder
-      cannot fit in check output, the check fails before review publication.
+- [ ] An omitted blocking finding fails the check with `Omitted blocking
+      findings`, retains the full remainder and counts, and tells consumers to
+      escalate; an otherwise successful pass with blocking findings only in
+      the published ten retains the existing success conclusion.
+- [ ] If the complete remainder cannot fit in check output, the check fails
+      with `Finding remainder too large` before review publication. The check
+      has exactly one parseable severity-count line.
 - [ ] A plan review uses the same-item approved spec from `develop` when
       present. If absent, the review proceeds and the check reports its
-      absence. If too large, the check fails before the model is called.
-- [ ] An explicitly shorter operator pass timeout remains effective; both
-      ingress paths allow the pass to finish or publish its timeout failure
-      without an outer deadline preempting it.
+      absence. A unique same-item spec within 200,000 characters is supplied;
+      multiple matches or read failures fail before the model is called. A
+      spec over that budget fails with `Approved spec too large` before the
+      model is called.
+- [ ] On both ingress paths, an unset spec/plan timeout gives 15 minutes, an
+      explicitly shorter value is honored, and a longer one is capped at 15.
+      Defaults are distinguishable from explicit choices. Both paths allow
+      the pass to finish or report timeout failure without an outer deadline
+      preempting it; an inadequate outer limit is a configuration failure.
 - [ ] Implementation- and default-stage model selection, prompt, timeout and
       publication behavior remain unchanged.
 - [ ] The campaign evidence records actual reported token usage including
