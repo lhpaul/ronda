@@ -1,0 +1,4 @@
+{
+  "content": "{\"verdicts\":[{\"id\":\"S10\",\"verdict\":\"plausible\",\"evidence\":\"AC9 mandates a singular 'fixture version' and identical sample counts, while Use Case 4 preconditions allow 'at least one precision fixture', creating ambiguity on how targets and counts apply across multiple distinct fixtures.\"},{\"id\":\"S28\",\"verdict\":\"real\",\"evidence\":\"The Terminal miss record section promises an entry for each compared reviewer's miss but only defines codes for sweep_enabled_miss and external_review_miss, omitting a code for the sweep-off control which the Business Rules explicitly list as a compared reviewer.\"}]}",
+  "reportedModel": "qwen3.6-plus-2026-04-02"
+}

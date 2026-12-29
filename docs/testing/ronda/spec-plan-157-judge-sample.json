@@ -1,0 +1,430 @@
+{
+  "seed": "ronda-157-second-judge-2026-12-29-v1",
+  "method": "ascending SHA-256 of UTF-8 seed + NUL + headSha:run:findingIndex; tie-break by identity",
+  "population": 423,
+  "source": "spec-plan-157-unmatched-inventory.jsonl",
+  "sample": [
+    {
+      "headSha": "90a694eabddd7a1d3a45d741c85e45d0c19df7b6",
+      "run": 2,
+      "findingIndex": 3,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "blocking",
+        "title": "Define an objective category-membership test for AC15(d)",
+        "body": "AC15(d) and Use Case 6 make confirmed-defect membership depend on an objective match against swept categories and failure shapes, while saying recorded entries are not decisive. No testable rule explains how a defect is matched to a category or how disagreement is resolved. Without this, the recall denominator and claim admissibility cannot be tested. Specify the membership test or make adjudication outcomes the authoritative recorded decision with explicit rules."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S01",
+      "sampleHash": "0020a3a78fd55d070a3b18ee3286ace91ad6808a661276861166db8afe37424a"
+    },
+    {
+      "headSha": "a244cabd81e27645ba87311893267e365c0927f1",
+      "run": 3,
+      "findingIndex": 14,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Broaden credential scan to all feature evidence",
+        "body": "Testing scenario 7 scans seeds and committed evidence/fixture files under the benchmark tree. AC14 applies to quality evidence produced by this feature, which also includes docs/testing/ronda/sweep-effect-evidence.md and docs/testing/ronda/sweep-real-pr-evidence.md. Expand the scan scope or state why those evidence files are excluded."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S02",
+      "sampleHash": "00f4cf0384fba6ef8601af871d6a94292f6ab87d91d8e2b00fb5f50d819242bd"
+    },
+    {
+      "headSha": "e991d21c556228526c84876ac0dac773f98aabe8",
+      "run": 2,
+      "findingIndex": 5,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Add post-publication terminal failure coverage",
+        "body": "Testing Strategy scenario 5 and the smoke Assertions Checklist describe terminal failure after review execution as not_determined on logs only. That omits the AC1 post-publication failure case, which records ordinary outcomes. Add or fix unit and smoke expectations for post-publication failures."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S03",
+      "sampleHash": "01071d328bdf0e32c2cbfe10c1fc79a96c50aec79c0c6dd3c457e7fc0885683b"
+    },
+    {
+      "headSha": "194f66e5f3d469bc897e78ce4058c4883fa93ca0",
+      "run": 1,
+      "findingIndex": 17,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Reassess parser-risk addendum for classifyFindings",
+        "body": "classifyFindings performs deterministic substring matching over finding title and body text. The parser-risk addendum declares Not applicable because there is no regex-driven structured-text scanning, but the protocol may still treat text matching as parser-risk. Either provide the required parser-risk completeness content or justify why the signals do not apply."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S04",
+      "sampleHash": "0194e9a08c6ab2ebe2564532188582641b812a157bb205dfccbfb859f33ca644"
+    },
+    {
+      "headSha": "194f66e5f3d469bc897e78ce4058c4883fa93ca0",
+      "run": 2,
+      "findingIndex": 21,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "nit",
+        "title": "Replace vague documentation update conditions",
+        "body": "Documentation Updates uses conditional wording such as if that file's conventions require it, only if those docs enumerate every review mode, and unless the developer adds a benchmark:sweep script. State the exact decision or the concrete verification step that will decide each documentation target."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S05",
+      "sampleHash": "01e6df6d8aa19623ef156f4224b4a02d779f92f0e340603258b4907e738dd038"
+    },
+    {
+      "headSha": "194f66e5f3d469bc897e78ce4058c4883fa93ca0",
+      "run": 2,
+      "findingIndex": 7,
+      "finding": {
+        "path": "docs/testing/ronda/105-category-forced-review-sweep.smoke-test.md",
+        "severity": "blocking",
+        "title": "Split terminal-failure AC1 assertion into result-established cases",
+        "body": "Assertions Checklist AC1 says terminal failures after the request record not_determined on the logs only. That omits the plan/spec case where the finding result was established before the failure, which must carry ordinary produced_findings/produced_none outcomes. The checklist should distinguish unestablished-result failures from established-result failures."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S06",
+      "sampleHash": "026f8685b5ab29a2aa7a9ea89416c25ce88252666373fdb8c023bf0b3dacf93b"
+    },
+    {
+      "headSha": "a244cabd81e27645ba87311893267e365c0927f1",
+      "run": 1,
+      "findingIndex": 2,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "blocking",
+        "title": "Align degraded-record emission boundary with the spec",
+        "body": "run-review-pass steps 1 and 2, Testing Strategy scenario 5, the Code Samples, and smoke-test Step 5 hold unrecognized-enablement and sweep-did-not-run records until the model review request is issued. Spec AC18 and AC19 require those degraded records from a pass that reaches review execution, and AC1 treats failures after the changed files are read as reaching review execution. A failure after changed-file reads but before the model request would still owe the degraded record under the spec. Fix the plan and runbook boundary or obtain a spec correction."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S07",
+      "sampleHash": "045da012696cab9687df10afc24f082fa22ae5e396cbb705960b0fff17564b78"
+    },
+    {
+      "headSha": "e991d21c556228526c84876ac0dac773f98aabe8",
+      "run": 2,
+      "findingIndex": 8,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Specify initial category matchTerms or deterministic derivation",
+        "body": "classifyFindings depends on matchTerms, but the plan only says terms are drawn from failureShape wording and that list values are exactly fixed by the spec; the spec does not fix matchTerms. Enumerate the initial matchTerms for all five categories or define a deterministic binding derivation rule."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S08",
+      "sampleHash": "04912964e96aaa81b6d8d466df0daa9dd81aee8c33efc30a4cc6f2092d621c4f"
+    },
+    {
+      "headSha": "8a637efc47e64344f3f0fb6616cc2eab328da712",
+      "run": 1,
+      "findingIndex": 0,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "important",
+        "title": "Add missing Document Quality Gate log and Matrix coherence preflight",
+        "body": "The PR description is absent, so there is no current Document Quality Gate log. The checklist requires this log for spec PRs. Because the spec contains stateful constructs such as evidence-tier transitions and a decision-gate consistency matrix, the log should also include a Matrix coherence preflight row with the six-check audit summary or a reasoned Not applicable. Add the log to the PR description."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S09",
+      "sampleHash": "05df854a065bf057d0830c2299f80f8c302a4ca50d363d741078ce5d83403b0e"
+    },
+    {
+      "headSha": "40b89f74c8fd1c723d2ef121e88af7bb7a3bb03f",
+      "run": 1,
+      "findingIndex": 24,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "important",
+        "title": "Clarify AC9 precision requirements when multiple precision fixtures exist",
+        "body": "AC9 requires the same target, fixture version, and sample count for precision runs, while Use Case 4 allows at least one precision fixture. If multiple precision fixtures exist, the required target and sample count are ambiguous. Define how multiple fixtures are handled."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S10",
+      "sampleHash": "065a124f48a8c29005ec5d03bc24f946ab2194c8099fef0737b93347b5cb92e9"
+    },
+    {
+      "headSha": "e991d21c556228526c84876ac0dac773f98aabe8",
+      "run": 2,
+      "findingIndex": 13,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Complete evidence-tier matrix revision behavior",
+        "body": "The Evidence-tier transition matrix row omits the spec behavior that a revision at real_pr_provisional leaves the tier unchanged but restarts the count, and that a revision at fixture_only leaves the tier unchanged. Add these cases to the matrix or the required next action."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S11",
+      "sampleHash": "067ee1a20cdfbd4290030578ae812f73073934576ff471a9a90ddf4d6b9dbd28"
+    },
+    {
+      "headSha": "a244cabd81e27645ba87311893267e365c0927f1",
+      "run": 3,
+      "findingIndex": 7,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Resolve claim that default --runs output is identical",
+        "body": "Implementation Order step 11 says the default --runs value keeps today's single-run output identical, but the same step adds unconditional fixture and configuration identity blocks and sweep-conditional fields to the output. Clarify that the default preserves the number of run records, not a byte-identical output shape."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S12",
+      "sampleHash": "06a09c56768fe5304aa64f1f2c1bb6a4be83f510ac29176c508cb5378ad10a4d"
+    },
+    {
+      "headSha": "90a694eabddd7a1d3a45d741c85e45d0c19df7b6",
+      "run": 1,
+      "findingIndex": 3,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "important",
+        "title": "Define behavior for supersession before review execution",
+        "body": "AC1 treats a pass superseded before publication as a completed pass whose record is on the logs, while AC2 says supersede behavior is unchanged. The spec does not say what happens if supersession ends the pass before review execution. Since AC1 says pre-review skips emit no sweep metadata, clarify whether a superseded-before-execution pass emits no sweep metadata or some other record."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S13",
+      "sampleHash": "06a8224d71b607b80b38f56f456fcb8c5344e44fa32e171d34f3dcd277aa3f72"
+    },
+    {
+      "headSha": "194f66e5f3d469bc897e78ce4058c4883fa93ca0",
+      "run": 3,
+      "findingIndex": 7,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "line": 202,
+        "severity": "important",
+        "title": "Correct code sample's terminal-failure outcome",
+        "body": "Code Samples says every category records not_determined on terminal failure after the request is issued. run-review-pass step 4 says classified failures record ordinary outcomes. The illustrative sample should match the normative plan text."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S14",
+      "sampleHash": "06bab721f2e377596493cbde863b649e12808866e5195b7ccf4e48253b02a263"
+    },
+    {
+      "headSha": "e991d21c556228526c84876ac0dac773f98aabe8",
+      "run": 3,
+      "findingIndex": 12,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Include AC8 metadata in benchmark output shape",
+        "body": "Step 10's benchmark output shape does not enumerate AC8-required metadata such as run timestamps, fixture version, immutable model version, reviewed target, and original-thirteen subset metrics. Without these fields, the evidence document cannot be assembled from output files without hand transcription or guessing. Add them to the output shape."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S15",
+      "sampleHash": "08d94a85dcfb039c5684b8098c9052c19118ab14a3b2aca29ce35b0e60a31ca8"
+    },
+    {
+      "headSha": "a244cabd81e27645ba87311893267e365c0927f1",
+      "run": 2,
+      "findingIndex": 0,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "blocking",
+        "title": "Add missing plan-authoring-rigor outcome record",
+        "body": "The plan has no Plan authoring rigor block. REVIEW.md requires this block to name all six canonical rules, the three outcome labels, link `plan-authoring-rigor-rules.md`, and record a per-rule outcome or Not applicable rationale. A missing outcome record is blocking per Group H. Add the block with repository-derived evidence or rationales."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S16",
+      "sampleHash": "097ae2dd5dc2da30837bc9071cbc1f5df72b368cf72ef7101ccc5fecd8d07d5e"
+    },
+    {
+      "headSha": "8c28ba8c8f42b22cb569f6d4a6d25002886be8e0",
+      "run": 2,
+      "findingIndex": 20,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "nit",
+        "title": "Define non-sensitive counts",
+        "body": "Operational Visibility says logs record non-sensitive counts but does not say which counts are included or what makes them non-sensitive. Define the allowed log contents or reference the existing logging rule."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S17",
+      "sampleHash": "0a7de820ce7cefba71d952231cba808ca4286df78ba7a826a21ea3e6fa12c395"
+    },
+    {
+      "headSha": "8a637efc47e64344f3f0fb6616cc2eab328da712",
+      "run": 3,
+      "findingIndex": 13,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "nit",
+        "title": "Define run pairing keys for cost comparisons",
+        "body": "AC11 pairs benchmark cost runs by 'run position within each configuration's identical run sequence'. If run order is not part of the committed evidence, this pairing can be arbitrary. State the pairing key or evidence field, such as run index or timestamp pair, that makes the required pairing auditable."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S18",
+      "sampleHash": "0ae683bcaf9ac2903b065535905b587b84cb823468c62343d27ff422666108ff"
+    },
+    {
+      "headSha": "8c28ba8c8f42b22cb569f6d4a6d25002886be8e0",
+      "run": 2,
+      "findingIndex": 13,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "important",
+        "title": "Remove ambiguity about sweep-off-only reviews in counted evidence",
+        "body": "AC15(b) refers to findings from either Ronda configuration as compared findings, while the counted-pull-request rule requires the pull request to have carried a sweep-enabled review. This can be read as allowing a sweep-off-only review to count. Clarify that sweep-off evidence is compared only when a sweep-enabled review exists for that head."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S19",
+      "sampleHash": "0c3c6e7bf8b9fc639002fac2525a194bfe37bc2e80fd442676a6942c96619a23"
+    },
+    {
+      "headSha": "194f66e5f3d469bc897e78ce4058c4883fa93ca0",
+      "run": 2,
+      "findingIndex": 15,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Verify or flag current-code line-number claims",
+        "body": "The plan makes many current-codebase claims with line numbers and behavior details that are not confirmed in the Verification Log and are not marked unverified, including recall-benchmark.ts:447-449 and 475-489, ronda-review.yml L134-145, review-pr.ts L81-90, webhook-job.ts L224-233, and several test-file line references. Add verification evidence or mark these claims as unverified — implementer must confirm before proceeding."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S20",
+      "sampleHash": "0d450753e9d1324ab6bd71c2a04867d8960a131789bd196e637aac398dd010bd"
+    },
+    {
+      "headSha": "194f66e5f3d469bc897e78ce4058c4883fa93ca0",
+      "run": 2,
+      "findingIndex": 8,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Move evidence-artifact credential scan after the artifacts exist",
+        "body": "Implementation Order step 10 verifies scenario 7's credential scan over docs/testing/ronda evidence artifacts, including sweep-effect-evidence.md, sweep-real-pr-evidence.md, and campaign JSON outputs. Those artifacts are created or populated in steps 12/13 or by the later operator campaign, so the step 10 verification cannot pass as ordered. Move the scan, create placeholder artifacts earlier, or limit the step 10 scan to artifacts that already exist."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S21",
+      "sampleHash": "0e11970862bca8c431e369b87997450cdc3d2897422ee1eb8629b4b2128c5653"
+    },
+    {
+      "headSha": "8c28ba8c8f42b22cb569f6d4a6d25002886be8e0",
+      "run": 2,
+      "findingIndex": 5,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "important",
+        "title": "Specify enablement key and recognized on/off values",
+        "body": "AC18 defers the concrete configuration key name and exact recognized on/off values to planning. That leaves the operator enablement contract untestable as written because an implementer or tester cannot know what configuration surface or vocabulary is valid. Either state the key and allowed values, or reference an existing documented switch precisely enough to test."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S22",
+      "sampleHash": "0e1323a20e141b5a64d1ec304919ef124f7ccdf679366095fb8ae659c825307a"
+    },
+    {
+      "headSha": "194f66e5f3d469bc897e78ce4058c4883fa93ca0",
+      "run": 2,
+      "findingIndex": 19,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "severity": "important",
+        "title": "Clarify degraded-record logging for superseded passes",
+        "body": "run-review-pass steps 1-2 hold degraded records and describe their emission on the success path, while step 5 says superseded-before-publication passes log their per-category record. It does not explicitly say that superseded passes with an unrecognized-enablement or invalid-list degraded record log that degraded record. AC1 assigns the record to the logs for completion without a review check run, so make the degraded superseded case explicit."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S23",
+      "sampleHash": "0e957c49aceb895125d2959fb2227153db5dcb9d12bc3813fb09e159f257ca0d"
+    },
+    {
+      "headSha": "90a694eabddd7a1d3a45d741c85e45d0c19df7b6",
+      "run": 3,
+      "findingIndex": 20,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "nit",
+        "title": "Clarify only two tests are gating wording",
+        "body": "The Business Rules say only two tests are gating for default enablement, then list that all evidence must be recorded and precision must not regress. These are conditions, not tests. Rephrase to avoid confusion."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S24",
+      "sampleHash": "0ee1ffcc815ad64db18b6e1ec62a18f5383139eba502c875f6e7cff0c588acb8"
+    },
+    {
+      "headSha": "8c28ba8c8f42b22cb569f6d4a6d25002886be8e0",
+      "run": 3,
+      "findingIndex": 14,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "important",
+        "title": "Define unexpected findings for precision fixtures",
+        "body": "AC9 and Use Case 4 require counting unexpected findings and reporting whether each precision fixture stayed clean, but they do not define expected findings for precision fixtures that are not expected to be clean, or whether any finding on a clean fixture is automatically unexpected. Define the expected-finding contract for precision fixtures."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S25",
+      "sampleHash": "0f1ed6b9b7f3df82c566acd0fdae9160e39c432327e698d80eb2a9dd3f88b7b2"
+    },
+    {
+      "headSha": "8c28ba8c8f42b22cb569f6d4a6d25002886be8e0",
+      "run": 2,
+      "findingIndex": 8,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "important",
+        "title": "Clarify duplicate outcomes outside sweep claim",
+        "body": "AC15(d) says a duplicate outcome is a valid defect both reviewers found and counts once, while the denominator is limited to defects within the sweep's claim. It is unclear whether a duplicate finding that matches no swept category is counted or excluded. State how duplicate outcomes interact with swept-category membership."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S26",
+      "sampleHash": "0f534b4438bffadae94726f51337c509666e993459366dee702df59bf1787d43"
+    },
+    {
+      "headSha": "a691d010a5bbefe2e77b1750f634d26b95c152f6",
+      "run": 2,
+      "findingIndex": 18,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "nit",
+        "title": "Reconcile plural harder credential variants with AC13",
+        "body": "Use Case 5 says the operator adds harder credential-pattern variants, while AC13 requires at least one harder case. Align the requirement and acceptance criterion."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S27",
+      "sampleHash": "0fbb5a56abdf1ef8cccb60fbc21d174b0a864657afcbeaec5f85ec45f97cd2ba"
+    },
+    {
+      "headSha": "40b89f74c8fd1c723d2ef121e88af7bb7a3bb03f",
+      "run": 2,
+      "findingIndex": 2,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "blocking",
+        "title": "Define terminal miss recording for a recorded sweep-off control",
+        "body": "AC15(b) and the Terminal miss record section require only sweep_enabled_miss and external_review_miss when all compared reviewers report no findings but human adjudication records a defect. A recorded sweep-off control is also a compared reviewer, but its miss has no terminal record. Add a control miss code or define how the control miss is terminally recorded so comparative recall and cost can be computed."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S28",
+      "sampleHash": "1000e056c01d6c08c82c0b9f066c3ddb835b195965cfe9a66b4622d9788cc945"
+    },
+    {
+      "headSha": "194f66e5f3d469bc897e78ce4058c4883fa93ca0",
+      "run": 3,
+      "findingIndex": 19,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/2_105-category-forced-review-sweep_implementation-plan.md",
+        "line": 154,
+        "severity": "nit",
+        "title": "Correct step reference for fixture snapshot",
+        "body": "Seed Data says the original-thirteen snapshot is taken before step 9 mutates the live fixture, but Implementation Order step 10 mutates the fixture; step 9 is workflow and config. Correct the reference."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S29",
+      "sampleHash": "10d7395745bb8f5d6d1b09d62f941ed74ec51d5b9f5142b4bd23baa69cf27fef"
+    },
+    {
+      "headSha": "8c28ba8c8f42b22cb569f6d4a6d25002886be8e0",
+      "run": 1,
+      "findingIndex": 20,
+      "finding": {
+        "path": "docs/specs/developments/20260925143028_105-category-forced-review-sweep/1_105-category-forced-review-sweep_specs.md",
+        "severity": "nit",
+        "title": "Clarify the two gating tests for default enablement",
+        "body": "The business rule says only two tests are gating for default enablement, then lists recall, variance, precision, and cost evidence plus precision non-regression. Rephrase to identify the two gating tests."
+      },
+      "originalVerdict": "unavailable",
+      "sampleId": "S30",
+      "sampleHash": "117633615be33ac243c2554d786f2d9ba4028143bd1ef73e5297c9758c4393ac"
+    }
+  ]
+}

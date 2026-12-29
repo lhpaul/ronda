@@ -1,0 +1,18 @@
+{
+  "model": "qwen3.6-plus-2026-04-02",
+  "status": "complete",
+  "inputBound": 258685,
+  "outputBound": 60010,
+  "inputEstimateBound": 129343,
+  "estimateMethod": "half of UTF-8 bytes; empirical, not a guaranteed token bound",
+  "reservedUsd": 0.2447015,
+  "startedAt": "2026-12-29T16:47:24.028Z",
+  "reportedModel": "qwen3.6-plus-2026-04-02",
+  "promptTokens": 57347,
+  "completionTokens": 5921,
+  "reasoningTokens": 5465,
+  "reasoningIncludedInCompletion": true,
+  "finishReason": "stop",
+  "costUsd": 0.0464365,
+  "finishedAt": "2026-12-29T16:49:10.008Z"
+}
