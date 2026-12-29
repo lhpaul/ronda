@@ -12,6 +12,8 @@ The second judge was `qwen3.6-plus-2026-04-02`, distinct from arm C’s generati
 | Plausible | 9/30 (30.0%) | 125/423 (29.6%) |
 | Clearly false | 2/30 (6.7%) | 92/423 (21.7%) |
 
+The judge sometimes asserted facts outside the supplied evidence: for example, S16 claims a checklist requirement although the checklist was not included in its judge prompt. Treat its explanations and labels as unverified, and do not infer that a finding is correct merely from a `real` label.
+
 These are distributions from a small sample and two different adjudications, not a matched agreement rate. Several samples repeat or closely relate to findings on the same head, so they are not independent defect-level observations. Context and category definitions may also differ. Neither the sample percentages nor the differences establish the precision of future reviews.
 
 ## All 30 classifications
