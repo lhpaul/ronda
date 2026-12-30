@@ -102,15 +102,26 @@ confirm, without treating the second judge's labels as LH's decisions.
 - If the remaining findings cannot fit in the check output, Ronda fails the
   check with `Finding remainder too large` before publishing the review rather
   than silently dropping or truncating findings. The check output has exactly
-  one parseable severity-count line after findings have been parsed; finding
-  text must not introduce another.
+  one parseable severity-count line after findings have been parsed, in the
+  existing consumer format `Blocking: N, Important: N, Nit: N`. Each `N` is
+  one to nine ASCII decimal digits; labels, order, punctuation and spaces are
+  literal. Counts represent all retained findings. Finding text must not
+  introduce another candidate severity-count line. Render the complete check
+  `output.summary`, including fixed text, counts and all remaining findings,
+  before publication. It fits only if its UTF-8 encoding is at most 65,535
+  bytes; otherwise fail before publishing, without truncating. This conservative
+  byte bound also respects GitHub's documented 65,535-character summary limit.
 - Plan context is the unique approved spec in the same development-item folder
-  on `develop`, identified by the plan's item and folder. No match is the
+  on `develop`, identified by the plan's exact relative development-item folder
+  path and item identifier. Search only that folder for the item's approved
+  spec; other folders with the same item identifier are not candidates. Multiple
+  matching specs within that folder are ambiguous. No match is the
   missing-spec case and is reported as a warning while review continues.
   Multiple matches fail with `Approved spec ambiguous`; an unreadable or
   failed lookup fails with `Approved spec unavailable`. Both fail before the
   model call and are not reported as absence. The approved-spec budget is
-  200,000 characters, independent of the existing general documentation budget;
+  200,000 UTF-16 code units of decoded spec text (JavaScript string length),
+  independent of the existing general documentation budget;
   exceeding it fails the check before the model call with `Approved spec too
   large`. A missing required checklist fails with `Checklist unavailable` and
   an unverified model identity fails with `Model identity mismatch`.
@@ -128,9 +139,14 @@ confirm, without treating the second judge's labels as LH's decisions.
   deadlines remain effective, while longer values are capped at 15 minutes.
   Built-in and workflow defaults are not explicit operator choices; both
   ingress paths distinguish an unset value from an explicitly chosen shorter
-  value. An outer limit too short to report a timeout fails before a model
-  call and before review publication with `Outer time limit too short`; the
-  check directs consumers to escalate. This does
+  value. Measure the effective pass deadline from the start of the review job
+  or ingress operation, including preparation before the model call. The outer
+  deadline must be at least the effective pass deadline plus 120 seconds for
+  cancellation and check publication; equality is sufficient. If the outer
+  deadline is shorter, fail before the model call and before review publication
+  with `Outer time limit too short`; the check directs consumers to escalate.
+  The two-minute margin follows the existing workflow backstop and is an
+  operational allowance, not a guarantee against external outages. This does
   not change implementation or default-stage timeouts. Workflow edits are
   limited to changes needed to implement this approved timing behavior; Action
   changes and unrelated workflow changes require a separate LH decision.
@@ -201,19 +217,25 @@ one condition is present.
       the published ten retains the existing success conclusion.
 - [ ] If the complete remainder cannot fit in check output, the check fails
       with `Finding remainder too large` before review publication. The check
-      has exactly one parseable severity-count line.
+      has exactly one severity-count line in the specified existing consumer
+      format. The complete UTF-8 encoded summary fits at 65,535 bytes and
+      fails at 65,536 bytes, including fixed text and findings.
 - [ ] A plan review uses the same-item approved spec from `develop` when
       present. If absent, the review proceeds and the check reports its
       absence. A unique same-item spec within 200,000 characters is supplied;
       multiple matches or read failures fail before the model is called. A
       spec over that budget fails with `Approved spec too large` before the
-      model is called.
+      model is called. Measure the decoded text in UTF-16 code units; test
+      supplementary Unicode characters at the boundary. Match the exact
+      relative folder and item; duplicate matches within it fail as ambiguous.
 - [ ] On both ingress paths, an unset spec/plan timeout gives 15 minutes, an
       explicitly shorter value is honored, and a longer one is capped at 15.
       Defaults are distinguishable from explicit choices. Both paths allow
       the pass to finish or report timeout failure without an outer deadline
       preempting it; an inadequate outer limit fails with `Outer time limit too
-      short` before a model call and before review publication.
+      short` before a model call and before review publication. Test the
+      effective deadline plus 120 seconds and one unit below that threshold,
+      including preparation time on both ingress paths.
 - [ ] The implementation updates the adoption and local-webhook guides,
       business-domain rules, software architecture and webhook default to
       describe and support the revised outcomes and timing.
