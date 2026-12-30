@@ -12,6 +12,7 @@ import type {
 import type { ModelClient, ModelCompletion } from "../../../src/inference/model-client.js";
 import type { ReviewPrompt } from "../../../src/inference/review-prompt.js";
 import type { RondaConfig } from "../../../src/config/config.types.js";
+import { isPathExcluded } from "../../../src/review/path-exclusion.js";
 import {
   DEFAULT_MAX_AUTHORITATIVE_DOC_CHARS,
   DEFAULT_MAX_AUTHORITATIVE_DOC_COUNT,
@@ -159,9 +160,7 @@ test("path exclusion: a real defect in a non-excluded .ts file is still reported
   assert.equal(result.findings.length, 1);
   assert.equal(result.findings[0].path, "src/core/example-inverted-check.ts");
 
-  // The isolating half: without the exclusion configured, the excluded
-  // file's planted text would reach the prompt. With it configured, it must
-  // not.
+  // The excluded file's planted text must never reach the prompt.
   assert.equal(requests.length, 1);
   assert.doesNotMatch(requests[0].userPrompt, /sk-planted-credential-do-not-flag/);
   assert.match(requests[0].userPrompt, /example-inverted-check\.ts/);
@@ -172,8 +171,9 @@ test("path exclusion: a real defect in a non-excluded .ts file is still reported
   assert.match(summary, /sweep-on-precision\.json/);
 });
 
-test("path exclusion: without the exclusion configured, the planted text reaches the prompt — the isolating negative", async () => {
-  const github = createFakeGithub([EXCLUDED_EVIDENCE_FILE, REAL_DEFECT_FILE]);
+test("path exclusion: default evidence exclusions apply without configuration", async () => {
+  const jsonl = { ...EXCLUDED_EVIDENCE_FILE, path: "docs/testing/ronda/nested/experiment.jsonl" };
+  const github = createFakeGithub([EXCLUDED_EVIDENCE_FILE, jsonl, REAL_DEFECT_FILE]);
   const { model, requests } = createFakeModel(findingOnRealDefectFile);
 
   await runReviewPass(
@@ -188,7 +188,15 @@ test("path exclusion: without the exclusion configured, the planted text reaches
   );
 
   assert.equal(requests.length, 1);
-  assert.match(requests[0].userPrompt, /sk-planted-credential-do-not-flag/);
+  assert.doesNotMatch(requests[0].userPrompt, /sk-planted-credential-do-not-flag/);
+  assert.match(requests[0].userPrompt, /example-inverted-check\.ts/);
+  assert.match(github.publishedReviews[0].summaryBody, /2 file\(s\) excluded before review/);
+  for (const path of [EXCLUDED_EVIDENCE_FILE.path, jsonl.path, "docs/testing/ronda/judge-usage.json"]) {
+    assert.equal(isPathExcluded(path, []), true);
+  }
+  for (const path of ["docs/testing/ronda/results.md", "src/config.json", "docs/testing/other/data.jsonl"]) {
+    assert.equal(isPathExcluded(path, []), false);
+  }
 });
 
 test("path exclusion: a PR whose every changed file is excluded publishes a summary saying so, not a clean review", async () => {

@@ -17,7 +17,8 @@ export interface PathExclusionResult {
 
 /**
  * Defaults safe everywhere (#134, proposed change item 1): lockfiles across
- * the common package managers, and generated/minified output conventions.
+ * the common package managers, generated/minified output conventions, and
+ * Ronda's raw experiment evidence records.
  * These are never configurable — a repository cannot opt back into reviewing
  * a lockfile diff, matching how `RONDA_REPOSITORY_CONTEXT`'s fork exclusion
  * is a fixed rule rather than a switch.
@@ -41,6 +42,9 @@ export const DEFAULT_EXCLUDED_PATH_GLOBS: readonly string[] = [
   "**/build/**",
   "**/vendor/**",
   "**/*.generated.*",
+  // Raw Ronda experiment records can contain historical prompts and specs.
+  "docs/testing/ronda/**/*.json",
+  "docs/testing/ronda/**/*.jsonl",
 ];
 
 /**
