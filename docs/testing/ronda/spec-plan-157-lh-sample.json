@@ -1,0 +1,16 @@
+{
+  "seed": "ronda-157-lh-check-2026-12-29-v1",
+  "method": "one minimum SHA-256(seed + NUL + sampleId) per head, then two smallest remaining hashes; ties by sampleId",
+  "ids": [
+    "S02",
+    "S03",
+    "S05",
+    "S09",
+    "S13",
+    "S17",
+    "S22",
+    "S23",
+    "S27",
+    "S28"
+  ]
+}

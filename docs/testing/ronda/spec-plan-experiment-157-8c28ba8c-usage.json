@@ -1,0 +1,16 @@
+{
+  "model": "qwen3.6-plus-2026-04-02",
+  "status": "complete",
+  "inputBound": 139613,
+  "outputBound": 65536,
+  "reservedUsd": 0.2664145,
+  "startedAt": "2026-12-29T16:24:39.611Z",
+  "reportedModel": "qwen3.6-plus-2026-04-02",
+  "promptTokens": 30896,
+  "completionTokens": 9706,
+  "reasoningTokens": 9231,
+  "reasoningIncludedInCompletion": true,
+  "finishReason": "stop",
+  "costUsd": 0.044566,
+  "finishedAt": "2026-12-29T16:27:28.723Z"
+}

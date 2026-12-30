@@ -1,0 +1,27 @@
+{
+  "model": "qwen3.6-plus-2026-04-02",
+  "batch": 6,
+  "sampleIds": [
+    "S04",
+    "S05",
+    "S06",
+    "S14",
+    "S20",
+    "S21",
+    "S23",
+    "S29"
+  ],
+  "inputBound": 216978,
+  "outputBound": 16010,
+  "reservedUsd": 0.156519,
+  "status": "complete",
+  "startedAt": "2026-12-29T17:28:57.274Z",
+  "reportedModel": "qwen3.6-plus-2026-04-02",
+  "promptTokens": 48381,
+  "completionTokens": 5667,
+  "reasoningTokens": 5340,
+  "reasoningIncludedInCompletion": true,
+  "costUsd": 0.0411915,
+  "finishReason": "stop",
+  "finishedAt": "2026-12-29T17:30:38.109Z"
+}

@@ -1,0 +1,4 @@
+{
+  "content": "{\"verdicts\":[{\"id\":\"S09\",\"verdict\":\"clearly_false\",\"evidence\":\"Depends on a PR-description gate log when the replay deliberately provided no PR description.\"},{\"id\":\"S18\",\"verdict\":\"plausible\",\"evidence\":\"AC11 pairs runs by 'run position' and AC8 records 'run timestamps', but the spec lacks an explicit definition of the pairing key or field, making the auditability claim ambiguous.\"}]}",
+  "reportedModel": "qwen3.6-plus-2026-04-02"
+}
