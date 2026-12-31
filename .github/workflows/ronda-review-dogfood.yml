@@ -168,6 +168,6 @@ jobs:
       # hardcodes this repository's own paths (see
       # src/review/path-exclusion.ts); this dogfood caller is where they are
       # configured, the same pattern `repository_context` above already uses.
-      exclude_path_globs: "docs/testing/ronda/**/*.json,docs/testing/ronda/**/*.jsonl,docs/testing/ronda/spec-plan-*.md,tests/fixtures/recall-benchmark/**"
+      exclude_path_globs: "docs/testing/ronda/**/*.json,docs/testing/ronda/**/*.jsonl,docs/testing/ronda/**/spec-plan-*.md,tests/fixtures/recall-benchmark/**"
     secrets:
       model_api_key: ${{ secrets.RONDA_MODEL_API_KEY }}
