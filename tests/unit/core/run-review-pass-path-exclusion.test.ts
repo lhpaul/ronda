@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { runReviewPass } from "../../../src/core/run-review-pass.js";
 import type {
   ChangedFile,
@@ -12,6 +13,7 @@ import type {
 import type { ModelClient, ModelCompletion } from "../../../src/inference/model-client.js";
 import type { ReviewPrompt } from "../../../src/inference/review-prompt.js";
 import type { RondaConfig } from "../../../src/config/config.types.js";
+import { isPathExcluded } from "../../../src/review/path-exclusion.js";
 import {
   DEFAULT_MAX_AUTHORITATIVE_DOC_CHARS,
   DEFAULT_MAX_AUTHORITATIVE_DOC_COUNT,
@@ -139,7 +141,14 @@ const findingOnRealDefectFile = JSON.stringify({
 });
 
 test("path exclusion: a real defect in a non-excluded .ts file is still reported alongside excluded evidence — isolating proof", async () => {
-  const github = createFakeGithub([EXCLUDED_EVIDENCE_FILE, REAL_DEFECT_FILE]);
+  const workflow = readFileSync(new URL("../../../.github/workflows/ronda-review-dogfood.yml", import.meta.url), "utf8");
+  const configured = workflow.match(/^\s+exclude_path_globs:\s*"([^"\n]+)"\s*$/m);
+  assert.ok(configured, "dogfood workflow must declare exclude_path_globs");
+  const globs = configured[1].split(",");
+  const jsonl = { ...EXCLUDED_EVIDENCE_FILE, path: "docs/testing/ronda/nested/experiment.jsonl" };
+  const report = { ...EXCLUDED_EVIDENCE_FILE, path: "docs/testing/ronda/spec-plan-157-second-judge.md" };
+  const nestedReport = { ...report, path: "docs/testing/ronda/nested/spec-plan-evidence.md" };
+  const github = createFakeGithub([EXCLUDED_EVIDENCE_FILE, jsonl, report, nestedReport, REAL_DEFECT_FILE]);
   const { model, requests } = createFakeModel(findingOnRealDefectFile);
 
   const result = await runReviewPass(
@@ -148,7 +157,7 @@ test("path exclusion: a real defect in a non-excluded .ts file is still reported
       github: github.ops,
       model,
       config: createConfig({
-        excludePathGlobs: ["docs/testing/ronda/**/*.json"],
+        excludePathGlobs: globs,
       }),
       clock: { now: () => Date.now(), isoNow: () => new Date().toISOString() },
       logger: createLogger(),
@@ -168,8 +177,12 @@ test("path exclusion: a real defect in a non-excluded .ts file is still reported
 
   const summary = github.publishedReviews[0].summaryBody;
   assert.match(summary, /### Excluded from review/);
-  assert.match(summary, /1 file\(s\) excluded before review/);
+  assert.match(summary, /4 file\(s\) excluded before review/);
   assert.match(summary, /sweep-on-precision\.json/);
+  assert.match(summary, /experiment\.jsonl/);
+  assert.match(summary, /spec-plan-157-second-judge\.md/);
+  assert.match(summary, /nested\/spec-plan-evidence\.md/);
+  assert.equal(isPathExcluded("docs/testing/ronda/106-read-only-symbol-context.smoke-test.md", globs), false);
 });
 
 test("path exclusion: without the exclusion configured, the planted text reaches the prompt — the isolating negative", async () => {
