@@ -12,6 +12,7 @@ import type {
 import type { ModelClient, ModelCompletion } from "../../../src/inference/model-client.js";
 import type { ReviewPrompt } from "../../../src/inference/review-prompt.js";
 import type { RondaConfig } from "../../../src/config/config.types.js";
+import { isPathExcluded } from "../../../src/review/path-exclusion.js";
 import {
   DEFAULT_MAX_AUTHORITATIVE_DOC_CHARS,
   DEFAULT_MAX_AUTHORITATIVE_DOC_COUNT,
@@ -140,7 +141,8 @@ const findingOnRealDefectFile = JSON.stringify({
 
 test("path exclusion: a real defect in a non-excluded .ts file is still reported alongside excluded evidence — isolating proof", async () => {
   const jsonl = { ...EXCLUDED_EVIDENCE_FILE, path: "docs/testing/ronda/nested/experiment.jsonl" };
-  const github = createFakeGithub([EXCLUDED_EVIDENCE_FILE, jsonl, REAL_DEFECT_FILE]);
+  const report = { ...EXCLUDED_EVIDENCE_FILE, path: "docs/testing/ronda/spec-plan-157-second-judge.md" };
+  const github = createFakeGithub([EXCLUDED_EVIDENCE_FILE, jsonl, report, REAL_DEFECT_FILE]);
   const { model, requests } = createFakeModel(findingOnRealDefectFile);
 
   const result = await runReviewPass(
@@ -149,7 +151,7 @@ test("path exclusion: a real defect in a non-excluded .ts file is still reported
       github: github.ops,
       model,
       config: createConfig({
-        excludePathGlobs: ["docs/testing/ronda/**/*.json", "docs/testing/ronda/**/*.jsonl"],
+        excludePathGlobs: ["docs/testing/ronda/**/*.json", "docs/testing/ronda/**/*.jsonl", "docs/testing/ronda/spec-plan-*.md"],
       }),
       clock: { now: () => Date.now(), isoNow: () => new Date().toISOString() },
       logger: createLogger(),
@@ -169,9 +171,12 @@ test("path exclusion: a real defect in a non-excluded .ts file is still reported
 
   const summary = github.publishedReviews[0].summaryBody;
   assert.match(summary, /### Excluded from review/);
-  assert.match(summary, /2 file\(s\) excluded before review/);
+  assert.match(summary, /3 file\(s\) excluded before review/);
   assert.match(summary, /sweep-on-precision\.json/);
   assert.match(summary, /experiment\.jsonl/);
+  assert.match(summary, /spec-plan-157-second-judge\.md/);
+  assert.equal(isPathExcluded("docs/testing/ronda/spec-plan-157-second-judge.md", ["docs/testing/ronda/spec-plan-*.md"]), true);
+  assert.equal(isPathExcluded("docs/testing/ronda/106-read-only-symbol-context.smoke-test.md", ["docs/testing/ronda/spec-plan-*.md"]), false);
 });
 
 test("path exclusion: without the exclusion configured, the planted text reaches the prompt — the isolating negative", async () => {

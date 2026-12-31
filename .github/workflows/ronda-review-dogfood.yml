@@ -163,11 +163,11 @@ jobs:
       # the same model.
       model_name: qwen-plus-2025-12-01
       # #134: this repository's own recorded-evidence and benchmark fixture
-      # paths — raw experiment JSON and JSONL under docs/testing/ronda/
+      # paths — raw experiment JSON/JSONL and spec-plan evidence reports under docs/testing/ronda/
       # and the recall benchmark's seeded fixtures. Product code never
       # hardcodes this repository's own paths (see
       # src/review/path-exclusion.ts); this dogfood caller is where they are
       # configured, the same pattern `repository_context` above already uses.
-      exclude_path_globs: "docs/testing/ronda/**/*.json,docs/testing/ronda/**/*.jsonl,tests/fixtures/recall-benchmark/**"
+      exclude_path_globs: "docs/testing/ronda/**/*.json,docs/testing/ronda/**/*.jsonl,docs/testing/ronda/spec-plan-*.md,tests/fixtures/recall-benchmark/**"
     secrets:
       model_api_key: ${{ secrets.RONDA_MODEL_API_KEY }}
